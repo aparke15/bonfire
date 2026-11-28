@@ -1,0 +1,79 @@
+# v1 Roadmap
+
+Target for v1: a full practice tool (manual backups, quicksave/quickload hotkeys, tray app, auto-backup) for the FromSoft catalog, on Linux (Proton) and Windows, distributed through GitHub Releases built by CI.
+
+Order: 0 → 1 → (2 and 3 in parallel) → 4 and 5 → 6 → 7. The CI part of phase 6 can start right after phase 1.
+
+## Risks
+
+1. **Global hotkeys on Wayland.** Windows and X11 are straightforward (`global-hotkey` crate). On Wayland, global shortcuts only work through the desktop's shortcut portal (`xdg-desktop-portal` GlobalShortcuts), and support varies: KDE has it, newer GNOME has it, some compositors don't. Steam Deck Game Mode (gamescope) blocks hotkeys entirely. Fallback: `savectl quicksave` / `savectl quickload` work standalone, so they can be bound in the desktop's own shortcut settings.
+2. **Quickload means writing saves while the game is running.** FromSoft games only read the save file at the title screen; the practice workflow is quit to title → restore → load. Restore policy: block restores while the game runs by default, allow it for quickload, and make the "quit to title first" step explicit.
+3. **Tray support in egui/eframe is fiddly** (hide to tray, show again, quit from tray). Keep egui, but spike it in phase 0.
+
+## Phase 0: Spikes and checks
+
+Spikes and results so far: [phase0-findings.md](phase0-findings.md).
+
+- [ ] Hotkey spike on Windows, X11, KDE Wayland and GNOME Wayland, with a Proton game focused in fullscreen. (Spike built; registration verified on Hyprland. In-game test pending.)
+- [ ] Tray + egui spike: hide to tray, show again, quit from tray, on both OSes. (Linux/Wayland done: hide fails, close-and-reopen works. Windows pending.)
+- [ ] Confirm the suspected Proton process-detection bug: `/proc/<pid>/exe` likely resolves to `wine64-preloader`, so matching on the exe name fails. If confirmed, match on `cmdline` (and/or `comm`, which is truncated to 15 characters). (`procdump` spike built; needs a running game.)
+- [ ] Per game: verify behavior when copying a save while the game is writing it, and when restoring at the title screen.
+- [x] Add a LICENSE (MIT OR Apache-2.0).
+
+## Phase 1: Core foundation (blocks everything else)
+
+- [ ] Shared context object (settings, manifests, Steam install, process provider) resolved once per call; collapse the duplication in `savecore::api` and slim the `*Options` structs.
+- [ ] Versioned on-disk `SnapshotMetadata`, separate from API response types. Fields: kind (manual / quick / auto / safety), label and notes, SteamID, per-file hashes, app version.
+- [ ] Default backup root in a proper data directory (`directories` crate); store paths relative to the backup root.
+- [ ] Lock file on the backup root so the desktop app, CLI and auto-backup can't write concurrently.
+- [ ] Fix snapshot inconsistencies: `backup --out` writes no metadata; listing and restore treat missing metadata differently; snapshot IDs are checked against the current directory first.
+- [ ] `savecore` tests: stop reading the real config file and env vars, stop writing to `savecore/backups`, share fixtures.
+- [ ] Upgrade `zip`, `sysinfo`, `eframe`; remove dead code and unused dependencies (`thiserror`, `directories` until used, `compression` config key, `steam::find()`, `ProcfsProcessProvider`, duplicate `activity_warnings_for_manifest`); remove the `shellexpand::full(..).unwrap()` panic.
+
+## Phase 2: Game coverage
+
+- [ ] Manifests for DS1R, DS2 SotFS, DS3, Sekiro, Elden Ring, AC6, Nightreign and Lies of P, with Windows and Proton paths. Include `.bak` files and Seamless Co-op `.co2` saves.
+- [ ] User-supplied manifest that overrides the built-in one, validated on load.
+- [ ] Warn when the snapshot's SteamID doesn't match the restore target.
+- [ ] Warn that Steam Cloud may overwrite a restored save.
+
+## Phase 3: Practice features in the core
+
+- [ ] Quick slots: quicksave / quickload per game, N rotating quick slots, a "current slot" pointer.
+- [ ] Safe copy of saves the game may be writing: hash, wait, re-hash, retry until stable.
+- [ ] Restore-while-running policy (see risk 2).
+- [ ] Auto-backup: watch save files (`notify`, debounced) plus a backup when the game exits (process watching).
+- [ ] Retention per kind (e.g. last 20 auto, last 10 quick); never prune manual saves.
+- [ ] Cheap integrity checks: cache hashes or compute on demand instead of on every listing.
+
+## Phase 4: Desktop app (rebuild `saveui`)
+
+- [ ] Single process owning tray, hotkeys and auto-backup; close-to-tray; single instance.
+- [ ] Hotkey bindings in settings; optional sound cue on quicksave/quickload.
+- [ ] Snapshot browser with labels, kinds and filters.
+- [ ] SteamID picker.
+- [ ] Settings editor.
+- [ ] Human-readable warnings instead of debug output.
+- [ ] Restore confirmation tied to the exact plan that was previewed.
+- [ ] Optional start on login.
+
+## Phase 5: CLI parity
+
+- [ ] `quicksave`, `quickload`, `label`, `prune` commands.
+- [ ] Expose `--config` / `--backup-root`.
+- [ ] Human-readable output for `detect`.
+
+## Phase 6: Release engineering
+
+- [ ] GitHub Actions CI: fmt, clippy, tests on Linux and Windows runners.
+- [ ] Release workflow on tag: Linux x86_64 tarball (optionally AppImage) and Windows zip, with SHA-256 checksums, attached to a GitHub Release.
+- [ ] Versioning, CHANGELOG, app icon.
+- [ ] User guide: install, hotkeys, Wayland caveats, Steam Cloud, the quickload workflow.
+- [ ] Decide on Windows code signing, or document the SmartScreen warning for unsigned builds.
+
+## Phase 7: Validation and beta
+
+- [ ] Real-machine matrix: Windows; Linux on X11, KDE Wayland, GNOME Wayland; Steam Deck desktop mode.
+- [ ] Per game: backup, restore, quicksave, quickload, auto-backup cycle.
+- [ ] Update `docs/windows-smoke-test.md`; add a Linux equivalent.
+- [ ] Small beta, then tag 1.0.

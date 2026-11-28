@@ -1,5 +1,6 @@
 [workspace]
 members = ["savecore", "savectl", "saveui"]
+exclude = ["spikes"]
 resolver = "2"
 
 [profile.release]

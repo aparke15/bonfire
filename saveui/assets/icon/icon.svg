@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Soft Souls Saver: an ember over a row of save slots. Original artwork, MIT OR Apache-2.0. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#26303d"/>
+      <stop offset="1" stop-color="#14191f"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.62" r="0.5">
+      <stop offset="0" stop-color="#ffb347" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#ffb347" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="outer" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#e0561b"/>
+      <stop offset="1" stop-color="#ff9a3c"/>
+    </linearGradient>
+    <linearGradient id="inner" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#ffd27a"/>
+      <stop offset="1" stop-color="#fff3d6"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#bg)"/>
+  <circle cx="128" cy="140" r="104" fill="url(#glow)"/>
+  <!-- flame -->
+  <path d="M128 36 C150 74 186 92 184 138 C182 172 158 192 128 192 C98 192 74 172 72 138 C70 104 98 92 106 66 C112 84 118 92 126 96 C128 76 124 56 128 36 Z" fill="url(#outer)"/>
+  <path d="M128 98 C140 118 158 130 156 152 C154 170 142 180 128 180 C114 180 102 170 100 152 C99 138 110 128 114 116 C118 126 122 130 128 132 C129 120 126 110 128 98 Z" fill="url(#inner)"/>
+  <!-- save slots -->
+  <rect x="52" y="204" width="44" height="16" rx="5" fill="#ffb347"/>
+  <rect x="106" y="204" width="44" height="16" rx="5" fill="#5f6f82"/>
+  <rect x="160" y="204" width="44" height="16" rx="5" fill="#5f6f82"/>
+</svg>

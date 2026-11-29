@@ -14,26 +14,16 @@ pub use linux::spawn;
 #[cfg(windows)]
 pub use windows::build;
 
-/// 32×32 RGBA icon: a save-slot square with a lighter "flask" bar. Real art
-/// comes with the Phase 6 app icon.
-pub fn icon_rgba() -> (Vec<u8>, u32, u32) {
-    let size = 32u32;
-    let mut pixels = Vec::with_capacity((size * size * 4) as usize);
-    for y in 0..size {
-        for x in 0..size {
-            let edge = x < 2 || y < 2 || x >= size - 2 || y >= size - 2;
-            let bar = (8..24).contains(&x) && (18..24).contains(&y);
-            let rgba = if edge {
-                [0x1c, 0x2a, 0x3a, 0xff]
-            } else if bar {
-                [0xe8, 0xb0, 0x4a, 0xff]
-            } else {
-                [0x34, 0x6c, 0xa8, 0xff]
-            };
-            pixels.extend_from_slice(&rgba);
-        }
-    }
-    (pixels, size, size)
+/// The app icon as raw 8-bit RGBA (rendered from `assets/icon/icon.svg` by
+/// `scripts/render-icon.sh`), so the app needs no image decoder.
+pub fn icon_rgba(size: u32) -> (Vec<u8>, u32, u32) {
+    let bytes: &[u8] = match size {
+        32 => include_bytes!("../assets/icon/icon-32.rgba"),
+        _ => include_bytes!("../assets/icon/icon-128.rgba"),
+    };
+    let size = if size == 32 { 32 } else { 128 };
+    debug_assert_eq!(bytes.len(), (size * size * 4) as usize);
+    (bytes.to_vec(), size, size)
 }
 
 #[derive(Clone)]
@@ -76,7 +66,7 @@ mod linux {
             "Soft Souls Saver".into()
         }
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-            let (rgba, width, height) = super::icon_rgba();
+            let (rgba, width, height) = super::icon_rgba(32);
             // SNI wants ARGB in network byte order.
             let data = rgba
                 .chunks_exact(4)
@@ -206,7 +196,7 @@ mod windows {
             }
         }));
 
-        let (rgba, width, height) = super::icon_rgba();
+        let (rgba, width, height) = super::icon_rgba(32);
         let icon = tray_icon::Icon::from_rgba(rgba, width, height).ok()?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))

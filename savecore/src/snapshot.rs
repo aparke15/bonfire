@@ -89,7 +89,8 @@ pub(crate) fn create_snapshot_dir(
         let name = if attempt == 0 {
             base.clone()
         } else {
-            format!("{base}-{attempt}")
+            // Zero-padded so names sort in creation order as strings.
+            format!("{base}-{attempt:02}")
         };
         let dir = game_dir.join(name);
         match fs::create_dir(&dir) {
@@ -344,9 +345,17 @@ mod tests {
         let root = crate::test_support::temp_dir();
         let now = Utc::now();
         let first = create_snapshot_dir(&root, "ds3", now).unwrap();
-        let second = create_snapshot_dir(&root, "ds3", now).unwrap();
-        assert_ne!(first, second);
-        assert!(second.as_str().ends_with("-1"));
+        let mut dirs = vec![first];
+        for _ in 0..11 {
+            dirs.push(create_snapshot_dir(&root, "ds3", now).unwrap());
+        }
+        assert!(dirs[1].as_str().ends_with("-01"));
+        // String order (which listing and quicksave stepping use) is
+        // creation order, past the tenth same-millisecond snapshot too.
+        let mut sorted = dirs.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted, dirs);
     }
 
     #[test]

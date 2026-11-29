@@ -172,7 +172,7 @@ fn wait_for_tray(shared: &Shared, timeout: std::time::Duration) -> bool {
 }
 
 fn open_window(runtime: &Runtime, visible: bool, first: bool) -> anyhow::Result<()> {
-    let (rgba, width, height) = tray::icon_rgba();
+    let (rgba, width, height) = tray::icon_rgba(128);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Soft Souls Saver")

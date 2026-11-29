@@ -18,8 +18,28 @@ env:
 # workspace's rust-version, as in ci.yml.
 
 jobs:
+  version:
+    name: check tag matches Cargo version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [[ "$TAG" != "v$version" ]]; then
+            echo "::error::Tag $TAG doesn't match the workspace version $version; bump [workspace.package] version or retag."
+            exit 1
+          fi
+          echo "Releasing $version"
+
   build:
     name: build (${{ matrix.target }})
+    needs: version
     strategy:
       fail-fast: true
       matrix:
@@ -45,10 +65,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "dist/$PACKAGE"
+          stage="dist/$PACKAGE"
+          app_id=io.github.aparke15.SoftSoulsSaver
+          mkdir -p "$stage/share/applications" \
+                   "$stage/share/icons/hicolor/256x256/apps" \
+                   "$stage/share/icons/hicolor/scalable/apps"
           cp "target/${{ matrix.target }}/release/savectl" \
              "target/${{ matrix.target }}/release/saveui" \
-             readme.md LICENSE-MIT LICENSE-APACHE "dist/$PACKAGE/"
+             packaging/linux/install.sh \
+             readme.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$stage/"
+          mkdir -p "$stage/docs"
+          cp docs/user-guide.md docs/game-saves.md "$stage/docs/"
+          cp "packaging/linux/$app_id.desktop" "$stage/share/applications/"
+          cp saveui/assets/icon/icon-256.png "$stage/share/icons/hicolor/256x256/apps/$app_id.png"
+          cp saveui/assets/icon/icon.svg "$stage/share/icons/hicolor/scalable/apps/$app_id.svg"
           cd dist
           tar -czf "$PACKAGE.tar.gz" "$PACKAGE"
           sha256sum "$PACKAGE.tar.gz" > "$PACKAGE.tar.gz.sha256"
@@ -63,7 +93,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/savectl.exe", `
                     "target/${{ matrix.target }}/release/saveui.exe", `
-                    readme.md, LICENSE-MIT, LICENSE-APACHE -Destination $stage
+                    readme.md, CHANGELOG.md, LICENSE-MIT, LICENSE-APACHE -Destination $stage
+          New-Item -ItemType Directory -Force -Path "$stage/docs" | Out-Null
+          Copy-Item docs/user-guide.md, docs/game-saves.md -Destination "$stage/docs"
           $zip = "dist/$env:PACKAGE.zip"
           Compress-Archive -Path $stage -DestinationPath $zip
           $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()

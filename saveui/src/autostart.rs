@@ -44,7 +44,7 @@ mod platform {
         }
         quoted.push('"');
         format!(
-            "[Desktop Entry]\nType=Application\nName=Soft Souls Saver\nExec={quoted} {MINIMIZED_FLAG}\nIcon=document-save\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n"
+            "[Desktop Entry]\nType=Application\nName=Soft Souls Saver\nExec={quoted} {MINIMIZED_FLAG}\nIcon={APP_ID}\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n"
         )
     }
 }

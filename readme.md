@@ -4,6 +4,8 @@ Save manager for Souls and Souls-like games, with a command-line tool and a nati
 
 > **Status:** early prototype. Expect breaking changes to the CLI, the on-disk backup format, and the core API. See [docs/roadmap.md](docs/roadmap.md) for the plan to v1.
 
+**Players:** see the [user guide](docs/user-guide.md) for installing and using the app.
+
 Today the Rust workspace can detect supported Steam games on Linux (including Proton) and Windows, resolve save directories from a manifest, snapshot a game's save files, inspect snapshots, restore through an explicit planning and safety flow, quicksave and quickload for practice, back up automatically when the save changes or the game exits, and prune old automatic snapshots. All adapters (CLI, UI) go through the same core crate so business logic lives in one place.
 
 ## Supported Games
@@ -280,16 +282,22 @@ Linux support remains the most exercised path. Windows core support exists but h
 
 ## CI and Releases
 
-GitHub Actions runs `cargo fmt --all --check`, then `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` on Linux and Windows, for every pull request and push to `main` (`.github/workflows/ci.yml`).
+Every push to `main` and every pull request runs `.github/workflows/ci.yml`: rustfmt, then clippy with warnings denied and the test suite on Linux and Windows.
 
-To cut a release, bump the crate versions in the `Cargo.toml` files (the workflow does not check them yet), commit, then tag that commit `vX.Y.Z` and push the tag:
+To cut a release:
 
-```sh
-git tag v0.2.0
-git push origin v0.2.0
-```
+1. Set the version in the root `Cargo.toml` (`[workspace.package] version`, shared by every crate) and move the `[Unreleased]` notes in `CHANGELOG.md` under that version.
+2. Commit, then tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
 
-The release workflow (`.github/workflows/release.yml`) builds `savectl` and `saveui` for `x86_64-unknown-linux-gnu` (`.tar.gz`) and `x86_64-pc-windows-msvc` (`.zip`), each with this README and both licenses, and publishes them with `.sha256` files and a combined `SHA256SUMS` as a GitHub Release. Tags with a hyphen (`v1.0.0-beta.1`) become pre-releases. On Linux, `saveui` loads X11 or Wayland, xkbcommon and EGL/GL libraries at run time; any desktop has them.
+`.github/workflows/release.yml` then checks that the tag is `v` plus that version, builds `savectl` and `saveui` in release mode, and publishes a GitHub Release (tags with a `-`, like `v1.0.0-beta.1`, are marked as pre-releases) with:
+
+- `soft-souls-saver-<tag>-x86_64-unknown-linux-gnu.tar.gz`: both programs, `install.sh` (per-user install with an app-menu entry and icon), the user guide, readme, changelog and licenses.
+- `soft-souls-saver-<tag>-x86_64-pc-windows-msvc.zip`: both programs (with the app icon embedded), the same documents.
+- A `.sha256` per archive and a combined `SHA256SUMS`.
+
+The Windows builds are not code-signed; the user guide explains the SmartScreen prompt.
+
+The app icon is drawn in `saveui/assets/icon/icon.svg`; `scripts/render-icon.sh` (needs `rsvg-convert` and ImageMagick) renders the committed PNG, ICO and raw RGBA files from it.
 
 ## Windows Manual Testing
 

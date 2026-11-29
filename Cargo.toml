@@ -4,6 +4,8 @@ exclude = ["spikes"]
 resolver = "2"
 
 [workspace.package]
+# One version for every crate; release tags must be `v<this>`.
+version = "0.1.0"
 rust-version = "1.95"
 
 [profile.release]

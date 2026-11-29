@@ -1,0 +1,139 @@
+# Soft Souls Saver User Guide
+
+Soft Souls Saver backs up your saves and turns them into practice checkpoints: quicksave before a boss, quickload after you die, without touching files by hand. It works with these Steam games on Windows and on Linux through Proton:
+
+Dark Souls Remastered, Dark Souls II: Scholar of the First Sin, Dark Souls III, Sekiro, Elden Ring (including Seamless Co-op), Armored Core VI, Elden Ring Nightreign and Lies of P.
+
+The app is `saveui`. A command-line tool, `savectl`, does everything the app does and suits scripts and desktop keybindings.
+
+## Install
+
+Download the archive for your system from the project's GitHub Releases page, plus its `.sha256` file if you want to check the download (`sha256sum -c <file>.sha256` on Linux; on Windows compare `Get-FileHash <file>` with the file's contents).
+
+### Windows
+
+1. Unzip it somewhere permanent, for example `C:\Program Files\Soft Souls Saver` or `%LOCALAPPDATA%\Programs\Soft Souls Saver`. Don't run it from Downloads: Windows remembers tray-icon and startup choices per program location.
+2. Run `saveui.exe`.
+
+The builds aren't code-signed yet, so Windows SmartScreen may say it "protected your PC". Choose **More info**, then **Run anyway**. If Windows blocked the zip itself, right-click it before unzipping, choose **Properties**, and tick **Unblock**.
+
+### Linux
+
+```sh
+tar -xzf soft-souls-saver-<version>-x86_64-unknown-linux-gnu.tar.gz
+cd soft-souls-saver-<version>-x86_64-unknown-linux-gnu
+./install.sh
+```
+
+`install.sh` installs for your user only (no root): the programs into `~/.local/bin`, plus an app-menu entry and icon. `./install.sh --uninstall` removes them again and leaves your backups and settings alone. You can also run `./saveui` straight from the folder.
+
+The app needs an X11 or Wayland desktop. It runs on any recent distribution (built against Ubuntu's current glibc).
+
+## First run
+
+The app finds your Steam libraries and lists the supported games you have installed. Select one: the header shows where its saves are. If it says no save folder exists yet, start the game and play until it saves once.
+
+If you use more than one Steam account on this computer, pick the account in the game's header; backups and quickloads then use that account's saves.
+
+Your snapshots are kept in:
+
+| | Linux | Windows |
+| --- | --- | --- |
+| Snapshots | `~/.local/share/soft-souls/backups` | `%LOCALAPPDATA%\soft-souls\data\backups` |
+| Settings | `~/.config/soft-souls/config.toml` | `%APPDATA%\soft-souls\config\config.toml` |
+
+You can change the snapshot folder in **Settings**.
+
+## Practising a boss
+
+FromSoft games read your save when you continue from the title screen, and write it again as you play. That gives the practice loop:
+
+1. **Quicksave** where you want to come back to, such as in front of the fog wall: press **F5**, the tray menu's **Quicksave**, or the button in the app. You can do this while playing; the copy waits until the game has finished writing.
+2. Fight. When you die (or win and want another go), **quit to the title screen**.
+3. **Quickload**: press **F9**. A notification confirms it.
+4. Continue from the title screen. You're back at your quicksave.
+
+The timing matters at step 3. The game reads the save when you continue, and writes its own state back soon after. In Elden Ring, a quickload made at the title screen counts as long as it lands before the "updating save data" message that appears after the online login prompt. If you quickload while in the game, the game will overwrite it.
+
+Quicksaves rotate: the app keeps the last 10 per game by default. **Older** and **Newer** step the quickload slot back and forth, and **Use for quickload** on any snapshot (including manual backups) makes it the one F9 restores, until you quicksave again.
+
+Every quickload first keeps the save it replaces as a *safety* snapshot, unless that exact save is already stored. A mistaken quickload is never a lost save.
+
+## Backups and restores
+
+- **Back up now** makes a manual snapshot, with an optional label such as "before Margit". Manual snapshots are never deleted automatically.
+- **Auto-backup** (a switch per game) snapshots the save whenever it changes, and once more when the game exits, as long as the app is running. It skips saves that are already stored. The last 20 per game are kept.
+- **Restore** a snapshot by selecting it and choosing **Preview restore**. The preview lists the files it will write and anything to watch out for. Tick the confirmation and choose **Restore**. While the game is running, a restore is refused unless you tick that the game is at the title screen; the same timing as quickload applies.
+
+Only the save files are restored. Anything else in the save folder, such as Steam's `steam_autocloud.vdf` or graphics settings, is left as it is.
+
+How many quick, auto and safety snapshots to keep is in **Settings** (0 keeps all of them).
+
+## Hotkeys
+
+The defaults are **F5** for quicksave and **F9** for quickload. Change them in **Settings** using names like `F6`, `Ctrl+F9` or `Alt+Shift+KeyQ`.
+
+Hotkeys act on the supported game that's running. If none is running, or several are, they act on the game you marked **Hotkey target**.
+
+While the app runs it takes these keys for itself, so other programs won't see them. Pick keys your game and other software don't need.
+
+### Linux and Wayland
+
+- **X11 desktops**: hotkeys work everywhere.
+- **Wayland desktops**: the app listens for its keys through XWayland. Proton games run under XWayland, so the keys work while the game has focus. That's the case that matters, and it was tested on sway.
+- On Wayland the app also offers the shortcuts to your desktop's shortcut service where one exists:
+  - **KDE and GNOME** may ask you to confirm the shortcuts the first time.
+  - **Hyprland** ignores the suggested keys; bind them yourself in `hyprland.conf`:
+    ```
+    bind = , F5, global, io.github.aparke15.SoftSoulsSaver:quicksave
+    bind = , F9, global, io.github.aparke15.SoftSoulsSaver:quickload
+    ```
+  - **sway and other wlroots desktops** have no such service; the XWayland keys above still work in games. To bind keys at the desktop level instead, run the command-line tool, for example in sway's config: `bindsym F5 exec savectl quicksave elden-ring`.
+- **Steam Deck Game Mode** blocks global hotkeys; use desktop mode for practice sessions.
+
+If a key press arrives through more than one of these, it still counts once. The hotkey line at the top of the app shows what's registered; hover over it for details.
+
+## The tray icon
+
+Closing the window keeps the app running in the tray, so hotkeys and auto-backup keep working. Left-click the icon to bring the window back; its menu also has **Quicksave**, **Quickload** and **Quit**.
+
+- **Windows** puts new tray icons in the hidden overflow area behind the **^** arrow. Drag the icon onto the taskbar to keep it visible, or turn it on under **Settings → Personalization → Taskbar → Other system tray icons**.
+- **Linux** needs a tray: KDE has one, waybar needs its `tray` module, and GNOME needs the AppIndicator extension. Without a tray, closing the window quits the app.
+
+Running the app again while it's already running just brings its window forward. In **Settings** you can also start it in the tray, start it when you log in, or make closing the window quit.
+
+## Steam Cloud
+
+Steam Cloud syncs your save. Restoring an older save is safe on one computer: Steam sees a changed local file and uploads it. If you also play on another computer, Steam may report a conflict the next time you launch. Choose the **local** files to keep what you restored.
+
+The app warns about this in restore previews for games whose save folder Steam Cloud manages.
+
+## Command line
+
+`savectl` covers the same ground. Some examples:
+
+```sh
+savectl detect                          # installed games and save folders
+savectl quicksave elden-ring
+savectl quickload elden-ring
+savectl quick elden-ring --older        # step the quickload slot back
+savectl backup elden-ring --label "before Margit"
+savectl list-snapshots elden-ring
+savectl restore elden-ring elden-ring/<timestamp>
+savectl watch elden-ring                # auto-backup in the foreground
+savectl --help
+```
+
+Add `--json` to any command for machine-readable output. The README has the full command reference.
+
+## Troubleshooting
+
+- **The game isn't listed.** It has to be installed through Steam. Choose **Refresh** after installing. If Steam lives somewhere unusual, set the Steam folder in **Settings**.
+- **"No save folder found."** Play until the game saves once, then choose **Refresh**.
+- **"Several save directories exist."** More than one Steam account has saves on this computer. Pick the account in the game's header.
+- **Quickload didn't take.** You were probably past the point where the game writes its save. Quit to the title screen, quickload, then continue.
+- **"The game is running" when restoring.** Quit to the title screen and use quickload. Or tick that the game is at the title screen, or close the game first.
+- **Hotkeys do nothing.** Check the hotkey line at the top of the app. Another program may already use the key: pick another in **Settings**. On Wayland, see [Linux and Wayland](#linux-and-wayland).
+- **A save from another Steam account.** The restore preview warns about it. The game may refuse to load a save that belongs to a different account.
+
+Problems and requests: open an issue on the project's GitHub page. Include what `savectl detect` and `savectl show-config` print, which you can trim of anything personal.

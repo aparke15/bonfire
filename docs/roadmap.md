@@ -73,12 +73,12 @@ Sources and confidence per game: [game-saves.md](game-saves.md).
 
 ## Phase 6: Release engineering
 
-- [x] GitHub Actions CI: fmt, clippy, tests on Linux and Windows runners (`.github/workflows/ci.yml`, toolchain pinned to 1.95.0, no apt packages: every X11/Wayland/GL library is loaded at run time). Not yet run on GitHub; the Windows test run is reasoned, not observed (the tests were only compiled for `x86_64-pc-windows-gnu`). The `savecore::api` tests are skipped on Windows because their fixture is Proton-shaped and the Windows manifests resolve through the real `%APPDATA%`; injecting the platform environment through `Context` would let them run there.
+- [x] GitHub Actions CI: fmt, clippy, tests on Linux and Windows runners (`.github/workflows/ci.yml`, toolchain pinned to 1.95.0, no apt packages: every X11/Wayland/GL library is loaded at run time). Running on GitHub since PR #3, green on both runners. The `savecore::api` and `savecore::watch` tests are skipped on Windows because their fixture is Proton-shaped and the Windows manifests resolve through the real `%APPDATA%`; injecting the platform environment through `Context` would let them run there.
 - [x] Release workflow on tag: Linux x86_64 tarball (optionally AppImage) and Windows zip, with SHA-256 checksums, attached to a GitHub Release (`.github/workflows/release.yml`; no AppImage yet). Not yet exercised by a real tag. The Linux build runs on `ubuntu-latest`, so it needs that image's glibc or newer.
-- [ ] Versioning, CHANGELOG, app icon. (The tray and window use a drawn placeholder icon.)
-- [ ] Ship `packaging/linux/*.desktop` in the Linux release archive.
-- [ ] User guide: install, hotkeys, Wayland caveats, Steam Cloud, the quickload workflow, pinning the tray icon out of the Windows overflow area.
-- [ ] Decide on Windows code signing, or document the SmartScreen warning for unsigned builds.
+- [x] Versioning, CHANGELOG, app icon. (One workspace version; the release workflow refuses tags that don't match it. Icon drawn as SVG, rendered for the window, tray, Linux icon theme and the Windows exe.)
+- [x] Ship `packaging/linux/*.desktop` in the Linux release archive, with icons and a per-user `install.sh`.
+- [x] User guide: install, hotkeys, Wayland caveats, Steam Cloud, the quickload workflow, pinning the tray icon out of the Windows overflow area ([docs/user-guide.md](user-guide.md)).
+- [x] Decide on Windows code signing, or document the SmartScreen warning for unsigned builds. Default taken: ship unsigned and document SmartScreen (user guide). Revisit before 1.0 if beta testers find the warning off-putting: free signing for open-source projects (e.g. the SignPath Foundation) or a paid certificate would remove it.
 
 ## Phase 7: Validation and beta
 

@@ -257,4 +257,8 @@ pub struct EffectiveSettingsResult {
     pub config_loaded: bool,
     pub backup_root: String,
     pub steam_root_override: Option<String>,
+    /// Where the game manifest override file is looked for.
+    pub manifests_path: Option<String>,
+    /// Whether that file exists and was applied.
+    pub manifests_loaded: bool,
 }

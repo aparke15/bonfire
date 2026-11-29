@@ -94,6 +94,8 @@ pub fn effective_settings(ctx: &Context) -> EffectiveSettingsResult {
             .steam_root_override
             .as_ref()
             .map(ToString::to_string),
+        manifests_path: settings.manifests_path.as_ref().map(ToString::to_string),
+        manifests_loaded: ctx.manifests_overridden(),
     }
 }
 

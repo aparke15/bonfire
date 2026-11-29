@@ -140,6 +140,35 @@ fn show_config_json_outputs_effective_settings() {
             .unwrap()
             .ends_with("soft-souls/config.toml")
     );
+    assert_eq!(json["manifests_loaded"], false);
+    assert!(
+        json["manifests_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("soft-souls/games.json")
+    );
+}
+
+#[test]
+fn manifest_override_next_to_the_config_adds_games() {
+    let fixture = Fixture::new();
+    let config_dir = fixture.root.path().join("xdg-config/soft-souls");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(
+        config_dir.join("games.json"),
+        r#"[{ "name": "Custom", "slug": "custom", "ids": null,
+              "save_locations": { "windows": ["%AppData%/Custom"], "linux": ["~/custom"] },
+              "patterns": ["*.sav"], "notes": null }]"#,
+    )
+    .unwrap();
+
+    assert_eq!(fixture.json(&["show-config"])["manifests_loaded"], true);
+    let output = fixture.run(&["check-running", "custom", "--json"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]

@@ -224,7 +224,8 @@ mod tests {
 
         let error = format!("{:#}", load(&fixture).unwrap_err());
 
-        assert!(error.contains("config/games.json"), "{error}");
+        let path = fixture.dir.join("config").join("games.json");
+        assert!(error.contains(path.as_str()), "{error}");
         assert!(error.contains("game 'x'"), "{error}");
         assert!(error.contains("unknown token {steamid64}"), "{error}");
     }

@@ -210,7 +210,7 @@ mod tests {
     }
 
     fn write_config(dir: &Utf8Path, contents: &str) -> Utf8PathBuf {
-        let path = dir.join("config/config.toml");
+        let path = dir.join("config").join("config.toml");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, contents).unwrap();
         path

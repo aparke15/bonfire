@@ -407,6 +407,7 @@ pub fn current_platform() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use camino::Utf8Path;
     use std::{fs, time::SystemTime};
 
     #[test]
@@ -539,8 +540,8 @@ mod tests {
             resolve_save_candidates_for_platform(&hex, None, None, "windows", &env).unwrap();
         assert_eq!(candidates.len(), 1);
         assert_eq!(
-            candidates[0].path,
-            dir.join("DarkSoulsIII/01100001025e4c00").as_str()
+            Utf8Path::new(&candidates[0].path),
+            dir.join("DarkSoulsIII/01100001025e4c00")
         );
         assert_eq!(
             candidates[0].steam_id64.as_deref(),
@@ -576,8 +577,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            candidates[0].path,
-            dir.join("DarkSoulsII/01100001025E4C00").as_str()
+            Utf8Path::new(&candidates[0].path),
+            dir.join("DarkSoulsII/01100001025E4C00")
         );
         assert!(candidates[0].exists);
 
@@ -630,7 +631,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0].path, save_dir.as_str());
+        assert_eq!(Utf8Path::new(&candidates[0].path), save_dir);
         assert_eq!(candidates[0].matched_patterns, vec!["*.sav"]);
 
         let candidates =
@@ -795,7 +796,7 @@ mod tests {
 
                 let context = format!("{} on {platform}: {candidates:?}", manifest.slug);
                 let best = select_best_candidate(&candidates).expect(&context);
-                assert_eq!(best.path, save_dir.as_str(), "{context}");
+                assert_eq!(Utf8Path::new(&best.path), save_dir, "{context}");
                 assert_eq!(
                     best.steam_id64.as_deref(),
                     Some(crate::test_support::STEAM_ID),

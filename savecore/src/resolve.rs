@@ -1,11 +1,112 @@
+//! Save path templates and candidate selection.
+//!
+//! Template tokens:
+//!
+//! - `{steamLibrary}`: the `steamapps` directory of the library the game is
+//!   installed in (Proton prefixes live in `{steamLibrary}/compatdata`).
+//! - `{installDir}`: the game's install directory.
+//! - One Steam account token, in the spelling the game uses for its
+//!   per-account folder: `{steamId64}` (17-digit decimal SteamID64),
+//!   `{steamId64Hex}` (the SteamID64 as 16 hex digits, e.g. Dark Souls II and
+//!   III) or `{steamAccountId}` (the 32-bit account ID, e.g. Dark Souls
+//!   Remastered). Without an explicit Steam ID the folders that exist are
+//!   found by name; with one, it is converted to the template's spelling.
+//!   Candidates always report the account as a decimal SteamID64.
+//! - On Windows, `%VAR%` environment variables (plus `%Documents%`), and `~`
+//!   everywhere.
+
 use crate::{GameManifest, steam::SteamApp, types::ResolvedSaveCandidate};
+use anyhow::bail;
 use camino::Utf8PathBuf;
 use glob::Pattern;
 use std::{collections::HashMap, fs};
 use walkdir::WalkDir;
 
-const STEAM_ID64_TOKEN: &str = "{steamId64}";
 const STEAM_LIBRARY_TOKEN: &str = "{steamLibrary}";
+const INSTALL_DIR_TOKEN: &str = "{installDir}";
+
+/// SteamID64 of the individual account with account ID 0 in the public
+/// universe; account IDs are offsets from it.
+const STEAM_ID64_BASE: u64 = 76_561_197_960_265_728;
+
+/// Every `{token}` a save location may contain.
+pub const KNOWN_TOKENS: [&str; 5] = [
+    "steamLibrary",
+    "installDir",
+    "steamId64",
+    "steamId64Hex",
+    "steamAccountId",
+];
+
+/// How a save path spells the Steam account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SteamIdToken {
+    /// `{steamId64}`: 17 decimal digits.
+    Decimal,
+    /// `{steamId64Hex}`: 16 hex digits.
+    Hex,
+    /// `{steamAccountId}`: the low 32 bits, in decimal.
+    AccountId,
+}
+
+impl SteamIdToken {
+    pub(crate) const ALL: [Self; 3] = [Self::Decimal, Self::Hex, Self::AccountId];
+
+    pub(crate) fn placeholder(self) -> &'static str {
+        match self {
+            Self::Decimal => "{steamId64}",
+            Self::Hex => "{steamId64Hex}",
+            Self::AccountId => "{steamAccountId}",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        let placeholder = self.placeholder();
+        &placeholder[1..placeholder.len() - 1]
+    }
+
+    /// The SteamID64 a directory name stands for, if it is spelled this way.
+    fn parse_dir_name(self, name: &str) -> Option<u64> {
+        match self {
+            Self::Decimal => is_steam_id64_dir_name(name)
+                .then(|| name.parse().ok())
+                .flatten(),
+            Self::Hex => (name.len() == 16 && name.chars().all(|c| c.is_ascii_hexdigit()))
+                .then(|| u64::from_str_radix(name, 16).ok())
+                .flatten(),
+            Self::AccountId => {
+                (!name.is_empty() && name.len() <= 10 && name.chars().all(|c| c.is_ascii_digit()))
+                    .then(|| name.parse::<u32>().ok())
+                    .flatten()
+                    .map(|account| STEAM_ID64_BASE + u64::from(account))
+            }
+        }
+    }
+
+    fn format(self, steam_id64: u64) -> String {
+        match self {
+            Self::Decimal => steam_id64.to_string(),
+            Self::Hex => format!("{steam_id64:016x}"),
+            Self::AccountId => (steam_id64 & 0xFFFF_FFFF).to_string(),
+        }
+    }
+
+    /// The account token in `template`, if any.
+    pub(crate) fn find(template: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|token| template.contains(token.placeholder()))
+    }
+}
+
+/// One Steam account a template resolves for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SteamAccountDir {
+    token: SteamIdToken,
+    /// The folder name as it appears in the path.
+    dir_name: String,
+    steam_id64: u64,
+}
 
 fn expand_for_platform(
     template: &str,
@@ -49,27 +150,27 @@ fn resolve_save_candidates_for_platform(
     platform: &str,
     env_vars: &HashMap<String, String>,
 ) -> anyhow::Result<Vec<ResolvedSaveCandidate>> {
+    let steam_id64 = steam_id64.map(parse_steam_id64).transpose()?;
     let templates = platform_save_locations_for(manifest, platform);
     let mut candidates = Vec::new();
 
     for template in templates {
-        let Some(template) = template_with_steam_library(template, steam_app) else {
+        let Some(template) = template_with_steam_app(template, steam_app) else {
             continue;
         };
         let expanded_template = expand_for_platform(&template, &HashMap::new(), platform, env_vars);
-        let expanded_template = expanded_template.to_string();
-        let steam_ids = steam_ids_for_template(&expanded_template, steam_id64)?;
+        let accounts = steam_accounts_for_template(expanded_template.as_str(), steam_id64)?;
 
-        if steam_ids.is_empty() {
+        if accounts.is_empty() {
             candidates.push(candidate_from_template_for_platform(
                 manifest, &template, None, platform, env_vars,
             ));
         } else {
-            for steam_id in steam_ids {
+            for account in &accounts {
                 candidates.push(candidate_from_template_for_platform(
                     manifest,
                     &template,
-                    Some(&steam_id),
+                    Some(account),
                     platform,
                     env_vars,
                 ));
@@ -83,13 +184,28 @@ fn resolve_save_candidates_for_platform(
     Ok(candidates)
 }
 
-fn template_with_steam_library(template: &str, steam_app: Option<&SteamApp>) -> Option<String> {
-    if !template.contains(STEAM_LIBRARY_TOKEN) {
+/// Parses an explicit SteamID64 (decimal, as Steam shows it).
+pub fn parse_steam_id64(value: &str) -> anyhow::Result<u64> {
+    let value = value.trim();
+    match value.parse::<u64>() {
+        Ok(id) if is_steam_id64_dir_name(value) => Ok(id),
+        _ => bail!("'{value}' is not a SteamID64 (a 17-digit number such as 76561198000000000)"),
+    }
+}
+
+/// Fills in `{steamLibrary}` and `{installDir}`; `None` when the template
+/// needs them and the game isn't installed.
+fn template_with_steam_app(template: &str, steam_app: Option<&SteamApp>) -> Option<String> {
+    if !template.contains(STEAM_LIBRARY_TOKEN) && !template.contains(INSTALL_DIR_TOKEN) {
         return Some(template.to_string());
     }
 
     let steam_app = steam_app?;
-    Some(template.replace(STEAM_LIBRARY_TOKEN, steam_app.steamapps_dir.as_str()))
+    Some(
+        template
+            .replace(STEAM_LIBRARY_TOKEN, steam_app.steamapps_dir.as_str())
+            .replace(INSTALL_DIR_TOKEN, steam_app.install_dir.as_str()),
+    )
 }
 
 pub fn select_best_candidate(
@@ -113,27 +229,39 @@ fn platform_save_locations_for<'a>(manifest: &'a GameManifest, platform: &str) -
     }
 }
 
-fn steam_ids_for_template(template: &str, steam_id64: Option<&str>) -> anyhow::Result<Vec<String>> {
-    if !template.contains(STEAM_ID64_TOKEN) {
+fn steam_accounts_for_template(
+    template: &str,
+    steam_id64: Option<u64>,
+) -> anyhow::Result<Vec<SteamAccountDir>> {
+    let Some(token) = SteamIdToken::find(template) else {
         return Ok(Vec::new());
-    }
+    };
+    let existing = infer_steam_account_dirs(template, token)?;
 
-    if let Some(steam_id64) = steam_id64 {
-        return Ok(vec![steam_id64.to_string()]);
-    }
-
-    infer_steam_id64_dirs(template)
+    let Some(steam_id64) = steam_id64 else {
+        return Ok(existing);
+    };
+    // Prefer the folder as it is spelled on disk (hex case can differ).
+    let account = existing
+        .into_iter()
+        .find(|account| account.steam_id64 == steam_id64)
+        .unwrap_or_else(|| SteamAccountDir {
+            token,
+            dir_name: token.format(steam_id64),
+            steam_id64,
+        });
+    Ok(vec![account])
 }
 
 fn candidate_from_template_for_platform(
     manifest: &GameManifest,
     template: &str,
-    steam_id64: Option<&str>,
+    account: Option<&SteamAccountDir>,
     platform: &str,
     env_vars: &HashMap<String, String>,
 ) -> ResolvedSaveCandidate {
-    let vars = steam_id64
-        .map(|id| HashMap::from([("steamId64", id.to_string())]))
+    let vars = account
+        .map(|account| HashMap::from([(account.token.name(), account.dir_name.clone())]))
         .unwrap_or_default();
     let path = expand_for_platform(template, &vars, platform, env_vars);
     let exists = path.is_dir();
@@ -146,7 +274,7 @@ fn candidate_from_template_for_platform(
     ResolvedSaveCandidate {
         path: path.to_string(),
         source_template: template.to_string(),
-        steam_id64: steam_id64.map(ToOwned::to_owned),
+        steam_id64: account.map(|account| account.steam_id64.to_string()),
         exists,
         matched_patterns,
     }
@@ -205,30 +333,39 @@ fn windows_env_value(name: &str, env_vars: &HashMap<String, String>) -> Option<S
     None
 }
 
-fn infer_steam_id64_dirs(template: &str) -> anyhow::Result<Vec<String>> {
-    let (prefix, suffix) = template
-        .split_once(STEAM_ID64_TOKEN)
-        .ok_or_else(|| anyhow::anyhow!("template does not contain steam id token"))?;
+/// Finds the per-account folders that exist for `template`, in the
+/// spelling `token` stands for.
+fn infer_steam_account_dirs(
+    template: &str,
+    token: SteamIdToken,
+) -> anyhow::Result<Vec<SteamAccountDir>> {
+    let Some((prefix, suffix)) = template.split_once(token.placeholder()) else {
+        bail!("template does not contain {}", token.placeholder());
+    };
     let parent = Utf8PathBuf::from(shellexpand::tilde(prefix.trim_end_matches('/')).to_string());
 
     if !parent.is_dir() {
         return Ok(Vec::new());
     }
 
-    let mut ids = Vec::new();
+    let mut accounts = Vec::new();
     for entry in fs::read_dir(parent)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
-        if !is_steam_id64_dir_name(&name) {
+        let Some(steam_id64) = token.parse_dir_name(&name) else {
             continue;
-        }
+        };
         if suffix.is_empty() || entry.path().join(suffix.trim_start_matches('/')).exists() {
-            ids.push(name);
+            accounts.push(SteamAccountDir {
+                token,
+                dir_name: name,
+                steam_id64,
+            });
         }
     }
 
-    ids.sort();
-    Ok(ids)
+    accounts.sort_by(|left, right| left.dir_name.cmp(&right.dir_name));
+    Ok(accounts)
 }
 
 fn matching_patterns(path: &Utf8PathBuf, patterns: &[String]) -> Vec<String> {
@@ -329,11 +466,177 @@ mod tests {
         fs::create_dir_all(root.join("76561198000000000")).unwrap();
         fs::create_dir_all(root.join("not-a-steam-id")).unwrap();
 
-        let template = format!("{}/{STEAM_ID64_TOKEN}", root);
-        let ids = infer_steam_id64_dirs(&template).unwrap();
+        let template = format!("{}/{{steamId64}}", root);
+        let ids = infer_steam_account_dirs(&template, SteamIdToken::Decimal).unwrap();
 
-        assert_eq!(ids, vec!["76561198000000000"]);
+        assert_eq!(
+            ids,
+            vec![SteamAccountDir {
+                token: SteamIdToken::Decimal,
+                dir_name: "76561198000000000".into(),
+                steam_id64: 76561198000000000,
+            }]
+        );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn converts_steam_ids_between_spellings() {
+        let id = 76561198000000000;
+        assert_eq!(SteamIdToken::Decimal.format(id), "76561198000000000");
+        assert_eq!(SteamIdToken::Hex.format(id), "01100001025e4c00");
+        assert_eq!(SteamIdToken::AccountId.format(id), "39734272");
+
+        for token in SteamIdToken::ALL {
+            assert_eq!(token.parse_dir_name(&token.format(id)), Some(id));
+        }
+        assert_eq!(
+            SteamIdToken::Hex.parse_dir_name("01100001025E4C00"),
+            Some(id)
+        );
+        assert_eq!(SteamIdToken::Hex.parse_dir_name("76561198000000000"), None);
+        assert_eq!(SteamIdToken::Hex.parse_dir_name("01100001025e4c0g"), None);
+        assert_eq!(
+            SteamIdToken::AccountId.parse_dir_name("76561198000000000"),
+            None
+        );
+        assert_eq!(SteamIdToken::AccountId.parse_dir_name("9999999999"), None);
+        assert_eq!(SteamIdToken::AccountId.parse_dir_name(""), None);
+    }
+
+    #[test]
+    fn rejects_malformed_explicit_steam_ids() {
+        assert_eq!(
+            parse_steam_id64(" 76561198000000000 ").unwrap(),
+            76561198000000000
+        );
+        for bad in ["", "39734272", "01100001025e4c00", "7656119800000000x"] {
+            let err = parse_steam_id64(bad).unwrap_err();
+            assert!(format!("{err}").contains("not a SteamID64"), "{bad}");
+        }
+    }
+
+    fn account_manifest(windows: &str, patterns: &[&str]) -> GameManifest {
+        let mut manifest = crate::test_support::manifest("game");
+        manifest.save_locations.windows = vec![windows.to_string()];
+        manifest.patterns = patterns.iter().map(ToString::to_string).collect();
+        manifest
+    }
+
+    #[test]
+    fn resolves_hex_and_account_id_folders_as_steam_id64() {
+        let dir = crate::test_support::temp_dir();
+        let env = HashMap::from([("APPDATA".to_string(), dir.to_string())]);
+        fs::create_dir_all(dir.join("DarkSoulsIII/01100001025e4c00")).unwrap();
+        fs::write(dir.join("DarkSoulsIII/01100001025e4c00/DS30000.sl2"), b"x").unwrap();
+        // A decimal-looking folder isn't a hex account folder.
+        fs::create_dir_all(dir.join("DarkSoulsIII/76561198000000000")).unwrap();
+        fs::create_dir_all(dir.join("NBGI/39734272")).unwrap();
+        fs::create_dir_all(dir.join("NBGI/76561198000000000")).unwrap();
+
+        let hex = account_manifest("%AppData%/DarkSoulsIII/{steamId64Hex}", &["DS3*.sl2"]);
+        let candidates =
+            resolve_save_candidates_for_platform(&hex, None, None, "windows", &env).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(
+            candidates[0].path,
+            dir.join("DarkSoulsIII/01100001025e4c00").as_str()
+        );
+        assert_eq!(
+            candidates[0].steam_id64.as_deref(),
+            Some("76561198000000000")
+        );
+        assert_eq!(candidates[0].matched_patterns, vec!["DS3*.sl2"]);
+
+        let account = account_manifest("%AppData%/NBGI/{steamAccountId}", &["DRAKS*.sl2"]);
+        let candidates =
+            resolve_save_candidates_for_platform(&account, None, None, "windows", &env).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].path, dir.join("NBGI/39734272").as_str());
+        assert_eq!(
+            candidates[0].steam_id64.as_deref(),
+            Some("76561198000000000")
+        );
+    }
+
+    #[test]
+    fn explicit_steam_id_is_converted_to_the_template_spelling() {
+        let dir = crate::test_support::temp_dir();
+        let env = HashMap::from([("APPDATA".to_string(), dir.to_string())]);
+        // Upper-case on disk: the existing folder wins over the formatted name.
+        fs::create_dir_all(dir.join("DarkSoulsII/01100001025E4C00")).unwrap();
+
+        let hex = account_manifest("%AppData%/DarkSoulsII/{steamId64Hex}", &["*.sl2"]);
+        let candidates = resolve_save_candidates_for_platform(
+            &hex,
+            None,
+            Some("76561198000000000"),
+            "windows",
+            &env,
+        )
+        .unwrap();
+        assert_eq!(
+            candidates[0].path,
+            dir.join("DarkSoulsII/01100001025E4C00").as_str()
+        );
+        assert!(candidates[0].exists);
+
+        let account = account_manifest("%AppData%/NBGI/{steamAccountId}", &["*.sl2"]);
+        let candidates = resolve_save_candidates_for_platform(
+            &account,
+            None,
+            Some("76561198000000001"),
+            "windows",
+            &env,
+        )
+        .unwrap();
+        assert_eq!(candidates[0].path, dir.join("NBGI/39734273").as_str());
+        assert!(!candidates[0].exists);
+        assert_eq!(
+            candidates[0].steam_id64.as_deref(),
+            Some("76561198000000001")
+        );
+
+        let err =
+            resolve_save_candidates_for_platform(&account, None, Some("39734273"), "windows", &env)
+                .unwrap_err();
+        assert!(format!("{err}").contains("not a SteamID64"));
+    }
+
+    #[test]
+    fn install_dir_token_needs_an_installed_game() {
+        let dir = crate::test_support::temp_dir();
+        let install_dir = dir.join("steamapps/common/Lies of P");
+        let save_dir = install_dir.join("LiesofP/Saved/SaveGames/39734272");
+        fs::create_dir_all(&save_dir).unwrap();
+        fs::write(save_dir.join("SaveData-1_Character_1.sav"), b"x").unwrap();
+        let manifest = account_manifest(
+            "{installDir}/LiesofP/Saved/SaveGames/{steamAccountId}",
+            &["*.sav"],
+        );
+        let app = SteamApp {
+            appid: 1627720,
+            name: "Lies of P".into(),
+            steamapps_dir: dir.join("steamapps"),
+            install_dir,
+        };
+
+        let candidates = resolve_save_candidates_for_platform(
+            &manifest,
+            Some(&app),
+            None,
+            "windows",
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].path, save_dir.as_str());
+        assert_eq!(candidates[0].matched_patterns, vec!["*.sav"]);
+
+        let candidates =
+            resolve_save_candidates_for_platform(&manifest, None, None, "windows", &HashMap::new())
+                .unwrap();
+        assert!(candidates.is_empty());
     }
 
     #[test]
@@ -372,63 +675,128 @@ mod tests {
         fs::remove_dir_all(steamapps.parent().unwrap()).unwrap();
     }
 
+    /// Where each built-in game keeps a save for [`test_support::STEAM_ID`]
+    /// (account ID 39734272, hex 01100001025e4c00): Windows path relative to
+    /// the user profile, path inside the Proton prefix's user folder, and a
+    /// save file name.
+    const BUILT_IN_SAVES: [(&str, &str, &str); 8] = [
+        (
+            "ds1r",
+            "Documents/NBGI/DARK SOULS REMASTERED/39734272",
+            "DRAKS0005.sl2",
+        ),
+        (
+            "ds2-sotfs",
+            "AppData/Roaming/DarkSoulsII/01100001025e4c00",
+            "DS2SOFS0000.sl2",
+        ),
+        (
+            "ds3",
+            "AppData/Roaming/DarkSoulsIII/01100001025e4c00",
+            "DS30000.sl2",
+        ),
+        (
+            "sekiro",
+            "AppData/Roaming/Sekiro/76561198000000000",
+            "S0000.sl2",
+        ),
+        (
+            "elden-ring",
+            "AppData/Roaming/EldenRing/76561198000000000",
+            "ER0000.co2",
+        ),
+        (
+            "ac6",
+            "AppData/Roaming/ArmoredCore6/76561198000000000",
+            "AC60000.sl2.bak",
+        ),
+        (
+            "nightreign",
+            "AppData/Roaming/Nightreign/76561198000000000",
+            "NR0000.sl2",
+        ),
+        // Saved in the install folder, on both platforms.
+        ("lies-of-p", "", "SaveData-1_Character_1.sav"),
+    ];
+
+    fn built_in_save_dir(slug: &str, user_dir: &Utf8PathBuf, app: &SteamApp) -> Utf8PathBuf {
+        let (_, relative, _) = BUILT_IN_SAVES
+            .iter()
+            .find(|(game, _, _)| *game == slug)
+            .unwrap();
+        if relative.is_empty() {
+            app.install_dir.join("LiesofP/Saved/SaveGames/39734272")
+        } else {
+            user_dir.join(relative)
+        }
+    }
+
+    fn fake_app(dir: &camino::Utf8Path, appid: u32) -> SteamApp {
+        SteamApp {
+            appid,
+            name: appid.to_string(),
+            steamapps_dir: dir.join("library/steamapps"),
+            install_dir: dir.join(format!("library/steamapps/common/{appid}")),
+        }
+    }
+
     #[test]
-    fn resolves_supported_windows_manifest_paths() {
-        let root = unique_temp_dir("windows-saves");
-        let appdata = root.join("AppData/Roaming");
-        let local_appdata = root.join("AppData/Local");
-        let steam_id = "76561198000000000";
-        fs::create_dir_all(appdata.join(format!("EldenRing/{steam_id}"))).unwrap();
-        fs::write(
-            appdata.join(format!("EldenRing/{steam_id}/ER0000.sl2")),
-            b"elden ring",
-        )
-        .unwrap();
-        fs::create_dir_all(appdata.join(format!("DarkSoulsIII/{steam_id}"))).unwrap();
-        fs::write(
-            appdata.join(format!("DarkSoulsIII/{steam_id}/DS30000.sl2")),
-            b"ds3",
-        )
-        .unwrap();
-        fs::create_dir_all(local_appdata.join("LiesofP/Saved/SaveGames")).unwrap();
-        fs::write(
-            local_appdata.join("LiesofP/Saved/SaveGames/SaveData.sav"),
-            b"lies of p",
-        )
-        .unwrap();
-        let env = HashMap::from([
-            ("APPDATA".to_string(), appdata.to_string()),
-            ("LOCALAPPDATA".to_string(), local_appdata.to_string()),
-            ("USERPROFILE".to_string(), root.to_string()),
-        ]);
-
+    fn every_built_in_game_resolves_on_windows_and_proton() {
         let manifests = crate::load_manifests().unwrap();
-        let elden_ring = manifests
-            .iter()
-            .find(|manifest| manifest.slug == "elden-ring")
-            .unwrap();
-        let ds3 = manifests
-            .iter()
-            .find(|manifest| manifest.slug == "ds3")
-            .unwrap();
-        let lies_of_p = manifests
-            .iter()
-            .find(|manifest| manifest.slug == "lies-of-p")
-            .unwrap();
+        assert_eq!(manifests.len(), BUILT_IN_SAVES.len());
 
-        let elden_candidates =
-            resolve_save_candidates_for_platform(elden_ring, None, None, "windows", &env).unwrap();
-        let ds3_candidates =
-            resolve_save_candidates_for_platform(ds3, None, None, "windows", &env).unwrap();
-        let lies_candidates =
-            resolve_save_candidates_for_platform(lies_of_p, None, None, "windows", &env).unwrap();
+        for manifest in &manifests {
+            let appid = manifest.steam_appid().unwrap();
+            let (_, _, file) = BUILT_IN_SAVES
+                .iter()
+                .find(|(game, _, _)| *game == manifest.slug)
+                .unwrap_or_else(|| panic!("no fixture for {}", manifest.slug));
 
-        assert_eq!(elden_candidates[0].steam_id64.as_deref(), Some(steam_id));
-        assert_eq!(elden_candidates[0].matched_patterns, vec!["ER*.sl2"]);
-        assert_eq!(ds3_candidates[0].matched_patterns, vec!["DS*.sl2"]);
-        assert_eq!(lies_candidates[0].matched_patterns, vec!["*.sav"]);
+            for platform in ["windows", "linux"] {
+                let dir = crate::test_support::temp_dir();
+                let app = fake_app(&dir, appid);
+                let user_dir = match platform {
+                    "windows" => dir.join("Users/test"),
+                    _ => app
+                        .steamapps_dir
+                        .join(format!("compatdata/{appid}/pfx/drive_c/users/steamuser")),
+                };
+                let save_dir = built_in_save_dir(&manifest.slug, &user_dir, &app);
+                fs::create_dir_all(&save_dir).unwrap();
+                fs::write(save_dir.join(file), b"save").unwrap();
+                fs::write(save_dir.join("steam_autocloud.vdf"), b"").unwrap();
+                let env = HashMap::from([
+                    (
+                        "APPDATA".to_string(),
+                        user_dir.join("AppData/Roaming").to_string(),
+                    ),
+                    (
+                        "LOCALAPPDATA".to_string(),
+                        user_dir.join("AppData/Local").to_string(),
+                    ),
+                    ("USERPROFILE".to_string(), user_dir.to_string()),
+                ]);
 
-        fs::remove_dir_all(root).unwrap();
+                let candidates = resolve_save_candidates_for_platform(
+                    manifest,
+                    Some(&app),
+                    None,
+                    platform,
+                    &env,
+                )
+                .unwrap();
+
+                let context = format!("{} on {platform}: {candidates:?}", manifest.slug);
+                let best = select_best_candidate(&candidates).expect(&context);
+                assert_eq!(best.path, save_dir.as_str(), "{context}");
+                assert_eq!(
+                    best.steam_id64.as_deref(),
+                    Some(crate::test_support::STEAM_ID),
+                    "{context}"
+                );
+                assert_eq!(best.matched_patterns.len(), 1, "{context}");
+            }
+        }
     }
 
     #[test]

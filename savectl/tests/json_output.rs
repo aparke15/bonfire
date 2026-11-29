@@ -5,7 +5,9 @@ use std::{
     process::{Command, Output},
 };
 
-const STEAM_ID: &str = "76561198000000000";
+/// Dark Souls III names account folders with the SteamID64 in hex
+/// (76561198000000000 here).
+const STEAM_ID_DIR: &str = "01100001025e4c00";
 
 #[test]
 fn detect_json_outputs_typed_result() {
@@ -27,7 +29,7 @@ fn backup_dry_run_json_outputs_plan_without_writing() {
         json["source_save_path"]
             .as_str()
             .unwrap()
-            .ends_with(STEAM_ID)
+            .ends_with(STEAM_ID_DIR)
     );
     assert_eq!(json["files"][0]["path"], "DS30000.sl2");
     assert!(json["metadata"].is_null());
@@ -72,7 +74,7 @@ fn plan_restore_json_outputs_resolved_paths() {
         json["restore_destination_path"]
             .as_str()
             .unwrap()
-            .ends_with(STEAM_ID)
+            .ends_with(STEAM_ID_DIR)
     );
     assert_eq!(json["files_to_restore"][0]["action"], "overwrite");
 }
@@ -206,7 +208,7 @@ impl Fixture {
         self.root
             .path()
             .join("steam/steamapps/compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII")
-            .join(STEAM_ID)
+            .join(STEAM_ID_DIR)
             .join("DS30000.sl2")
     }
 
@@ -253,7 +255,7 @@ fn write_fake_ds3_steam_root(root: &Path) {
     let steamapps = root.join("steamapps");
     let save_dir = steamapps
         .join("compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII")
-        .join(STEAM_ID);
+        .join(STEAM_ID_DIR);
     fs::create_dir_all(&save_dir).unwrap();
     fs::write(
         steamapps.join("libraryfolders.vdf"),

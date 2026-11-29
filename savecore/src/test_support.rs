@@ -1,6 +1,9 @@
 //! Shared fixtures for unit tests. Everything lives in a temporary directory
 //! that is removed on drop; nothing reads the real config, env vars or Steam.
 
+// `Fixture` is only used by the API tests, which don't run on Windows.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
+
 use crate::{
     GameIds, GameManifest, SaveLocations,
     config::{Environment, SettingsOverrides},

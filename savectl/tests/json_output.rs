@@ -6,6 +6,8 @@ use std::{
 };
 
 const STEAM_ID: &str = "76561198000000000";
+const PROTON_DS3_SAVES: &str =
+    "steam/steamapps/compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII";
 
 #[test]
 fn detect_json_outputs_typed_result() {
@@ -132,12 +134,7 @@ fn show_config_json_outputs_effective_settings() {
 
     assert_eq!(json["config_loaded"], false);
     assert_eq!(json["backup_root"], fixture.backup_root().to_str().unwrap());
-    assert!(
-        json["config_path"]
-            .as_str()
-            .unwrap()
-            .ends_with("soft-souls/config.toml")
-    );
+    assert_eq!(json["config_path"], fixture.config_path().to_str().unwrap());
 }
 
 #[test]
@@ -191,34 +188,68 @@ impl Fixture {
             .prefix("savectl-test-")
             .tempdir()
             .unwrap();
-        for dir in ["work", "home", "xdg-config", "xdg-data"] {
+        for dir in [
+            "work",
+            "home",
+            "xdg-config",
+            "xdg-data",
+            "appdata",
+            "localappdata",
+        ] {
             fs::create_dir_all(root.path().join(dir)).unwrap();
         }
-        write_fake_ds3_steam_root(&root.path().join("steam"));
-        Self { root }
+        let fixture = Self { root };
+        write_fake_ds3_steam_root(&fixture.root.path().join("steam"));
+        let save_dir = fixture.save_file().parent().unwrap().to_path_buf();
+        fs::create_dir_all(&save_dir).unwrap();
+        fs::write(fixture.save_file(), b"fake save").unwrap();
+        fixture
+    }
+
+    /// The default config path: `$XDG_CONFIG_HOME/soft-souls/config.toml`.
+    fn config_path(&self) -> PathBuf {
+        self.root.path().join("xdg-config/soft-souls/config.toml")
     }
 
     fn backup_root(&self) -> PathBuf {
         self.root.path().join("xdg-data/soft-souls/backups")
     }
 
+    /// Where the DS3 manifest looks on this platform: the Proton prefix on
+    /// Linux, `%APPDATA%` (pointed into the fixture by `run`) on Windows.
     fn save_file(&self) -> PathBuf {
-        self.root
-            .path()
-            .join("steam/steamapps/compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII")
-            .join(STEAM_ID)
-            .join("DS30000.sl2")
+        let saves = if cfg!(windows) {
+            self.root.path().join("appdata/DarkSoulsIII")
+        } else {
+            self.root.path().join(PROTON_DS3_SAVES)
+        };
+        saves.join(STEAM_ID).join("DS30000.sl2")
     }
 
     fn run(&self, args: &[&str]) -> Output {
         let root = self.root.path();
-        Command::new(env!("CARGO_BIN_EXE_savectl"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_savectl"));
+        // `directories` only follows XDG_* on Linux; Windows uses Known
+        // Folders, which no environment variable redirects. Pin the config
+        // file and backup root there so the tests never touch the real
+        // profile. A test's own flags win; a test's `--config` also supplies
+        // the backup root.
+        if !cfg!(target_os = "linux") && !args.contains(&"--config") {
+            command.arg("--config").arg(self.config_path());
+            if !args.contains(&"--backup-root") {
+                command.arg("--backup-root").arg(self.backup_root());
+            }
+        }
+        command
             .args(args)
             .current_dir(root.join("work"))
             .env("soft_souls_steam_root", root.join("steam"))
             .env("XDG_CONFIG_HOME", root.join("xdg-config"))
             .env("XDG_DATA_HOME", root.join("xdg-data"))
             .env("HOME", root.join("home"))
+            .env("APPDATA", root.join("appdata"))
+            .env("LOCALAPPDATA", root.join("localappdata"))
+            .env("USERPROFILE", root.join("home"))
             .output()
             .unwrap()
     }
@@ -251,10 +282,7 @@ impl Fixture {
 
 fn write_fake_ds3_steam_root(root: &Path) {
     let steamapps = root.join("steamapps");
-    let save_dir = steamapps
-        .join("compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII")
-        .join(STEAM_ID);
-    fs::create_dir_all(&save_dir).unwrap();
+    fs::create_dir_all(&steamapps).unwrap();
     fs::write(
         steamapps.join("libraryfolders.vdf"),
         "\"libraryfolders\"\n{\n}\n",
@@ -265,5 +293,4 @@ fn write_fake_ds3_steam_root(root: &Path) {
         "\"AppState\"\n{\n  \"appid\" \"374320\"\n  \"name\" \"DARK SOULS III\"\n  \"installdir\" \"DARK SOULS III\"\n}\n",
     )
     .unwrap();
-    fs::write(save_dir.join("DS30000.sl2"), b"fake save").unwrap();
 }

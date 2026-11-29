@@ -360,7 +360,14 @@ mod tests {
             install_dir: steamapps.join("common/DARK SOULS III"),
         };
 
-        let candidates = resolve_save_candidates(&manifest, Some(&app), None).unwrap();
+        let candidates = resolve_save_candidates_for_platform(
+            &manifest,
+            Some(&app),
+            None,
+            "linux",
+            &HashMap::new(),
+        )
+        .unwrap();
 
         assert_eq!(candidates.len(), 1);
         assert_eq!(

@@ -1,8 +1,10 @@
 # Soft Souls Saver
 
-CLI-first save manager for Souls and Souls-like games, with a small native desktop shell.
+Save manager for Souls and Souls-like games, with a command-line tool and a native desktop app.
 
-The current focus is a small Rust workspace that can detect supported Steam games on Linux and Windows, resolve save directories from a manifest, create timestamped zip backups, inspect snapshots, and restore through an explicit planning/safety flow. The code is intentionally structured so adapters reuse the same core logic without moving business logic out of the core crate.
+> **Status:** early prototype. Expect breaking changes to the CLI, the on-disk backup format, and the core API. See [docs/roadmap.md](docs/roadmap.md) for the plan to v1.
+
+Today the Rust workspace can detect supported Steam games on Linux and Windows, resolve save directories from a manifest, create timestamped zip backups, inspect snapshots, and restore through an explicit planning/safety flow. All adapters (CLI, UI) go through the same core crate so business logic lives in one place.
 
 ## Workspace
 
@@ -114,7 +116,7 @@ The currently supported Windows save locations are manifest-backed for Elden Rin
 
 ## Desktop UI
 
-`saveui` is intentionally small. It lists detected supported games, shows snapshots for the selected game, creates backups, previews restore plans, and only enables restore after an explicit confirmation step. Potentially blocking core calls run on short-lived worker threads and report back to the UI over a channel.
+`saveui` is currently minimal. It lists detected supported games, shows snapshots for the selected game, creates backups, previews restore plans, and only enables restore after an explicit confirmation step. Potentially blocking core calls run on short-lived worker threads and report back to the UI over a channel.
 
 The UI calls `savecore::api` directly. It does not shell out to `savectl` and does not duplicate path resolution, snapshot discovery, backup, or restore safety logic.
 
@@ -128,7 +130,7 @@ cargo clippy
 cargo test
 ```
 
-Linux support remains the most exercised path. Windows core support exists, but packaging, installer behavior, and release signing are intentionally out of scope.
+Linux support remains the most exercised path. Windows core support exists but has not yet been validated on a real machine.
 
 ## Windows Manual Testing
 
@@ -139,18 +141,17 @@ rustup target add x86_64-pc-windows-gnu
 cargo build --release --target x86_64-pc-windows-gnu -p savectl -p saveui
 ```
 
-Generated zip bundles are written under `dist/` when packaging locally. The bundle contains `savectl.exe`, `saveui.exe`, this README, and the Windows smoke-test checklist. Runtime game metadata is embedded into the binaries, so no separate asset directory is required.
+Game metadata is embedded into the binaries, so `savectl.exe` and `saveui.exe` can be copied to a Windows machine on their own. There is no packaging script in the repo yet; `dist/` is git-ignored for locally assembled bundles.
 
 See `docs/windows-smoke-test.md` for the manual checklist to run on a real Windows Steam machine.
 
-## Non-Goals For Now
+## License
 
-- No daemon/background host yet
-- No global hotkeys yet
-- No tray app yet
-- No file watching yet
-- No automatic backups on exit yet
-- No cloud sync yet
-- No Windows installer or code signing yet
-- No Steam Cloud handling yet
-- No process injection or game hooks
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <http://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this project by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

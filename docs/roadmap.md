@@ -70,8 +70,8 @@ Snapshots made before Phase 1 (no `format_version`) are listed as unsupported an
 
 ## Phase 6: Release engineering
 
-- [ ] GitHub Actions CI: fmt, clippy, tests on Linux and Windows runners.
-- [ ] Release workflow on tag: Linux x86_64 tarball (optionally AppImage) and Windows zip, with SHA-256 checksums, attached to a GitHub Release.
+- [x] GitHub Actions CI: fmt, clippy, tests on Linux and Windows runners (`.github/workflows/ci.yml`, toolchain pinned to 1.95.0, no apt packages: every X11/Wayland/GL library is loaded at run time). Not yet run on GitHub; the Windows test run is reasoned, not observed (the tests were only compiled for `x86_64-pc-windows-gnu`). The `savecore::api` tests are skipped on Windows because their fixture is Proton-shaped and the Windows manifests resolve through the real `%APPDATA%`; injecting the platform environment through `Context` would let them run there.
+- [x] Release workflow on tag: Linux x86_64 tarball (optionally AppImage) and Windows zip, with SHA-256 checksums, attached to a GitHub Release (`.github/workflows/release.yml`; no AppImage yet). Not yet exercised by a real tag. The Linux build runs on `ubuntu-latest`, so it needs that image's glibc or newer.
 - [ ] Versioning, CHANGELOG, app icon.
 - [ ] User guide: install, hotkeys, Wayland caveats, Steam Cloud, the quickload workflow, pinning the tray icon out of the Windows overflow area.
 - [ ] Decide on Windows code signing, or document the SmartScreen warning for unsigned builds.

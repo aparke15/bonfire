@@ -157,6 +157,19 @@ cargo test
 
 Linux support remains the most exercised path. Windows core support exists but has not yet been validated on a real machine.
 
+## CI and Releases
+
+GitHub Actions runs `cargo fmt --all --check`, then `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` on Linux and Windows, for every pull request and push to `main` (`.github/workflows/ci.yml`).
+
+To cut a release, bump the crate versions in the `Cargo.toml` files (the workflow does not check them yet), commit, then tag that commit `vX.Y.Z` and push the tag:
+
+```sh
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+The release workflow (`.github/workflows/release.yml`) builds `savectl` and `saveui` for `x86_64-unknown-linux-gnu` (`.tar.gz`) and `x86_64-pc-windows-msvc` (`.zip`), each with this README and both licenses, and publishes them with `.sha256` files and a combined `SHA256SUMS` as a GitHub Release. Tags with a hyphen (`v1.0.0-beta.1`) become pre-releases. On Linux, `saveui` loads X11 or Wayland, xkbcommon and EGL/GL libraries at run time; any desktop has them.
+
 ## Windows Manual Testing
 
 Build Windows release binaries from Linux with the GNU Windows target:

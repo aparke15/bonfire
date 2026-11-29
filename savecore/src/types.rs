@@ -2,7 +2,10 @@
 //! the CLI's `--json` output; the on-disk snapshot format lives in
 //! [`crate::snapshot`] and is versioned separately.
 
-use crate::snapshot::{SnapshotFile, SnapshotKind, SnapshotMetadata};
+use crate::{
+    config::Retention,
+    snapshot::{SnapshotFile, SnapshotKind, SnapshotMetadata},
+};
 use serde::{Deserialize, Serialize};
 
 // ---- detect ----
@@ -72,6 +75,10 @@ pub struct RestoreRequest {
     /// A snapshot ID (`<game>/<timestamp>`) or a path to a snapshot directory.
     pub snapshot: String,
     pub steam_id64: Option<String>,
+    /// Restore even though the game appears to be running. Only useful at
+    /// the title screen: FromSoft games read the save there and overwrite it
+    /// from memory once a character is loaded. Quickload sets this.
+    pub allow_while_running: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -123,13 +130,20 @@ pub enum RestorePlanWarning {
     SteamIdMismatch,
     /// The destination has `steam_autocloud.vdf`: Steam Cloud syncs it.
     SteamCloudMayOverwrite,
+    /// The game is running and the request didn't allow that.
+    GameRunning,
+    /// The game is running and the request allowed it.
+    RestoringWhileRunning,
 }
 
 impl RestorePlanWarning {
     pub fn blocks_restore_execution(&self) -> bool {
         !matches!(
             self,
-            Self::SaveDirMissing | Self::SteamIdMismatch | Self::SteamCloudMayOverwrite
+            Self::SaveDirMissing
+                | Self::SteamIdMismatch
+                | Self::SteamCloudMayOverwrite
+                | Self::RestoringWhileRunning
         )
     }
 
@@ -159,6 +173,12 @@ impl RestorePlanWarning {
                  restore while the game is at the title screen (or closed), and if Steam reports \
                  a cloud conflict on next launch, keep the local files"
             }
+            Self::GameRunning => {
+                "the game is running; quit to the title screen and use quickload, or close the game first"
+            }
+            Self::RestoringWhileRunning => {
+                "the game is running: be at the title screen and load the character only after the restore, or the game will overwrite it"
+            }
         }
     }
 }
@@ -168,6 +188,11 @@ pub struct RestoreResult {
     pub dry_run: bool,
     pub plan: RestorePlanResult,
     pub safety_backup: Option<BackupResult>,
+    /// Set when no safety snapshot was needed because the current save files
+    /// already match this snapshot.
+    pub current_save_matches: Option<String>,
+    /// Safety snapshots removed by retention afterwards.
+    pub pruned: Vec<String>,
 }
 
 // ---- activity ----
@@ -261,4 +286,92 @@ pub struct EffectiveSettingsResult {
     pub manifests_path: Option<String>,
     /// Whether that file exists and was applied.
     pub manifests_loaded: bool,
+    pub retention: Retention,
+}
+
+// ---- quick slots ----
+
+#[derive(Debug, Clone, Default)]
+pub struct QuickRequest {
+    pub game_slug: String,
+    /// Quicksave: which account's save directory to copy when several exist.
+    /// Quickload: where to restore; defaults to the account the quicksave
+    /// was taken from.
+    pub steam_id64: Option<String>,
+}
+
+impl QuickRequest {
+    pub fn new(game_slug: impl Into<String>) -> Self {
+        Self {
+            game_slug: game_slug.into(),
+            steam_id64: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuicksaveResult {
+    pub backup: BackupResult,
+    /// Older quicksaves removed by retention.
+    pub pruned: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuickloadResult {
+    /// The quicksave that was restored.
+    pub snapshot_id: String,
+    pub restore: RestoreResult,
+}
+
+/// Which snapshot quickload restores.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuickSelection {
+    /// A specific snapshot of the game (ID or directory in the backup root),
+    /// of any kind.
+    Snapshot(String),
+    /// The quicksave before the current one.
+    Older,
+    /// The quicksave after the current one.
+    Newer,
+    /// The newest quicksave.
+    Newest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuickSlotsResult {
+    pub game_slug: String,
+    /// What quickload restores: the selected snapshot, otherwise the newest
+    /// quicksave.
+    pub current: Option<String>,
+    /// The game's quicksaves, newest first.
+    pub quicksaves: Vec<SnapshotSummary>,
+}
+
+// ---- auto-backup ----
+
+#[derive(Debug, Clone, Default)]
+pub struct AutoBackupRequest {
+    pub game_slug: String,
+    pub steam_id64: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutoBackupResult {
+    /// The new snapshot; `None` when the save files already match one.
+    pub snapshot: Option<BackupResult>,
+    /// The existing snapshot holding exactly the current save files.
+    pub unchanged_since: Option<String>,
+    /// Older auto snapshots removed by retention.
+    pub pruned: Vec<String>,
+}
+
+// ---- retention ----
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PruneResult {
+    pub dry_run: bool,
+    pub retention: Retention,
+    /// Snapshots removed (or, for a dry run, that would be).
+    pub removed: Vec<SnapshotSummary>,
 }

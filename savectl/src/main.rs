@@ -3,10 +3,19 @@ use camino::Utf8PathBuf;
 use clap::{Parser, Subcommand};
 use savecore::{
     Context, SettingsOverrides, api,
-    types::{ActivityWarning, BackupRequest, RestorePlanWarning, RestoreRequest, SnapshotSummary},
+    types::{
+        ActivityWarning, AutoBackupResult, BackupRequest, QuickRequest, QuickSelection,
+        RestorePlanWarning, RestoreRequest, RestoreResult, SnapshotSummary,
+    },
+    watch::{AutoBackup, AutoBackupEvent, AutoBackupOptions, AutoTrigger},
 };
 use serde::Serialize;
-use std::{io, process::ExitCode};
+use std::{
+    io::{self, Write},
+    process::ExitCode,
+    sync::mpsc,
+    time::Duration,
+};
 
 #[derive(Parser)]
 #[command(
@@ -63,8 +72,66 @@ enum Cmd {
         snapshot: String,
         #[arg(long)]
         steam_id64: Option<String>,
+        /// Restore even though the game is running. Only works at the title
+        /// screen, before loading a character.
+        #[arg(long)]
+        allow_running: bool,
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Snapshot the save as a quicksave and make it the current quick slot.
+    Quicksave {
+        game_slug: String,
+        #[arg(long)]
+        steam_id64: Option<String>,
+    },
+    /// Restore the current quick slot. Works with the game at the title
+    /// screen: press this before loading the character.
+    Quickload {
+        game_slug: String,
+        /// Restore into this account instead of the quicksave's own.
+        #[arg(long)]
+        steam_id64: Option<String>,
+    },
+    /// Show the quicksaves, or choose which one quickload restores.
+    Quick {
+        game_slug: String,
+        /// Step to the quicksave before the current one.
+        #[arg(long, group = "selection")]
+        older: bool,
+        /// Step to the quicksave after the current one.
+        #[arg(long, group = "selection")]
+        newer: bool,
+        /// Go back to the newest quicksave.
+        #[arg(long, group = "selection")]
+        newest: bool,
+        /// Quickload this snapshot (any kind) from now on.
+        #[arg(long, group = "selection", value_name = "SNAPSHOT")]
+        select: Option<String>,
+    },
+    /// Delete old quick, auto and safety snapshots beyond the `[retention]`
+    /// counts. Manual snapshots and the current quicksave are kept.
+    Prune {
+        game_slug: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Set or clear a snapshot's label.
+    Label {
+        /// Snapshot ID (`<game>/<timestamp>`) or snapshot directory.
+        snapshot: String,
+        /// New label; omit or pass "" to clear it.
+        label: Option<String>,
+    },
+    /// Watch a game and take auto snapshots when its save changes or it
+    /// exits, until Ctrl-C.
+    Watch {
+        game_slug: String,
+        #[arg(long)]
+        steam_id64: Option<String>,
+        /// Seconds without further save changes before backing up.
+        #[arg(long, default_value_t = 3.0, value_name = "SECONDS")]
+        debounce: f64,
     },
     /// List snapshots, newest first.
     ListSnapshots { game_slug: Option<String> },
@@ -173,6 +240,7 @@ fn run(cli: Cli) -> Result<()> {
                     game_slug,
                     snapshot,
                     steam_id64,
+                    ..Default::default()
                 },
             )?;
             if json {
@@ -204,6 +272,7 @@ fn run(cli: Cli) -> Result<()> {
             game_slug,
             snapshot,
             steam_id64,
+            allow_running,
             dry_run,
         } => {
             let result = api::restore_game(
@@ -212,36 +281,124 @@ fn run(cli: Cli) -> Result<()> {
                     game_slug,
                     snapshot,
                     steam_id64,
+                    allow_while_running: allow_running,
                 },
                 dry_run,
             )?;
             if json {
                 return print_json(&result);
             }
-            let plan = &result.plan;
-            let verb = if result.dry_run {
-                "would restore"
-            } else {
-                "restored"
-            };
-            println!(
-                "{verb} {} file(s) from {} into {}",
-                plan.files_to_restore.len(),
-                plan.snapshot.id,
-                plan.restore_destination_path.as_deref().unwrap_or("?")
-            );
-            if let Some(backup) = &result.safety_backup {
-                println!(
-                    "previous save kept as {}",
-                    backup
-                        .snapshot_id
-                        .as_deref()
-                        .unwrap_or(&backup.snapshot_dir)
-                );
-            }
-            print_plan_warnings(&plan.warnings);
-            print_activity(&plan.activity_warnings);
+            print_restore(&result);
         }
+        Cmd::Quicksave {
+            game_slug,
+            steam_id64,
+        } => {
+            let result = api::quicksave(
+                &ctx,
+                &QuickRequest {
+                    game_slug,
+                    steam_id64,
+                },
+            )?;
+            if json {
+                return print_json(&result);
+            }
+            println!(
+                "quicksaved {}",
+                result.backup.snapshot_id.as_deref().unwrap_or("?")
+            );
+            print_pruned(&result.pruned);
+        }
+        Cmd::Quickload {
+            game_slug,
+            steam_id64,
+        } => {
+            let result = api::quickload(
+                &ctx,
+                &QuickRequest {
+                    game_slug,
+                    steam_id64,
+                },
+            )?;
+            if json {
+                return print_json(&result);
+            }
+            print_restore(&result.restore);
+        }
+        Cmd::Quick {
+            game_slug,
+            older,
+            newer,
+            newest,
+            select,
+        } => {
+            let selection = match (older, newer, newest, select) {
+                (true, ..) => Some(QuickSelection::Older),
+                (_, true, ..) => Some(QuickSelection::Newer),
+                (_, _, true, _) => Some(QuickSelection::Newest),
+                (.., Some(snapshot)) => Some(QuickSelection::Snapshot(snapshot)),
+                _ => None,
+            };
+            let result = match selection {
+                Some(selection) => api::select_quick(&ctx, &game_slug, &selection)?,
+                None => api::quick_slots(&ctx, &game_slug)?,
+            };
+            if json {
+                return print_json(&result);
+            }
+            match &result.current {
+                Some(current) => println!("quickload restores {current}"),
+                None => println!("no quicksaves for {} yet", result.game_slug),
+            }
+            for snapshot in &result.quicksaves {
+                let marker = if result.current.as_deref() == Some(snapshot.id.as_str()) {
+                    "*"
+                } else {
+                    " "
+                };
+                print!("{marker} ");
+                print_snapshot_line(snapshot);
+            }
+        }
+        Cmd::Prune { game_slug, dry_run } => {
+            let result = api::prune(&ctx, game_slug.as_deref(), dry_run)?;
+            if json {
+                return print_json(&result);
+            }
+            let verb = if result.dry_run {
+                "would delete"
+            } else {
+                "deleted"
+            };
+            let retention = result.retention;
+            println!(
+                "keeping {} quick, {} auto, {} safety snapshot(s) per game (0 = keep all)",
+                retention.quick, retention.auto, retention.safety
+            );
+            if result.removed.is_empty() {
+                println!("nothing to prune");
+            }
+            for snapshot in &result.removed {
+                print!("{verb} ");
+                print_snapshot_line(snapshot);
+            }
+        }
+        Cmd::Label { snapshot, label } => {
+            let result = api::label_snapshot(&ctx, &snapshot, label.as_deref())?;
+            if json {
+                return print_json(&result);
+            }
+            match &result.label {
+                Some(label) => println!("{}: labelled \"{label}\"", result.id),
+                None => println!("{}: label cleared", result.id),
+            }
+        }
+        Cmd::Watch {
+            game_slug,
+            steam_id64,
+            debounce,
+        } => return watch(ctx, &game_slug, steam_id64, debounce, json),
         Cmd::ListSnapshots { game_slug } => {
             let result = api::list_snapshots(&ctx, game_slug.as_deref())?;
             if json {
@@ -310,6 +467,11 @@ fn run(cli: Cli) -> Result<()> {
                     " (not present)"
                 }
             );
+            let retention = result.retention;
+            println!(
+                "retention: quick {}, auto {}, safety {} (0 = keep all)",
+                retention.quick, retention.auto, retention.safety
+            );
         }
         Cmd::CheckRunning { game_slug } => {
             let result = api::check_game_activity(&ctx, game_slug.as_deref())?;
@@ -330,6 +492,177 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+fn print_restore(result: &RestoreResult) {
+    let plan = &result.plan;
+    let verb = if result.dry_run {
+        "would restore"
+    } else {
+        "restored"
+    };
+    println!(
+        "{verb} {} file(s) from {} into {}",
+        plan.files_to_restore.len(),
+        plan.snapshot.id,
+        plan.restore_destination_path.as_deref().unwrap_or("?")
+    );
+    if let Some(backup) = &result.safety_backup {
+        println!(
+            "previous save kept as {}",
+            backup
+                .snapshot_id
+                .as_deref()
+                .unwrap_or(&backup.snapshot_dir)
+        );
+    } else if let Some(id) = &result.current_save_matches {
+        println!("previous save was already in {id}");
+    }
+    print_pruned(&result.pruned);
+    print_plan_warnings(&plan.warnings);
+    print_activity(&plan.activity_warnings);
+}
+
+fn print_pruned(pruned: &[String]) {
+    for id in pruned {
+        println!("pruned {id}");
+    }
+}
+
+/// Runs auto-backup in the foreground until Ctrl-C. With `--json`, prints
+/// one JSON object per event (JSON lines).
+fn watch(
+    ctx: Context,
+    game_slug: &str,
+    steam_id64: Option<String>,
+    debounce: f64,
+    json: bool,
+) -> Result<()> {
+    let debounce = Duration::try_from_secs_f64(debounce)
+        .map_err(|_| anyhow::anyhow!("--debounce must be a non-negative number of seconds"))?;
+    let (service, events) = AutoBackup::start(
+        ctx,
+        game_slug,
+        AutoBackupOptions {
+            steam_id64,
+            debounce,
+            ..Default::default()
+        },
+    )?;
+    let (stop_tx, stop_rx) = mpsc::channel();
+    ctrlc::set_handler(move || {
+        let _ = stop_tx.send(());
+    })?;
+    let mut service = Some(service);
+    loop {
+        if stop_rx.try_recv().is_ok()
+            && let Some(service) = service.take()
+        {
+            // Waits for a backup in progress, then emits `Stopped`.
+            service.stop();
+        }
+        match events.recv_timeout(Duration::from_millis(200)) {
+            Ok(event) => {
+                let stopped = matches!(event, AutoBackupEvent::Stopped);
+                if json {
+                    print_json_line(&WatchEvent::from(&event))?;
+                } else {
+                    print_watch_event(&event);
+                }
+                if stopped {
+                    return Ok(());
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+    }
+}
+
+fn print_watch_event(event: &AutoBackupEvent) {
+    let time = chrono::Local::now().format("%H:%M:%S");
+    match event {
+        AutoBackupEvent::Watching {
+            save_dir,
+            game_running,
+        } => {
+            println!("[{time}] watching {save_dir} (Ctrl-C to stop)");
+            if *game_running {
+                println!("[{time}] the game is running");
+            }
+        }
+        AutoBackupEvent::SaveChanged => println!("[{time}] save changed"),
+        AutoBackupEvent::GameStarted => println!("[{time}] game started"),
+        AutoBackupEvent::GameExited => println!("[{time}] game exited"),
+        AutoBackupEvent::Backup { trigger, result } => {
+            match (&result.snapshot, &result.unchanged_since) {
+                (Some(backup), _) => println!(
+                    "[{time}] created {} ({trigger:?})",
+                    backup.snapshot_id.as_deref().unwrap_or("?")
+                ),
+                (None, Some(id)) => println!("[{time}] unchanged since {id} ({trigger:?})"),
+                (None, None) => {}
+            }
+            print_pruned(&result.pruned);
+        }
+        AutoBackupEvent::Error { message, .. } => eprintln!("[{time}] error: {message}"),
+        AutoBackupEvent::Stopped => println!("[{time}] stopped"),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+enum WatchEvent<'a> {
+    Watching {
+        save_dir: &'a str,
+        game_running: bool,
+    },
+    SaveChanged,
+    GameStarted,
+    GameExited,
+    Backup {
+        trigger: &'static str,
+        result: &'a AutoBackupResult,
+    },
+    Error {
+        message: &'a str,
+    },
+    Stopped,
+}
+
+impl<'a> From<&'a AutoBackupEvent> for WatchEvent<'a> {
+    fn from(event: &'a AutoBackupEvent) -> Self {
+        match event {
+            AutoBackupEvent::Watching {
+                save_dir,
+                game_running,
+            } => Self::Watching {
+                save_dir: save_dir.as_str(),
+                game_running: *game_running,
+            },
+            AutoBackupEvent::SaveChanged => Self::SaveChanged,
+            AutoBackupEvent::GameStarted => Self::GameStarted,
+            AutoBackupEvent::GameExited => Self::GameExited,
+            AutoBackupEvent::Backup { trigger, result } => Self::Backup {
+                trigger: match trigger {
+                    AutoTrigger::Started => "started",
+                    AutoTrigger::SaveChanged => "save_changed",
+                    AutoTrigger::GameExited => "game_exited",
+                },
+                result,
+            },
+            AutoBackupEvent::Error { message, .. } => Self::Error { message },
+            AutoBackupEvent::Stopped => Self::Stopped,
+        }
+    }
+}
+
+fn print_json_line<T: Serialize>(value: &T) -> Result<()> {
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer(&mut stdout, value)?;
+    writeln!(stdout)?;
+    stdout.flush()?;
     Ok(())
 }
 

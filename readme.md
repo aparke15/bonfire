@@ -4,7 +4,7 @@ Save manager for Souls and Souls-like games, with a command-line tool and a nati
 
 > **Status:** early prototype. Expect breaking changes to the CLI, the on-disk backup format, and the core API. See [docs/roadmap.md](docs/roadmap.md) for the plan to v1.
 
-Today the Rust workspace can detect supported Steam games on Linux (including Proton) and Windows, resolve save directories from a manifest, snapshot a game's save files, inspect snapshots, and restore through an explicit planning and safety flow. All adapters (CLI, UI) go through the same core crate so business logic lives in one place.
+Today the Rust workspace can detect supported Steam games on Linux (including Proton) and Windows, resolve save directories from a manifest, snapshot a game's save files, inspect snapshots, restore through an explicit planning and safety flow, quicksave and quickload for practice, back up automatically when the save changes or the game exits, and prune old automatic snapshots. All adapters (CLI, UI) go through the same core crate so business logic lives in one place.
 
 ## Supported Games
 
@@ -41,7 +41,9 @@ Important core modules:
 - `savecore::process`: running-game detection (Proton-aware on Linux)
 - `savecore::archive`: zip payloads, entry-path validation and checksums
 - `savecore::lock`: the backup-root lock that serializes writers
-- backup and restore themselves are private modules behind `savecore::api`
+- `savecore::stable`: reading save files the game may be writing (retry until two reads agree)
+- `savecore::watch`: the auto-backup service (file watcher plus process watcher, events on a channel)
+- backup, restore, quick slots and retention are private modules behind `savecore::api`
 
 ## Current Commands
 
@@ -91,6 +93,43 @@ cargo run -p savectl -- restore ds3 ds3/<timestamp> --dry-run
 cargo run -p savectl -- restore ds3 ds3/<timestamp>
 ```
 
+Restoring is refused while the game is running (see [Practice Workflow](#practice-workflow)); `--allow-running` overrides that for when you are at the title screen:
+
+```sh
+cargo run -p savectl -- restore ds3 ds3/<timestamp> --allow-running
+```
+
+Quicksave, quickload and choose the quick slot:
+
+```sh
+cargo run -p savectl -- quicksave elden-ring
+cargo run -p savectl -- quickload elden-ring
+cargo run -p savectl -- quick elden-ring               # list quicksaves, * marks the current one
+cargo run -p savectl -- quick elden-ring --older       # step back one quicksave (also --newer, --newest)
+cargo run -p savectl -- quick elden-ring --select elden-ring/<timestamp>   # quickload any snapshot
+```
+
+Label a snapshot, or clear its label:
+
+```sh
+cargo run -p savectl -- label elden-ring/<timestamp> "Margit, full flasks"
+cargo run -p savectl -- label elden-ring/<timestamp>
+```
+
+Delete old automatic snapshots beyond the retention counts (all games, or one):
+
+```sh
+cargo run -p savectl -- prune --dry-run
+cargo run -p savectl -- prune elden-ring
+```
+
+Auto-backup in the foreground until Ctrl-C (`--json` prints one JSON object per event):
+
+```sh
+cargo run -p savectl -- watch elden-ring
+cargo run -p savectl -- watch elden-ring --debounce 5
+```
+
 Inspect effective config and running-game activity:
 
 ```sh
@@ -132,7 +171,14 @@ Settings are resolved in this order, highest first: command-line flags, the `sof
 backup_root = "~/souls-backups"          # relative paths resolve against the config file's folder
 steam_root_override = "/mnt/games/Steam"
 manifests = "my-games.json"              # optional; defaults to games.json next to config.toml
+
+[retention]                              # snapshots kept per game and kind; 0 keeps all
+quick = 10                               # defaults shown
+auto = 20
+safety = 10
 ```
+
+Retention runs after every quicksave (quick), auto-backup (auto) and restore that took a safety snapshot (safety), and on `savectl prune` (all three). The newest snapshots of each kind are kept. Manual snapshots are never pruned, and neither is the current quicksave, whatever its kind or age.
 
 ### Game manifest override
 
@@ -156,6 +202,19 @@ To add a game or change a built-in one, put a `games.json` next to `config.toml`
 
 Save locations may use `{steamLibrary}` (the game's `steamapps` directory), `{installDir}` (its install folder), one Steam account token (`{steamId64}`, `{steamId64Hex}` or `{steamAccountId}`, see [docs/game-saves.md](docs/game-saves.md#per-account-folders)), `~`, and on Windows `%AppData%`, `%LocalAppData%`, `%UserProfile%`, `%Documents%` or any other environment variable. `patterns` are file-name globs; only matching files are backed up and restored. The file is checked on every start (unique slugs, non-empty patterns, valid globs, known tokens), and an invalid file stops the CLI and the app with an error naming the file and the entry. `savectl show-config` shows which file is used and whether it was found.
 
+## Practice Workflow
+
+FromSoft games read the save file at the title screen and write their in-memory state back once a character is loaded (for Elden Ring, at the "updating save data" toast after pressing a button). So:
+
+1. In game, at the moment you want to come back to (before a boss), quit to the title screen and run `quicksave`, or quicksave while playing (the copy waits until the game has finished writing the file).
+2. After dying, quit to the title screen, run `quickload`, then continue.
+
+Quickload works while the game is running; a plain `restore` refuses then, because restoring in game is overwritten by the next save. Restoring at the title screen with `restore --allow-running` does the same as quickload.
+
+Quicksaves are snapshots of kind `quick`; the newest `[retention] quick` of them act as rotating slots. Quickload restores the *current* one: the newest quicksave, unless you picked another with `quick --older`, `--newer` or `--select` (which also accepts manual snapshots to practice from). Each quickload keeps the save it replaces as a `safety` snapshot, unless that save already matches a snapshot (pressing quickload twice adds nothing).
+
+Auto-backup (`savectl watch`, and the desktop app later) takes `auto` snapshots when the save files change (after 3 seconds without further changes) and when the game exits. It skips the snapshot when the files match an existing snapshot of the game, so restores and repeated writes of the same data don't create duplicates.
+
 ## Backup Layout
 
 Each snapshot is a directory in the backup root:
@@ -167,9 +226,13 @@ Each snapshot is a directory in the backup root:
 
 Its ID is `<game-slug>/<timestamp>`. Only files matching the game's save patterns are included (for Elden Ring, `ER*.sl2`, `ER*.co2` and their `.bak` files); Steam's `steam_autocloud.vdf` and graphics settings are not. `metadata.json` is versioned (`format_version`) and records the game, creation time, kind (`manual`, `quick`, `auto` or `safety`), optional label and notes, the Steam ID, the source directory, each file's size and SHA-256, the archive's SHA-256 and the app version. It holds no absolute paths into the backup root, so the root can be moved. It is written last: a directory without it is an incomplete snapshot, listed with a warning and never restored.
 
-Restore always plans first and refuses to write when a blocking warning applies (archive checksum mismatch, ambiguous Steam account, wrong game, game not installed). Other warnings don't block: restoring a snapshot taken from another Steam account (the game may refuse a save that belongs to someone else), and restoring into a directory Steam Cloud manages (it has `steam_autocloud.vdf`; Steam may replace the restored save, so restore at the title screen and keep the local files if Steam reports a conflict). It writes the snapshot's save files one at a time over the current ones and leaves every other file in the save directory alone. If the restore would overwrite anything, the current save files are snapshotted first (kind `safety`); a failure partway through puts back the files already replaced.
+The current quicksave is recorded in `<backup root>/<game-slug>/quick.json` as the snapshot's directory name (`{"format_version": 1, "current": "<timestamp>"}`); without it, the newest quicksave is current.
 
-Commands that write (backup, restore) take a lock on the backup root, so the CLI and the desktop app can't interleave writes.
+Save files are read until they are stable: each attempt checks size and modification time before and after reading, and the copy is accepted once two attempts 100 ms apart produce identical contents. If the files keep changing for 10 seconds, the backup fails with a message to try again.
+
+Restore always plans first and refuses to write when a blocking warning applies (archive checksum mismatch, ambiguous Steam account, wrong game, game not installed, game running without `--allow-running`). Other warnings don't block: restoring a snapshot taken from another Steam account (the game may refuse a save that belongs to someone else), and restoring into a directory Steam Cloud manages (it has `steam_autocloud.vdf`; Steam may replace the restored save, so restore at the title screen and keep the local files if Steam reports a conflict). It writes the snapshot's save files one at a time over the current ones and leaves every other file in the save directory alone. If the restore would overwrite anything, the current save files are snapshotted first (kind `safety`) unless they already match a snapshot; a failure partway through puts back the files already replaced.
+
+Commands that write (backup, restore, quicksave, quickload, label, prune, each auto-backup) take a lock on the backup root, so the CLI, the desktop app and auto-backup can't interleave writes. Auto-backup holds it only while writing a snapshot, not while waiting.
 
 ## Platform Support
 

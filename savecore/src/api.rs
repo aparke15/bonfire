@@ -1,7 +1,14 @@
 //! The application boundary shared by `savectl` and `saveui`. Every function
 //! takes a [`Context`]; nothing here prints or reads the environment.
 
-use crate::{backup, context::Context, process, resolve, restore, snapshot, types::*};
+use crate::{
+    backup,
+    context::Context,
+    process, quick, resolve, restore, retention,
+    snapshot::{self, SnapshotKind},
+    types::*,
+};
+use anyhow::Context as _;
 
 pub fn detect_games(ctx: &Context) -> anyhow::Result<DetectGamesResult> {
     let processes = ctx.processes().running_processes()?;
@@ -46,7 +53,196 @@ pub fn restore_game(
     dry_run: bool,
 ) -> anyhow::Result<RestoreResult> {
     let _lock = (!dry_run).then(|| ctx.lock_backup_root()).transpose()?;
-    restore::restore(ctx, request, dry_run)
+    restore_locked(ctx, request, dry_run)
+}
+
+fn restore_locked(
+    ctx: &Context,
+    request: &RestoreRequest,
+    dry_run: bool,
+) -> anyhow::Result<RestoreResult> {
+    let mut result = restore::restore(ctx, request, dry_run)?;
+    if result.safety_backup.is_some() {
+        result.pruned = prune_after_write(ctx, &request.game_slug, SnapshotKind::Safety)?;
+    }
+    Ok(result)
+}
+
+/// Applies retention to `kind` after a write. The write itself succeeded,
+/// so a failure says so.
+fn prune_after_write(
+    ctx: &Context,
+    game_slug: &str,
+    kind: SnapshotKind,
+) -> anyhow::Result<Vec<String>> {
+    let settings = ctx.settings();
+    let removed = retention::prune(
+        &settings.backup_root,
+        game_slug,
+        &settings.retention,
+        &[kind],
+        false,
+    )
+    .context("the snapshot was written, but pruning old snapshots failed")?;
+    Ok(removed.into_iter().map(|summary| summary.id).collect())
+}
+
+/// Snapshots the save files as a quicksave and makes it the current quick
+/// slot. Works while the game is running (the read waits for the files to
+/// settle). Older quicksaves beyond `[retention] quick` are pruned.
+pub fn quicksave(ctx: &Context, request: &QuickRequest) -> anyhow::Result<QuicksaveResult> {
+    let _lock = ctx.lock_backup_root()?;
+    let backup = backup::backup(
+        ctx,
+        &BackupRequest {
+            game_slug: request.game_slug.clone(),
+            steam_id64: request.steam_id64.clone(),
+            kind: SnapshotKind::Quick,
+            ..Default::default()
+        },
+    )?;
+    let id = backup
+        .snapshot_id
+        .as_deref()
+        .context("quicksave was not written to the backup root")?;
+    quick::set_current(&ctx.settings().backup_root, &request.game_slug, id)?;
+    let pruned = prune_after_write(ctx, &request.game_slug, SnapshotKind::Quick)?;
+    Ok(QuicksaveResult { backup, pruned })
+}
+
+/// Restores the current quick slot. Allowed while the game is running: at
+/// the title screen the game reads the save when a character is loaded, so
+/// the plan carries [`RestorePlanWarning::RestoringWhileRunning`] as a note.
+/// Restores into the Steam account the quicksave came from unless the
+/// request names one.
+pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<QuickloadResult> {
+    ctx.game(&request.game_slug)?;
+    let _lock = ctx.lock_backup_root()?;
+    let backup_root = &ctx.settings().backup_root;
+    let snapshot_id = quick::current(backup_root, &request.game_slug)?.with_context(|| {
+        format!(
+            "no quicksave for {} yet; quicksave first",
+            request.game_slug
+        )
+    })?;
+    let loaded = snapshot::load(backup_root, &snapshot_id).with_context(|| {
+        format!("the current quicksave {snapshot_id} can't be used; quicksave or select another")
+    })?;
+    let restore = restore_locked(
+        ctx,
+        &RestoreRequest {
+            game_slug: request.game_slug.clone(),
+            snapshot: snapshot_id.clone(),
+            steam_id64: request.steam_id64.clone().or(loaded.metadata.steam_id64),
+            allow_while_running: true,
+        },
+        false,
+    )?;
+    Ok(QuickloadResult {
+        snapshot_id,
+        restore,
+    })
+}
+
+/// The game's quicksaves and which one quickload restores.
+pub fn quick_slots(ctx: &Context, game_slug: &str) -> anyhow::Result<QuickSlotsResult> {
+    ctx.game(game_slug)?;
+    let backup_root = &ctx.settings().backup_root;
+    Ok(QuickSlotsResult {
+        game_slug: game_slug.to_string(),
+        current: quick::current(backup_root, game_slug)?,
+        quicksaves: quick::quicksaves(backup_root, game_slug)?,
+    })
+}
+
+/// Chooses which snapshot quickload restores: step to an older or newer
+/// quicksave, back to the newest, or any snapshot of the game.
+pub fn select_quick(
+    ctx: &Context,
+    game_slug: &str,
+    selection: &QuickSelection,
+) -> anyhow::Result<QuickSlotsResult> {
+    ctx.game(game_slug)?;
+    let _lock = ctx.lock_backup_root()?;
+    let backup_root = &ctx.settings().backup_root;
+    let id = quick::resolve_selection(backup_root, game_slug, selection)?;
+    quick::set_current(backup_root, game_slug, &id)?;
+    quick_slots(ctx, game_slug)
+}
+
+/// Takes an `Auto` snapshot unless the save files already match an existing
+/// snapshot of the game. Older auto snapshots beyond `[retention] auto` are
+/// pruned. [`crate::watch::AutoBackup`] calls this.
+pub fn auto_backup(ctx: &Context, request: &AutoBackupRequest) -> anyhow::Result<AutoBackupResult> {
+    let game = ctx.game(&request.game_slug)?;
+    let _lock = ctx.lock_backup_root()?;
+    let (source, candidates) = backup::resolve_source(&game, request.steam_id64.as_deref())?;
+    let current = backup::read_current(ctx, &game, &source)?;
+    let backup_root = &ctx.settings().backup_root;
+    if let Some(id) = snapshot::find_matching(backup_root, &request.game_slug, &current.files)? {
+        return Ok(AutoBackupResult {
+            snapshot: None,
+            unchanged_since: Some(id),
+            pruned: Vec::new(),
+        });
+    }
+    let snapshot = backup::write_snapshot(
+        ctx,
+        &game,
+        &source,
+        &candidates,
+        &BackupRequest {
+            game_slug: request.game_slug.clone(),
+            kind: SnapshotKind::Auto,
+            ..Default::default()
+        },
+        current,
+    )?;
+    let pruned = prune_after_write(ctx, &request.game_slug, SnapshotKind::Auto)?;
+    Ok(AutoBackupResult {
+        snapshot: Some(snapshot),
+        unchanged_since: None,
+        pruned,
+    })
+}
+
+/// Applies `[retention]` to every automatic kind, for one game or all.
+pub fn prune(ctx: &Context, game_slug: Option<&str>, dry_run: bool) -> anyhow::Result<PruneResult> {
+    let slugs = match game_slug {
+        Some(slug) => vec![ctx.game(slug)?.manifest.slug.clone()],
+        None => ctx
+            .manifests()
+            .iter()
+            .map(|manifest| manifest.slug.clone())
+            .collect(),
+    };
+    let _lock = (!dry_run).then(|| ctx.lock_backup_root()).transpose()?;
+    let settings = ctx.settings();
+    let mut removed = Vec::new();
+    for slug in slugs {
+        removed.extend(retention::prune(
+            &settings.backup_root,
+            &slug,
+            &settings.retention,
+            &retention::AUTOMATIC_KINDS,
+            dry_run,
+        )?);
+    }
+    Ok(PruneResult {
+        dry_run,
+        retention: settings.retention,
+        removed,
+    })
+}
+
+/// Sets or (with `None` or an empty label) clears a snapshot's label.
+pub fn label_snapshot(
+    ctx: &Context,
+    reference: &str,
+    label: Option<&str>,
+) -> anyhow::Result<SnapshotSummary> {
+    let _lock = ctx.lock_backup_root()?;
+    Ok(snapshot::set_label(&ctx.settings().backup_root, reference, label)?.0)
 }
 
 pub fn list_snapshots(
@@ -96,6 +292,7 @@ pub fn effective_settings(ctx: &Context) -> EffectiveSettingsResult {
             .map(ToString::to_string),
         manifests_path: settings.manifests_path.as_ref().map(ToString::to_string),
         manifests_loaded: ctx.manifests_overridden(),
+        retention: settings.retention,
     }
 }
 
@@ -133,7 +330,7 @@ mod tests {
         RestoreRequest {
             game_slug: "ds3".into(),
             snapshot: snapshot.into(),
-            steam_id64: None,
+            ..Default::default()
         }
     }
 
@@ -571,18 +768,42 @@ mod tests {
     }
 
     #[test]
-    fn activity_is_reported_but_does_not_block() {
+    fn restore_is_blocked_while_the_game_runs_unless_allowed() {
         let fixture = Fixture::ds3();
         let backup = backup(&fixture);
+        let id = backup.snapshot_id.unwrap();
+        fs::write(fixture.save_file(), b"in progress").unwrap();
         let ctx = fixture.ctx_running("DarkSoulsIII.exe");
 
-        let plan = plan_restore(
-            &ctx,
-            &restore_request(backup.snapshot_id.as_deref().unwrap()),
-        )
-        .unwrap();
+        let plan = plan_restore(&ctx, &restore_request(&id)).unwrap();
         assert_eq!(plan.activity_warnings.len(), 1);
-        assert!(plan.blocking_warnings.is_empty());
+        assert_eq!(
+            plan.blocking_warnings,
+            vec![RestorePlanWarning::GameRunning]
+        );
+        let err = restore_game(&ctx, &restore_request(&id), false).unwrap_err();
+        assert!(err.to_string().contains("title screen"), "{err}");
+        assert_eq!(fs::read(fixture.save_file()).unwrap(), b"in progress");
+
+        let allowed = RestoreRequest {
+            allow_while_running: true,
+            ..restore_request(&id)
+        };
+        let result = restore_game(&ctx, &allowed, false).unwrap();
+        assert!(result.plan.blocking_warnings.is_empty());
+        assert!(
+            result
+                .plan
+                .warnings
+                .contains(&RestorePlanWarning::RestoringWhileRunning)
+        );
+        assert_eq!(fs::read(fixture.save_file()).unwrap(), b"fake save");
+    }
+
+    #[test]
+    fn backup_is_allowed_while_the_game_runs() {
+        let fixture = Fixture::ds3();
+        let ctx = fixture.ctx_running("DarkSoulsIII.exe");
         let backup = backup_game(
             &ctx,
             &BackupRequest {
@@ -666,5 +887,259 @@ mod tests {
             Some(fixture.steam_root.as_str())
         );
         assert!(!settings.config_loaded);
+        assert_eq!(settings.retention, crate::config::Retention::default());
+    }
+
+    fn quicksave_with(fixture: &Fixture, contents: &[u8]) -> String {
+        fs::write(fixture.save_file(), contents).unwrap();
+        quicksave(&fixture.ctx(), &QuickRequest::new("ds3"))
+            .unwrap()
+            .backup
+            .snapshot_id
+            .unwrap()
+    }
+
+    fn kinds(fixture: &Fixture) -> Vec<SnapshotKind> {
+        list_snapshots(&fixture.ctx(), Some("ds3"))
+            .unwrap()
+            .snapshots
+            .iter()
+            .filter_map(|snapshot| snapshot.kind)
+            .collect()
+    }
+
+    #[test]
+    fn restoring_over_an_identical_save_takes_no_safety_snapshot() {
+        let fixture = Fixture::ds3();
+        let id = backup(&fixture).snapshot_id.unwrap();
+
+        let result = restore_game(&fixture.ctx(), &restore_request(&id), false).unwrap();
+        assert!(result.safety_backup.is_none());
+        assert_eq!(result.current_save_matches.as_deref(), Some(id.as_str()));
+
+        // A save that matches some other snapshot is already kept too.
+        let other = quicksave_with(&fixture, b"other");
+        let result = restore_game(&fixture.ctx(), &restore_request(&id), false).unwrap();
+        assert!(result.safety_backup.is_none());
+        assert_eq!(result.current_save_matches, Some(other));
+        assert_eq!(kinds(&fixture), [SnapshotKind::Quick, SnapshotKind::Manual]);
+    }
+
+    #[test]
+    fn safety_snapshots_are_pruned_to_the_retention_count() {
+        let fixture = Fixture::ds3();
+        fixture.write_config("[retention]\nsafety = 2\n");
+        let id = backup(&fixture).snapshot_id.unwrap();
+        let mut pruned = Vec::new();
+        for step in 0..4 {
+            fs::write(fixture.save_file(), format!("attempt {step}")).unwrap();
+            let result = restore_game(&fixture.ctx(), &restore_request(&id), false).unwrap();
+            assert!(result.safety_backup.is_some());
+            pruned.extend(result.pruned);
+        }
+        assert_eq!(pruned.len(), 2);
+        assert_eq!(
+            kinds(&fixture),
+            [
+                SnapshotKind::Safety,
+                SnapshotKind::Safety,
+                SnapshotKind::Manual
+            ]
+        );
+    }
+
+    #[test]
+    fn quickload_restores_the_last_quicksave_while_the_game_runs() {
+        let fixture = Fixture::ds3();
+        let saved = quicksave_with(&fixture, b"before the boss");
+        fs::write(fixture.save_file(), b"died to the boss").unwrap();
+        let ctx = fixture.ctx_running("DarkSoulsIII.exe");
+
+        let result = quickload(&ctx, &QuickRequest::new("ds3")).unwrap();
+
+        assert_eq!(result.snapshot_id, saved);
+        assert_eq!(fs::read(fixture.save_file()).unwrap(), b"before the boss");
+        assert!(
+            result
+                .restore
+                .plan
+                .warnings
+                .contains(&RestorePlanWarning::RestoringWhileRunning)
+        );
+        let safety = result.restore.safety_backup.unwrap();
+        assert_eq!(safety.metadata.unwrap().kind, SnapshotKind::Safety);
+
+        // Pressing quickload again changes nothing and adds no snapshot.
+        let again = quickload(&ctx, &QuickRequest::new("ds3")).unwrap();
+        assert!(again.restore.safety_backup.is_none());
+        assert_eq!(kinds(&fixture), [SnapshotKind::Safety, SnapshotKind::Quick]);
+    }
+
+    #[test]
+    fn quickload_without_a_quicksave_explains_what_to_do() {
+        let fixture = Fixture::ds3();
+        let err = quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap_err();
+        assert!(err.to_string().contains("quicksave first"), "{err}");
+    }
+
+    #[test]
+    fn quickload_uses_the_quicksave_s_steam_account() {
+        let fixture = Fixture::ds3();
+        let other = fixture.add_steam_account("76561198000000001", b"second account");
+        fs::write(fixture.save_file(), b"first account").unwrap();
+        quicksave(
+            &fixture.ctx(),
+            &QuickRequest {
+                game_slug: "ds3".into(),
+                steam_id64: Some(STEAM_ID.into()),
+            },
+        )
+        .unwrap();
+        fs::write(fixture.save_file(), b"changed").unwrap();
+
+        quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
+
+        assert_eq!(fs::read(fixture.save_file()).unwrap(), b"first account");
+        assert_eq!(
+            fs::read(other.join("DS30001.sl2")).unwrap(),
+            b"second account"
+        );
+    }
+
+    #[test]
+    fn the_quick_slot_can_step_through_quicksaves_and_pick_any_snapshot() {
+        let fixture = Fixture::ds3();
+        let manual = backup(&fixture).snapshot_id.unwrap();
+        let first = quicksave_with(&fixture, b"one");
+        let second = quicksave_with(&fixture, b"two");
+        let third = quicksave_with(&fixture, b"three");
+        let ctx = fixture.ctx();
+        let select = |selection| select_quick(&ctx, "ds3", &selection).unwrap().current;
+
+        assert_eq!(
+            quick_slots(&ctx, "ds3").unwrap().current,
+            Some(third.clone())
+        );
+        assert_eq!(select(QuickSelection::Older), Some(second.clone()));
+        assert_eq!(select(QuickSelection::Older), Some(first.clone()));
+        assert!(select_quick(&ctx, "ds3", &QuickSelection::Older).is_err());
+        assert_eq!(select(QuickSelection::Newer), Some(second.clone()));
+
+        quickload(&ctx, &QuickRequest::new("ds3")).unwrap();
+        assert_eq!(fs::read(fixture.save_file()).unwrap(), b"two");
+
+        assert_eq!(
+            select(QuickSelection::Snapshot(manual.clone())),
+            Some(manual)
+        );
+        quickload(&ctx, &QuickRequest::new("ds3")).unwrap();
+        assert_eq!(fs::read(fixture.save_file()).unwrap(), b"fake save");
+        assert_eq!(select(QuickSelection::Newer), Some(first));
+        assert_eq!(select(QuickSelection::Newest), Some(third.clone()));
+
+        // A new quicksave becomes current.
+        let fourth = quicksave_with(&fixture, b"four");
+        let slots = quick_slots(&ctx, "ds3").unwrap();
+        assert_eq!(slots.current, Some(fourth));
+        assert_eq!(slots.quicksaves.len(), 4);
+    }
+
+    #[test]
+    fn selecting_a_snapshot_of_another_game_fails() {
+        let fixture = Fixture::ds3();
+        let out = fixture.dir.join("exported");
+        backup_game(
+            &fixture.ctx(),
+            &BackupRequest {
+                game_slug: "ds3".into(),
+                out_dir: Some(out.to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let err = select_quick(
+            &fixture.ctx(),
+            "ds3",
+            &QuickSelection::Snapshot(out.to_string()),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("not a snapshot of ds3"), "{err}");
+    }
+
+    #[test]
+    fn retention_keeps_manual_snapshots_and_the_current_quicksave() {
+        let fixture = Fixture::ds3();
+        fixture.write_config("[retention]\nquick = 0\n");
+        let manual = backup(&fixture).snapshot_id.unwrap();
+        let first = quicksave_with(&fixture, b"one");
+        let second = quicksave_with(&fixture, b"two");
+        let third = quicksave_with(&fixture, b"three");
+        select_quick(
+            &fixture.ctx(),
+            "ds3",
+            &QuickSelection::Snapshot(first.clone()),
+        )
+        .unwrap();
+        fixture.write_config("[retention]\nquick = 1\n");
+
+        let dry = prune(&fixture.ctx(), Some("ds3"), true).unwrap();
+        let ids = |result: &PruneResult| {
+            result
+                .removed
+                .iter()
+                .map(|snapshot| snapshot.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&dry), std::slice::from_ref(&second));
+        assert_eq!(kinds(&fixture).len(), 4);
+
+        let pruned = prune(&fixture.ctx(), None, false).unwrap();
+        assert_eq!(ids(&pruned), [second]);
+        let left = list_snapshots(&fixture.ctx(), Some("ds3"))
+            .unwrap()
+            .snapshots
+            .into_iter()
+            .map(|snapshot| snapshot.id)
+            .collect::<Vec<_>>();
+        assert_eq!(left, [third, first, manual]);
+    }
+
+    #[test]
+    fn quicksave_prunes_old_quicksaves() {
+        let fixture = Fixture::ds3();
+        fixture.write_config("[retention]\nquick = 2\n");
+        let first = quicksave_with(&fixture, b"one");
+        quicksave_with(&fixture, b"two");
+        fs::write(fixture.save_file(), b"three").unwrap();
+        let result = quicksave(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
+        assert_eq!(result.pruned, [first]);
+        assert_eq!(kinds(&fixture), [SnapshotKind::Quick, SnapshotKind::Quick]);
+    }
+
+    #[test]
+    fn a_corrupt_quick_pointer_is_reported() {
+        let fixture = Fixture::ds3();
+        quicksave_with(&fixture, b"one");
+        fs::write(fixture.backup_root.join("ds3/quick.json"), b"{").unwrap();
+        let err = quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap_err();
+        assert!(format!("{err:#}").contains("quick.json"), "{err:#}");
+        // Quicksave replaces it.
+        quicksave_with(&fixture, b"two");
+        quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
+    }
+
+    #[test]
+    fn labels_can_be_set_and_cleared_without_breaking_the_snapshot() {
+        let fixture = Fixture::ds3();
+        let id = backup(&fixture).snapshot_id.unwrap();
+
+        let summary = label_snapshot(&fixture.ctx(), &id, Some("  Margit  ")).unwrap();
+        assert_eq!(summary.label.as_deref(), Some("Margit"));
+        let shown = show_snapshot(&fixture.ctx(), &id).unwrap();
+        assert_eq!(shown.snapshot.integrity, SnapshotIntegrity::Verified);
+        assert_eq!(shown.metadata.unwrap().label.as_deref(), Some("Margit"));
+
+        let summary = label_snapshot(&fixture.ctx(), &id, Some("")).unwrap();
+        assert_eq!(summary.label, None);
     }
 }

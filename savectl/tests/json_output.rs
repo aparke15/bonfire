@@ -197,6 +197,128 @@ fn check_running_json_outputs_activity_result() {
 }
 
 #[test]
+fn quicksave_and_quickload_round_trip() {
+    let fixture = Fixture::new();
+    let first = fixture.json(&["quicksave", "ds3"]);
+    let first_id = first["backup"]["snapshot_id"].as_str().unwrap().to_string();
+    assert_eq!(first["backup"]["metadata"]["kind"], "quick");
+    fs::write(fixture.save_file(), b"second").unwrap();
+    let second = fixture.json(&["quicksave", "ds3"]);
+    fs::write(fixture.save_file(), b"died").unwrap();
+
+    let slots = fixture.json(&["quick", "ds3"]);
+    assert_eq!(slots["current"], second["backup"]["snapshot_id"]);
+    assert_eq!(slots["quicksaves"].as_array().unwrap().len(), 2);
+
+    let slots = fixture.json(&["quick", "ds3", "--older"]);
+    assert_eq!(slots["current"], first_id.as_str());
+
+    let loaded = fixture.json(&["quickload", "ds3"]);
+    assert_eq!(loaded["snapshot_id"], first_id.as_str());
+    assert_eq!(fs::read(fixture.save_file()).unwrap(), b"fake save");
+    assert_eq!(
+        loaded["restore"]["safety_backup"]["metadata"]["kind"],
+        "safety"
+    );
+}
+
+#[test]
+fn quick_selection_flags_are_exclusive() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&["quick", "ds3", "--older", "--newer"]);
+    assert!(!output.status.success());
+}
+
+#[test]
+fn label_sets_and_clears() {
+    let fixture = Fixture::new();
+    let snapshot = fixture.create_snapshot();
+
+    let json = fixture.json(&["label", &snapshot, "Margit, full flasks"]);
+    assert_eq!(json["label"], "Margit, full flasks");
+    let shown = fixture.json(&["show-snapshot", &snapshot]);
+    assert_eq!(shown["metadata"]["label"], "Margit, full flasks");
+    assert_eq!(shown["snapshot"]["integrity"], "verified");
+
+    let json = fixture.json(&["label", &snapshot]);
+    assert!(json["label"].is_null());
+}
+
+#[test]
+fn prune_applies_configured_retention() {
+    let fixture = Fixture::new();
+    let config_dir = fixture.root.path().join("xdg-config/soft-souls");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(config_dir.join("config.toml"), "[retention]\nquick = 0\n").unwrap();
+    let manual = fixture.create_snapshot();
+    for contents in ["a", "b", "c"] {
+        fs::write(fixture.save_file(), contents).unwrap();
+        fixture.json(&["quicksave", "ds3"]);
+    }
+    fs::write(config_dir.join("config.toml"), "[retention]\nquick = 2\n").unwrap();
+
+    let dry = fixture.json(&["prune", "--dry-run"]);
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["retention"]["quick"], 2);
+    assert_eq!(dry["removed"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        fixture.json(&["list-snapshots"])["snapshots"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+
+    let pruned = fixture.json(&["prune", "ds3"]);
+    assert_eq!(pruned["removed"][0]["kind"], "quick");
+    let left = fixture.json(&["list-snapshots"]);
+    let ids = left["snapshots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|snapshot| snapshot["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids.len(), 3);
+    assert!(ids.contains(&manual.as_str()));
+}
+
+#[cfg(unix)]
+#[test]
+fn watch_reports_events_and_stops_on_ctrl_c() {
+    use std::io::{BufRead, BufReader};
+
+    let fixture = Fixture::new();
+    let mut child = fixture
+        .command(&["watch", "ds3", "--json", "--debounce", "0.1"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut next_event =
+        || -> Value { serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap() };
+
+    assert_eq!(next_event()["event"], "watching");
+    let started = next_event();
+    assert_eq!(started["event"], "backup");
+    assert_eq!(started["trigger"], "started");
+    assert_eq!(started["result"]["snapshot"]["metadata"]["kind"], "auto");
+
+    fs::write(fixture.save_file(), b"progress").unwrap();
+    assert_eq!(next_event()["event"], "save_changed");
+    let changed = next_event();
+    assert_eq!(changed["trigger"], "save_changed");
+    assert!(changed["result"]["snapshot"].is_object());
+
+    let status = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(next_event()["event"], "stopped");
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
 fn json_errors_are_structured_on_stderr() {
     let fixture = Fixture::new();
     let output = fixture.run(&["backup", "unknown", "--dry-run", "--json"]);
@@ -241,17 +363,21 @@ impl Fixture {
             .join("DS30000.sl2")
     }
 
-    fn run(&self, args: &[&str]) -> Output {
+    fn command(&self, args: &[&str]) -> Command {
         let root = self.root.path();
-        Command::new(env!("CARGO_BIN_EXE_savectl"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_savectl"));
+        command
             .args(args)
             .current_dir(root.join("work"))
             .env("soft_souls_steam_root", root.join("steam"))
             .env("XDG_CONFIG_HOME", root.join("xdg-config"))
             .env("XDG_DATA_HOME", root.join("xdg-data"))
-            .env("HOME", root.join("home"))
-            .output()
-            .unwrap()
+            .env("HOME", root.join("home"));
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
     }
 
     fn json(&self, args: &[&str]) -> Value {

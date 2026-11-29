@@ -9,6 +9,7 @@ use crate::{
     lock::BackupRootLock,
     manifest,
     process::{PlatformProcessProvider, ProcessProvider},
+    stable::StableReadPolicy,
     steam::{self, SteamApp, SteamInstall},
 };
 use anyhow::bail;
@@ -24,6 +25,7 @@ pub struct Context {
     manifests_overridden: bool,
     steam: SteamInstall,
     processes: Arc<dyn ProcessProvider>,
+    stable_read: StableReadPolicy,
 }
 
 /// A manifest plus where Steam has it installed.
@@ -63,12 +65,23 @@ impl Context {
             manifests,
             steam,
             processes: Arc::new(PlatformProcessProvider),
+            stable_read: StableReadPolicy::default(),
         })
     }
 
     pub fn with_process_provider(mut self, provider: impl ProcessProvider + 'static) -> Self {
         self.processes = Arc::new(provider);
         self
+    }
+
+    /// Timing for reading save files that may be changing.
+    pub fn with_stable_read(mut self, policy: StableReadPolicy) -> Self {
+        self.stable_read = policy;
+        self
+    }
+
+    pub fn stable_read(&self) -> StableReadPolicy {
+        self.stable_read
     }
 
     pub fn settings(&self) -> &Settings {

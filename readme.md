@@ -242,11 +242,29 @@ Windows support in `savecore` detects Steam roots from the native registry keys 
 
 Save locations for every [supported game](#supported-games) are in the manifest for both Windows and Proton. Windows support has fixture and cross-target type-check coverage, but still needs real-machine manual validation against actual Steam installs and save directories.
 
-## Desktop UI
+## Desktop App
 
-`saveui` is currently minimal. It lists detected supported games, shows snapshots for the selected game, creates backups, previews restore plans, and only enables restore after an explicit confirmation step. Potentially blocking core calls run on short-lived worker threads and report back to the UI over a channel.
+`saveui` is the practice tool. One process owns a tray icon, global hotkeys and auto-backup; the window can be closed and reopened from the tray without stopping any of them.
 
-The UI calls `savecore::api` directly. It does not shell out to `savectl` and does not duplicate path resolution, snapshot discovery, backup, or restore safety logic.
+- **Games** on the left (marked when running, when they are the hotkey target, and when auto-backup is on). For the selected game: Quicksave, Quickload, stepping the quickload slot (Older / Newer / Newest), "Back up now" with an optional label, a Steam account picker when there are several, and the auto-backup and hotkey-target switches.
+- **Snapshots**, filterable by kind (safety snapshots are hidden by default), with local times, labels and the quickload slot marked. Selecting one shows its files and checksum status, lets you relabel it, use it as the quickload slot, or restore it: "Preview restore" shows exactly what will be written and every warning, and Restore only runs that same preview after you tick the confirmation. While the game runs, a normal restore is refused unless you confirm the game is at the title screen.
+- **Activity** at the bottom: quicksaves, quickloads, auto-backups and errors from the background, including those triggered by hotkeys while the window was closed.
+- **Settings**: backup folder, Steam folder, retention, hotkeys, notifications, close to tray, start in the tray, start on login. They are saved into `config.toml` (the app's own options go in an `[app]` section); comments in the file are kept.
+
+**Hotkeys** default to F5 (quicksave) and F9 (quickload) and act on the supported game that is running; when none or several are, on the game marked "hotkey target". They are registered two ways at once (a press that arrives through both counts once):
+
+- `RegisterHotKey` on Windows, an X11 key grab on Linux. On Wayland desktops this grab goes through XWayland, which still works while a Proton game (an XWayland window) has focus. While the app runs, those keys are taken from other X11 and XWayland windows too.
+- On Wayland, also the desktop's GlobalShortcuts portal where it exists (KDE, GNOME, Hyprland). Some desktops ask you to confirm the keys; Hyprland ignores the suggested keys, so bind them in `hyprland.conf` (for example `bind = , F5, global, io.github.aparke15.SoftSoulsSaver:quicksave`). Changing keys in the app applies to the portal after a restart.
+
+After each quicksave or quickload a desktop notification says what happened (turn it off in Settings).
+
+**Tray and window.** On Linux, closing the window keeps the app running only while a tray is available (KDE, waybar's `tray` module, GNOME with the AppIndicator extension); without one, closing quits, and "start in the tray" opens the window anyway. On Windows, closing hides the window to the tray; Windows puts new tray icons in the overflow (^) area, so drag it out to keep it visible. Left-click the icon to show the window; its menu also has Quicksave, Quickload and Quit.
+
+**One instance.** Launching the app again just brings the running one's window forward. **Start on login** adds an XDG autostart entry on Linux or a `Run` registry value on Windows, starting in the tray.
+
+For Linux desktop integration, install [`packaging/linux/io.github.aparke15.SoftSoulsSaver.desktop`](packaging/linux/io.github.aparke15.SoftSoulsSaver.desktop) into `~/.local/share/applications/` (adjust `Exec` if `saveui` isn't on your `PATH`); the file name matches the app's Wayland app ID.
+
+The app calls `savecore::api` directly and never shells out to `savectl`.
 
 ## Development
 

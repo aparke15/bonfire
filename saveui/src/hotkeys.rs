@@ -1,0 +1,269 @@
+//! Global hotkeys for quicksave / quickload.
+//!
+//! - `global-hotkey`: `RegisterHotKey` on Windows, an X11 key grab on Linux.
+//!   On a Wayland desktop that grab goes through XWayland, which still fires
+//!   while a Proton game (an XWayland window) has focus — confirmed on sway
+//!   in Phase 0.
+//! - On Wayland, the desktop's GlobalShortcuts portal as well, where it
+//!   exists (KDE, GNOME, Hyprland). Some desktops ask the user to confirm or
+//!   bind the keys themselves; Hyprland ignores the suggested keys.
+//!
+//! Both deliver to the hub, which drops the duplicate when both fire.
+//! `GlobalHotKeyManager` must live on the main thread (Windows needs the
+//! thread's message loop), so this type is not `Send`.
+
+use crate::{
+    app_config::AppSettings,
+    hub::{HubCommand, QuickAction},
+};
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, mpsc::Sender},
+};
+
+pub struct Hotkeys {
+    manager: Option<GlobalHotKeyManager>,
+    registered: Vec<HotKey>,
+    actions: Arc<Mutex<HashMap<u32, QuickAction>>>,
+    status: String,
+    #[cfg(target_os = "linux")]
+    portal: Option<portal::Portal>,
+    #[cfg(target_os = "linux")]
+    hub: Sender<HubCommand>,
+}
+
+impl Hotkeys {
+    pub fn new(hub: Sender<HubCommand>) -> Self {
+        let actions: Arc<Mutex<HashMap<u32, QuickAction>>> = Arc::default();
+        let (manager, status) = match GlobalHotKeyManager::new() {
+            Ok(manager) => {
+                let actions = actions.clone();
+                let hub = hub.clone();
+                GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
+                    if event.state() != HotKeyState::Pressed {
+                        return;
+                    }
+                    if let Some(action) = actions.lock().unwrap().get(&event.id()).copied() {
+                        let _ = hub.send(HubCommand::Quick(action));
+                    }
+                }));
+                (Some(manager), String::new())
+            }
+            Err(error) => (None, format!("global hotkeys unavailable: {error}")),
+        };
+        Self {
+            manager,
+            registered: Vec::new(),
+            actions,
+            status,
+            #[cfg(target_os = "linux")]
+            portal: None,
+            #[cfg(target_os = "linux")]
+            hub,
+        }
+    }
+
+    /// Registers the keys from `settings`, replacing any previous ones.
+    pub fn apply(&mut self, settings: &AppSettings) {
+        if let Some(manager) = &self.manager {
+            let _ = manager.unregister_all(&self.registered);
+        }
+        self.registered.clear();
+        self.actions.lock().unwrap().clear();
+        if !settings.hotkeys_enabled {
+            self.status = "Hotkeys are turned off".into();
+            return;
+        }
+
+        let bindings = [
+            (QuickAction::Quicksave, settings.quicksave_key.as_str()),
+            (QuickAction::Quickload, settings.quickload_key.as_str()),
+        ];
+        let mut problems = Vec::new();
+        if let Some(manager) = &self.manager {
+            for (action, key) in bindings {
+                match key.parse::<HotKey>() {
+                    Ok(hotkey) => match manager.register(hotkey) {
+                        Ok(()) => {
+                            self.registered.push(hotkey);
+                            self.actions.lock().unwrap().insert(hotkey.id(), action);
+                        }
+                        Err(error) => problems.push(format!("{key}: {error}")),
+                    },
+                    Err(error) => problems.push(format!("{key}: {error}")),
+                }
+            }
+            self.status = if problems.is_empty() {
+                format!("{} quicksave, {} quickload", bindings[0].1, bindings[1].1)
+            } else {
+                format!("some hotkeys failed: {}", problems.join("; "))
+            };
+        }
+
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() && self.portal.is_none() {
+            // The portal session is bound once per run; key changes apply to
+            // it after a restart (some desktops let the user rebind there).
+            self.portal = Some(portal::Portal::start(
+                bindings
+                    .map(|(action, key)| (action, portal::trigger(key)))
+                    .to_vec(),
+                self.hub.clone(),
+            ));
+        }
+    }
+
+    /// One line for the top bar.
+    pub fn summary(&self) -> String {
+        self.status.clone()
+    }
+
+    /// Everything known, including the desktop shortcut portal's answer.
+    pub fn details(&self) -> String {
+        #[cfg(target_os = "linux")]
+        if let Some(portal) = &self.portal {
+            return format!("{}\nDesktop shortcuts: {}", self.status, portal.status());
+        }
+        self.status.clone()
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod portal {
+    use crate::{
+        APP_ID,
+        hub::{HubCommand, QuickAction},
+    };
+    use ashpd::desktop::{
+        CreateSessionOptions,
+        global_shortcuts::{BindShortcutsOptions, GlobalShortcuts, NewShortcut},
+    };
+    use futures_util::StreamExt;
+    use std::sync::{Arc, Mutex, mpsc::Sender};
+
+    pub struct Portal {
+        status: Arc<Mutex<String>>,
+    }
+
+    impl Portal {
+        pub fn start(bindings: Vec<(QuickAction, String)>, hub: Sender<HubCommand>) -> Self {
+            let status = Arc::new(Mutex::new("connecting".to_string()));
+            let thread_status = status.clone();
+            let _ = std::thread::Builder::new()
+                .name("portal".into())
+                .spawn(move || {
+                    let set = |text: String| *thread_status.lock().unwrap() = text;
+                    let runtime = match tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        Ok(runtime) => runtime,
+                        Err(error) => return set(format!("unavailable ({error})")),
+                    };
+                    if let Err(error) = runtime.block_on(run(&bindings, &hub, &set)) {
+                        set(match error {
+                            ashpd::Error::PortalNotFound(_) => "not offered by this desktop".into(),
+                            other => format!("unavailable ({other})"),
+                        });
+                    }
+                });
+            Self { status }
+        }
+
+        pub fn status(&self) -> String {
+            self.status.lock().unwrap().clone()
+        }
+    }
+
+    async fn run(
+        bindings: &[(QuickAction, String)],
+        hub: &Sender<HubCommand>,
+        set: &impl Fn(String),
+    ) -> ashpd::Result<()> {
+        // Without this the portal names the shortcuts after whatever process
+        // launched us (Phase 0 finding); with it they belong to this app.
+        if let Ok(app_id) = APP_ID.parse() {
+            let _ = ashpd::register_host_app(app_id).await;
+        }
+        let portal = GlobalShortcuts::new().await?;
+        let session = portal
+            .create_session(CreateSessionOptions::default())
+            .await?;
+        let shortcuts = bindings
+            .iter()
+            .map(|(action, trigger)| {
+                NewShortcut::new(id(*action), action.label()).preferred_trigger(trigger.as_str())
+            })
+            .collect::<Vec<_>>();
+        let bound = portal
+            .bind_shortcuts(&session, &shortcuts, None, BindShortcutsOptions::default())
+            .await?
+            .response()?;
+        let described = bound
+            .shortcuts()
+            .iter()
+            .map(|shortcut| match shortcut.trigger_description() {
+                "" => format!(
+                    "{} (bind it in your desktop's shortcut settings)",
+                    shortcut.description()
+                ),
+                keys => format!("{} = {keys}", shortcut.description()),
+            })
+            .collect::<Vec<_>>();
+        set(if described.is_empty() {
+            "not bound (the request was declined)".into()
+        } else {
+            described.join(", ")
+        });
+
+        let mut activated = portal.receive_activated().await?;
+        while let Some(event) = activated.next().await {
+            let action = match event.shortcut_id() {
+                "quicksave" => QuickAction::Quicksave,
+                "quickload" => QuickAction::Quickload,
+                _ => continue,
+            };
+            let _ = hub.send(HubCommand::Quick(action));
+        }
+        Ok(())
+    }
+
+    fn id(action: QuickAction) -> &'static str {
+        match action {
+            QuickAction::Quicksave => "quicksave",
+            QuickAction::Quickload => "quickload",
+        }
+    }
+
+    /// `Ctrl+Shift+F5` → the shortcuts-spec form `CTRL+SHIFT+F5`.
+    pub fn trigger(key: &str) -> String {
+        key.split('+')
+            .map(|part| {
+                let part = part.trim();
+                match part.to_ascii_uppercase().as_str() {
+                    "CTRL" | "CONTROL" => "CTRL".to_string(),
+                    "ALT" | "OPTION" => "ALT".to_string(),
+                    "SHIFT" => "SHIFT".to_string(),
+                    "SUPER" | "META" | "CMD" | "COMMAND" => "LOGO".to_string(),
+                    _ => part
+                        .strip_prefix("Key")
+                        .or_else(|| part.strip_prefix("Digit"))
+                        .map(str::to_ascii_lowercase)
+                        .unwrap_or_else(|| part.to_string()),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("+")
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn converts_to_portal_triggers() {
+            assert_eq!(super::trigger("F5"), "F5");
+            assert_eq!(super::trigger("Ctrl+Shift+KeyQ"), "CTRL+SHIFT+q");
+            assert_eq!(super::trigger("super+Digit1"), "LOGO+1");
+        }
+    }
+}

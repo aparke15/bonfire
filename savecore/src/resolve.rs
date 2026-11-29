@@ -553,7 +553,10 @@ mod tests {
         let candidates =
             resolve_save_candidates_for_platform(&account, None, None, "windows", &env).unwrap();
         assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0].path, dir.join("NBGI/39734272").as_str());
+        assert_eq!(
+            Utf8Path::new(&candidates[0].path),
+            dir.join("NBGI/39734272")
+        );
         assert_eq!(
             candidates[0].steam_id64.as_deref(),
             Some("76561198000000000")
@@ -591,7 +594,10 @@ mod tests {
             &env,
         )
         .unwrap();
-        assert_eq!(candidates[0].path, dir.join("NBGI/39734273").as_str());
+        assert_eq!(
+            Utf8Path::new(&candidates[0].path),
+            dir.join("NBGI/39734273")
+        );
         assert!(!candidates[0].exists);
         assert_eq!(
             candidates[0].steam_id64.as_deref(),

@@ -597,7 +597,7 @@ fn handle_request(request: UiRequest) -> UiResponse {
                 &RestoreRequest {
                     game_slug,
                     snapshot: snapshot_id,
-                    steam_id64: None,
+                    ..Default::default()
                 },
             )
             .map_err(error_message),
@@ -612,7 +612,7 @@ fn handle_request(request: UiRequest) -> UiResponse {
                 &RestoreRequest {
                     game_slug,
                     snapshot: snapshot_id,
-                    steam_id64: None,
+                    ..Default::default()
                 },
                 false,
             )

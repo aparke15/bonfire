@@ -9,7 +9,12 @@ use crate::{
     snapshot::METADATA_FILE,
 };
 use camino::{Utf8Path, Utf8PathBuf};
-use std::{fs, io::Write, ops::Deref};
+use std::{
+    fs,
+    io::Write,
+    ops::Deref,
+    sync::{Arc, Mutex},
+};
 
 pub const STEAM_ID: &str = "76561198000000000";
 const DS3_SAVE_SUBDIR: &str =
@@ -43,6 +48,40 @@ pub struct FakeProcesses(pub Vec<ProcessInfo>);
 impl ProcessProvider for FakeProcesses {
     fn running_processes(&self) -> anyhow::Result<Vec<ProcessInfo>> {
         Ok(self.0.clone())
+    }
+}
+
+/// A process table the test can change while something polls it.
+#[derive(Clone, Default)]
+pub struct SharedProcesses(Arc<Mutex<Vec<ProcessInfo>>>);
+
+impl SharedProcesses {
+    pub fn running(exe: &str) -> Self {
+        let shared = Self::default();
+        shared.set_running(exe);
+        shared
+    }
+
+    pub fn set_running(&self, exe: &str) {
+        self.set(vec![process_named(exe)]);
+    }
+
+    pub fn set(&self, processes: Vec<ProcessInfo>) {
+        *self.0.lock().unwrap() = processes;
+    }
+}
+
+impl ProcessProvider for SharedProcesses {
+    fn running_processes(&self) -> anyhow::Result<Vec<ProcessInfo>> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+}
+
+fn process_named(exe: &str) -> ProcessInfo {
+    ProcessInfo {
+        pid: 4242,
+        exe_name: Some(exe.into()),
+        ..Default::default()
     }
 }
 
@@ -137,17 +176,21 @@ impl Fixture {
     }
 
     pub fn ctx_running(&self, exe: &str) -> Context {
-        self.ctx_with(vec![ProcessInfo {
-            pid: 4242,
-            exe_name: Some(exe.into()),
-            ..Default::default()
-        }])
+        self.ctx_with(vec![process_named(exe)])
     }
 
     fn ctx_with(&self, processes: Vec<ProcessInfo>) -> Context {
         Context::load_with(SettingsOverrides::default(), &self.env())
             .unwrap()
             .with_process_provider(FakeProcesses(processes))
+            .with_stable_read(crate::stable::FAST)
+    }
+
+    /// Writes the config file the fixture's contexts load.
+    pub fn write_config(&self, contents: &str) {
+        let dir = self.dir.join("config");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("config.toml"), contents).unwrap();
     }
 
     /// Updates a snapshot's recorded archive checksum after a test replaced

@@ -44,11 +44,11 @@ Snapshots made before Phase 1 (no `format_version`) are listed as unsupported an
 
 ## Phase 3: Practice features in the core
 
-- [ ] Quick slots: quicksave / quickload per game, N rotating quick slots, a "current slot" pointer.
-- [ ] Safe copy of saves the game may be writing: hash, wait, re-hash, retry until stable.
-- [ ] Restore-while-running policy (see risk 2).
-- [ ] Auto-backup: watch save files (`notify`, debounced) plus a backup when the game exits (process watching).
-- [ ] Retention per kind (e.g. last 20 auto, last 10 quick); never prune manual saves.
+- [x] Quick slots: quicksave / quickload per game, N rotating quick slots, a "current slot" pointer. (`api::quicksave` / `quickload` / `select_quick`; pointer in `<backup root>/<game>/quick.json`; the newest `[retention] quick` quicksaves are the slots.)
+- [x] Safe copy of saves the game may be writing: hash, wait, re-hash, retry until stable. (`savecore::stable`: size/mtime checked around each read, two matching reads 100 ms apart, 10 s timeout. Save formats aren't parsed.)
+- [x] Restore-while-running policy (see risk 2). (Blocking `GameRunning` warning unless `RestoreRequest.allow_while_running`, which quickload and `restore --allow-running` set; then a `RestoringWhileRunning` note about the title screen.)
+- [x] Auto-backup: watch save files (`notify`, debounced) plus a backup when the game exits (process watching). (`savecore::watch::AutoBackup`, `savectl watch`; skips snapshots whose files match an existing one.)
+- [x] Retention per kind (e.g. last 20 auto, last 10 quick); never prune manual saves. (`[retention]` quick 10, auto 20, safety 10; the current quicksave is never pruned.)
 - [x] Cheap integrity checks: cache hashes or compute on demand instead of on every listing. (Done in Phase 1: listing never hashes; `show-snapshot` and restore verify.)
 
 ## Phase 4: Desktop app (rebuild `saveui`)
@@ -64,7 +64,7 @@ Snapshots made before Phase 1 (no `format_version`) are listed as unsupported an
 
 ## Phase 5: CLI parity
 
-- [ ] `quicksave`, `quickload`, `label`, `prune` commands.
+- [x] `quicksave`, `quickload`, `label`, `prune` commands. (Done in Phase 3, plus `quick` to pick the slot and `watch`.)
 - [x] Expose `--config` / `--backup-root`. (Done in Phase 1.)
 - [ ] Human-readable output for `detect`.
 

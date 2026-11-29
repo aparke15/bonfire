@@ -5,6 +5,7 @@
 //! file, then platform defaults. Everything read from the process environment
 //! goes through [`Environment`], so tests can supply their own.
 
+use crate::snapshot::SnapshotKind;
 use anyhow::Context as _;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
@@ -62,12 +63,49 @@ pub struct Settings {
     pub config_loaded: bool,
     pub backup_root: Utf8PathBuf,
     pub steam_root_override: Option<Utf8PathBuf>,
+    pub retention: Retention,
+}
+
+/// How many snapshots of each automatic kind to keep per game (config
+/// section `[retention]`). `0` keeps all of that kind. Manual snapshots are
+/// never pruned, and neither is the current quicksave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Retention {
+    pub quick: u32,
+    pub auto: u32,
+    pub safety: u32,
+}
+
+impl Default for Retention {
+    fn default() -> Self {
+        Self {
+            quick: 10,
+            auto: 20,
+            safety: 10,
+        }
+    }
+}
+
+impl Retention {
+    /// The number of snapshots of `kind` to keep; `None` means all.
+    pub fn keep(&self, kind: SnapshotKind) -> Option<usize> {
+        let count = match kind {
+            SnapshotKind::Manual => return None,
+            SnapshotKind::Quick => self.quick,
+            SnapshotKind::Auto => self.auto,
+            SnapshotKind::Safety => self.safety,
+        };
+        (count > 0).then_some(count as usize)
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 struct ConfigFile {
     #[serde(default)]
     paths: ConfigPaths,
+    #[serde(default)]
+    retention: Retention,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -124,6 +162,9 @@ pub fn resolve_settings(
         config_path,
         backup_root,
         steam_root_override,
+        retention: config
+            .as_ref()
+            .map_or_else(Retention::default, |config| config.retention),
     })
 }
 
@@ -248,6 +289,35 @@ mod tests {
 
         assert!(format!("{err:#}").contains("failed to parse config"));
         assert!(format!("{err:#}").contains(path.as_str()));
+    }
+
+    #[test]
+    fn retention_defaults_and_overrides() {
+        let temp = crate::test_support::temp_dir();
+        let settings = resolve_settings(SettingsOverrides::default(), &env_in(&temp)).unwrap();
+        assert_eq!(settings.retention, Retention::default());
+        assert_eq!(settings.retention.keep(SnapshotKind::Quick), Some(10));
+        assert_eq!(settings.retention.keep(SnapshotKind::Manual), None);
+
+        write_config(&temp, "[retention]\nauto = 5\nsafety = 0\n");
+        let settings = resolve_settings(SettingsOverrides::default(), &env_in(&temp)).unwrap();
+        assert_eq!(
+            settings.retention,
+            Retention {
+                quick: 10,
+                auto: 5,
+                safety: 0
+            }
+        );
+        assert_eq!(settings.retention.keep(SnapshotKind::Safety), None);
+    }
+
+    #[test]
+    fn unknown_retention_keys_are_rejected() {
+        let temp = crate::test_support::temp_dir();
+        write_config(&temp, "[retention]\nmanual = 3\n");
+        let err = resolve_settings(SettingsOverrides::default(), &env_in(&temp)).unwrap_err();
+        assert!(format!("{err:#}").contains("manual"), "{err:#}");
     }
 
     #[test]

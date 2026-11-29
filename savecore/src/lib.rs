@@ -7,11 +7,15 @@ pub mod config;
 pub mod context;
 pub mod lock;
 pub mod process;
+mod quick;
 pub mod resolve;
 mod restore;
+mod retention;
 pub mod snapshot;
+pub mod stable;
 pub mod steam;
 pub mod types;
+pub mod watch;
 
 #[cfg(test)]
 mod test_support;

@@ -1,4 +1,16 @@
+//! Request and response types for [`crate::api`]. These are serialized as
+//! the CLI's `--json` output; the on-disk snapshot format lives in
+//! [`crate::snapshot`] and is versioned separately.
+
+use crate::snapshot::{SnapshotFile, SnapshotKind, SnapshotMetadata};
 use serde::{Deserialize, Serialize};
+
+// ---- detect ----
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectGamesResult {
+    pub games: Vec<DetectGame>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DetectGame {
@@ -8,45 +20,6 @@ pub struct DetectGame {
     pub installed_name: Option<String>,
     pub install_dir: Option<String>,
     pub save_candidates: Vec<ResolvedSaveCandidate>,
-    #[serde(default)]
-    pub activity_warnings: Vec<ActivityWarning>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DetectGamesResult {
-    pub games: Vec<DetectGame>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct DetectOptions {
-    pub config_path: Option<String>,
-    pub steam_root_override: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BackupOptions {
-    pub game_slug: String,
-    pub output_path: Option<String>,
-    pub config_path: Option<String>,
-    pub backup_root: Option<String>,
-    pub steam_id64: Option<String>,
-    pub steam_root_override: Option<String>,
-    pub dry_run: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BackupResult {
-    pub game_name: String,
-    pub slug: String,
-    pub timestamp: String,
-    pub source_save_path: String,
-    pub resolved_candidates: Vec<ResolvedSaveCandidate>,
-    pub selected_pattern_list: Vec<String>,
-    pub output_zip_path: String,
-    pub metadata_path: Option<String>,
-    pub sha256: Option<String>,
-    pub dry_run: bool,
-    #[serde(default)]
     pub activity_warnings: Vec<ActivityWarning>,
 }
 
@@ -59,69 +32,90 @@ pub struct ResolvedSaveCandidate {
     pub matched_patterns: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BackupPlan {
-    pub source_save_path: String,
-    pub output_zip_path: String,
-    pub metadata_path: Option<String>,
-    pub selected_pattern_list: Vec<String>,
+// ---- backup ----
+
+#[derive(Debug, Clone, Default)]
+pub struct BackupRequest {
+    pub game_slug: String,
+    /// Pick the save directory for this Steam account when several exist.
+    pub steam_id64: Option<String>,
+    pub kind: SnapshotKind,
+    pub label: Option<String>,
+    pub notes: Option<String>,
+    /// Write the snapshot into this directory instead of the backup root.
+    pub out_dir: Option<String>,
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RestorePlanOptions {
+pub struct BackupResult {
     pub game_slug: String,
-    pub snapshot_path: String,
-    pub config_path: Option<String>,
-    pub backup_root: Option<String>,
+    pub game_name: String,
+    pub dry_run: bool,
+    /// `<game>/<timestamp>` for snapshots in the backup root; `None` for
+    /// snapshots written elsewhere with `out_dir`.
+    pub snapshot_id: Option<String>,
+    pub snapshot_dir: String,
+    pub source_save_path: String,
+    pub files: Vec<SnapshotFile>,
+    pub resolved_candidates: Vec<ResolvedSaveCandidate>,
+    /// The written metadata; `None` for a dry run.
+    pub metadata: Option<SnapshotMetadata>,
+    pub activity_warnings: Vec<ActivityWarning>,
+}
+
+// ---- restore ----
+
+#[derive(Debug, Clone, Default)]
+pub struct RestoreRequest {
+    pub game_slug: String,
+    /// A snapshot ID (`<game>/<timestamp>`) or a path to a snapshot directory.
+    pub snapshot: String,
     pub steam_id64: Option<String>,
-    pub steam_root_override: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RestorePlanResult {
     pub target_game_slug: String,
-    pub selected_snapshot: BackupResult,
-    pub snapshot_inventory: SnapshotInventory,
+    pub snapshot: SnapshotSummary,
     pub restore_destination_path: Option<String>,
-    pub files_to_restore: Vec<RestoreFile>,
     pub target_exists: bool,
-    pub pre_restore_safety_backup: SafetyBackupPlan,
+    /// Save files the restore writes. Files in the destination that aren't
+    /// listed are left untouched.
+    pub files_to_restore: Vec<RestoreFile>,
+    /// Archive entries that don't match the game's save patterns; never
+    /// written.
+    pub skipped_files: Vec<String>,
+    /// Whether the current save files are backed up first (they are whenever
+    /// a restore would overwrite something).
+    pub safety_backup_planned: bool,
     pub resolved_candidates: Vec<ResolvedSaveCandidate>,
     pub warnings: Vec<RestorePlanWarning>,
     pub blocking_warnings: Vec<RestorePlanWarning>,
-    #[serde(default)]
     pub activity_warnings: Vec<ActivityWarning>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SnapshotInventory {
-    pub metadata_path: Option<String>,
-    pub payload_zip_path: String,
-    pub file_count: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestoreFile {
     pub path: String,
-    pub compressed_size: u64,
-    pub uncompressed_size: u64,
+    pub size: u64,
+    pub action: RestoreAction,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SafetyBackupPlan {
-    pub recommended: bool,
-    pub possible: bool,
-    pub reason: Option<String>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreAction {
+    Create,
+    Overwrite,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RestorePlanWarning {
     GameNotCurrentlyDetected,
     NoRestoreTargetResolved,
     SaveDirMissing,
     SnapshotAppearsIncompatible,
-    SnapshotIntegrityUnavailable,
     SnapshotIntegrityMismatch,
     MultipleCandidateTargets,
     AmbiguousSteamId,
@@ -129,48 +123,38 @@ pub enum RestorePlanWarning {
 
 impl RestorePlanWarning {
     pub fn blocks_restore_execution(&self) -> bool {
+        !matches!(self, Self::SaveDirMissing)
+    }
+
+    pub fn message(&self) -> &'static str {
         match self {
-            Self::GameNotCurrentlyDetected
-            | Self::NoRestoreTargetResolved
-            | Self::SnapshotAppearsIncompatible
-            | Self::SnapshotIntegrityMismatch
-            | Self::MultipleCandidateTargets
-            | Self::AmbiguousSteamId => true,
-            Self::SaveDirMissing | Self::SnapshotIntegrityUnavailable => false,
+            Self::GameNotCurrentlyDetected => {
+                "the game is not installed in any detected Steam library"
+            }
+            Self::NoRestoreTargetResolved => "no save directory could be resolved for this game",
+            Self::SaveDirMissing => "the save directory doesn't exist yet and will be created",
+            Self::SnapshotAppearsIncompatible => {
+                "the snapshot belongs to a different game or contains no save files"
+            }
+            Self::SnapshotIntegrityMismatch => {
+                "the snapshot archive doesn't match its recorded checksum"
+            }
+            Self::MultipleCandidateTargets => "several save directories exist for this game",
+            Self::AmbiguousSteamId => {
+                "pass a Steam ID to choose which account's save directory to restore into"
+            }
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RestoreOptions {
-    pub game_slug: String,
-    pub snapshot_path: String,
-    pub config_path: Option<String>,
-    pub backup_root: Option<String>,
-    pub steam_id64: Option<String>,
-    pub steam_root_override: Option<String>,
-    pub dry_run: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RestoreResult {
-    pub target_game_slug: String,
-    pub selected_snapshot: BackupResult,
-    pub restore_destination_path: String,
     pub dry_run: bool,
+    pub plan: RestorePlanResult,
     pub safety_backup: Option<BackupResult>,
-    pub restored_files: Vec<RestoreFile>,
-    pub restored_file_count: usize,
-    pub warnings: Vec<RestorePlanWarning>,
-    pub blocking_warnings: Vec<RestorePlanWarning>,
-    #[serde(default)]
-    pub activity_warnings: Vec<ActivityWarning>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct CheckGameActivityOptions {
-    pub game_slug: Option<String>,
-}
+// ---- activity ----
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CheckGameActivityResult {
@@ -198,12 +182,7 @@ pub enum ActivityWarning {
     GameAppearsRunning { processes: Vec<RunningProcess> },
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ListSnapshotsOptions {
-    pub config_path: Option<String>,
-    pub backup_root: Option<String>,
-    pub game_slug: Option<String>,
-}
+// ---- snapshots ----
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ListSnapshotsResult {
@@ -212,60 +191,49 @@ pub struct ListSnapshotsResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ShowSnapshotOptions {
-    pub config_path: Option<String>,
-    pub backup_root: Option<String>,
-    pub snapshot: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShowSnapshotResult {
     pub snapshot: SnapshotSummary,
-    pub metadata: Option<BackupResult>,
-    pub inventory: Vec<RestoreFile>,
+    pub metadata: Option<SnapshotMetadata>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotSummary {
+    /// `<game>/<timestamp>` inside the backup root, otherwise the directory path.
     pub id: String,
+    pub dir: String,
     pub game_slug: String,
-    pub created_timestamp: String,
-    pub archive_path: Option<String>,
-    pub metadata_path: Option<String>,
-    pub archive_size: Option<u64>,
+    pub created_at: Option<String>,
+    pub kind: Option<SnapshotKind>,
+    pub label: Option<String>,
     pub steam_id64: Option<String>,
     pub file_count: Option<usize>,
+    pub archive_size: Option<u64>,
     pub integrity: SnapshotIntegrity,
     pub warnings: Vec<SnapshotWarning>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SnapshotIntegrity {
+    /// The archive's checksum matches the metadata.
     Verified,
-    Unavailable,
     Mismatch,
-    Unknown,
+    /// Not checked (listing skips hashing to stay fast).
+    Unchecked,
+    /// Can't be checked: metadata or archive is missing or unreadable.
+    Unavailable,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SnapshotWarning {
     MissingMetadata,
-    MissingArchive,
     InvalidMetadata,
-    UnreadableArchive,
-    MetadataArchiveMismatch,
-    LegacyIntegrityMissing,
-    UnsafeArchiveEntry,
+    UnsupportedFormatVersion,
+    MissingArchive,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct EffectiveSettingsOptions {
-    pub config_path: Option<String>,
-    pub backup_root: Option<String>,
-    pub steam_root_override: Option<String>,
-}
+// ---- settings ----
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EffectiveSettingsResult {
@@ -273,21 +241,4 @@ pub struct EffectiveSettingsResult {
     pub config_loaded: bool,
     pub backup_root: String,
     pub steam_root_override: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct AppConfig {
-    pub paths: Option<ConfigPaths>,
-    pub backup: Option<ConfigBackup>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ConfigPaths {
-    pub backup_root: Option<String>,
-    pub steam_root_override: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ConfigBackup {
-    pub compression: Option<String>,
 }

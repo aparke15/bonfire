@@ -1,11 +1,9 @@
 use eframe::egui;
 use savecore::{
-    api,
+    Context, SettingsOverrides, api,
     types::{
-        ActivityWarning, BackupOptions, BackupResult, DetectGame, DetectOptions,
-        EffectiveSettingsOptions, EffectiveSettingsResult, ListSnapshotsOptions, RestoreOptions,
-        RestorePlanOptions, RestorePlanResult, RestorePlanWarning, ShowSnapshotOptions,
-        ShowSnapshotResult, SnapshotSummary,
+        ActivityWarning, BackupRequest, BackupResult, DetectGame, EffectiveSettingsResult,
+        RestorePlanResult, RestorePlanWarning, RestoreRequest, ShowSnapshotResult, SnapshotSummary,
     },
 };
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -89,7 +87,7 @@ impl SaveUiApp {
                 },
                 UiResponse::Backup(result) => match result {
                     Ok(result) => {
-                        let game_slug = result.slug.clone();
+                        let game_slug = result.game_slug.clone();
                         self.state.last_backup = Some(result);
                         self.state.status = "Backup created".to_string();
                         self.state.confirm_restore = false;
@@ -133,10 +131,12 @@ impl SaveUiApp {
 }
 
 impl eframe::App for SaveUiApp {
-    fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_worker(context);
+    }
 
-        egui::TopBottomPanel::top("top_bar").show(context, |ui| {
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::Panel::top("top_bar").show(root, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Soft Souls Saver");
                 ui.separator();
@@ -152,10 +152,10 @@ impl eframe::App for SaveUiApp {
             });
         });
 
-        egui::SidePanel::left("games")
+        egui::Panel::left("games")
             .resizable(true)
-            .default_width(260.0)
-            .show(context, |ui| {
+            .default_size(260.0)
+            .show(root, |ui| {
                 ui.heading("Detected Games");
                 ui.add_space(6.0);
                 if self.state.detected_games.is_empty() {
@@ -189,7 +189,20 @@ impl eframe::App for SaveUiApp {
                 }
             });
 
-        egui::CentralPanel::default().show(context, |ui| {
+        egui::Panel::bottom("status").show(root, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("Status: {}", self.state.status));
+                if let Some(error) = &self.state.error {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(180, 32, 32),
+                        format!("Error: {error}"),
+                    );
+                }
+            });
+            self.render_warnings(ui);
+        });
+
+        egui::CentralPanel::default().show(root, |ui| {
             ui.heading("Snapshots");
             ui.add_space(6.0);
 
@@ -238,13 +251,17 @@ impl eframe::App for SaveUiApp {
                             let selected =
                                 self.state.selected_snapshot_id.as_deref() == Some(&snapshot.id);
                             let label = format!(
-                                "{}  files:{}  {:?}",
-                                snapshot.created_timestamp,
+                                "{}  {}{}",
+                                snapshot.created_at.as_deref().unwrap_or(&snapshot.id),
                                 snapshot
-                                    .file_count
-                                    .map(|count| count.to_string())
-                                    .unwrap_or_else(|| "unknown".to_string()),
-                                snapshot.integrity
+                                    .kind
+                                    .map(|kind| format!("{kind:?}").to_lowercase())
+                                    .unwrap_or_else(|| "incomplete".to_string()),
+                                snapshot
+                                    .label
+                                    .as_deref()
+                                    .map(|label| format!("  {label}"))
+                                    .unwrap_or_default()
                             );
                             if ui.selectable_label(selected, label).clicked() {
                                 self.state.select_snapshot(snapshot.id.clone());
@@ -266,19 +283,6 @@ impl eframe::App for SaveUiApp {
                     });
             });
         });
-
-        egui::TopBottomPanel::bottom("status").show(context, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!("Status: {}", self.state.status));
-                if let Some(error) = &self.state.error {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(180, 32, 32),
-                        format!("Error: {error}"),
-                    );
-                }
-            });
-            self.render_warnings(ui);
-        });
     }
 }
 
@@ -291,10 +295,17 @@ impl SaveUiApp {
 
         ui.label(format!("Snapshot: {}", details.snapshot.id));
         ui.label(format!("Game: {}", details.snapshot.game_slug));
-        if let Some(path) = &details.snapshot.archive_path {
-            ui.label(format!("Archive: {path}"));
+        ui.label(format!("Folder: {}", details.snapshot.dir));
+        ui.label(format!("Integrity: {:?}", details.snapshot.integrity));
+        if let Some(metadata) = &details.metadata {
+            ui.label(format!("Kind: {:?}", metadata.kind));
+            if let Some(label) = &metadata.label {
+                ui.label(format!("Label: {label}"));
+            }
+            for file in &metadata.files {
+                ui.label(format!("  {} ({} bytes)", file.path, file.size));
+            }
         }
-        ui.label(format!("Files: {}", details.inventory.len()));
         if !details.snapshot.warnings.is_empty() {
             ui.colored_label(
                 egui::Color32::from_rgb(180, 112, 24),
@@ -321,23 +332,34 @@ impl SaveUiApp {
         ui.label(format!("Target exists: {}", plan.target_exists));
         ui.label(format!(
             "Safety backup: {}",
-            if plan.pre_restore_safety_backup.recommended {
-                "recommended"
+            if plan.safety_backup_planned {
+                "current save is backed up first"
             } else {
-                "not needed"
+                "nothing to back up"
             }
         ));
 
         if !plan.blocking_warnings.is_empty() {
             ui.colored_label(
                 egui::Color32::from_rgb(180, 32, 32),
-                format!("Restore blocked: {:?}", plan.blocking_warnings),
+                format!(
+                    "Restore blocked: {}",
+                    plan.blocking_warnings
+                        .iter()
+                        .map(RestorePlanWarning::message)
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
             );
         }
         if !plan.activity_warnings.is_empty() {
             ui.colored_label(
                 egui::Color32::from_rgb(180, 112, 24),
-                format!("Activity warnings: {:?}", plan.activity_warnings),
+                plan.activity_warnings
+                    .iter()
+                    .map(activity_warning_text)
+                    .collect::<Vec<_>>()
+                    .join("; "),
             );
         }
     }
@@ -355,7 +377,7 @@ impl SaveUiApp {
             for warning in &plan.warnings {
                 ui.colored_label(
                     warning_color(warning),
-                    format!("Restore warning: {warning:?}"),
+                    format!("Restore warning: {}", warning.message()),
                 );
             }
         }
@@ -478,10 +500,7 @@ trait RestorePlanExt {
 
 impl RestorePlanExt for RestorePlanResult {
     fn selected_snapshot_id(&self) -> String {
-        format!(
-            "{}/{}",
-            self.selected_snapshot.slug, self.selected_snapshot.timestamp
-        )
+        self.snapshot.id.clone()
     }
 }
 
@@ -545,109 +564,102 @@ impl Worker {
 }
 
 fn handle_request(request: UiRequest) -> UiResponse {
+    // A fresh context per request picks up config changes and newly
+    // installed games without restarting the app.
+    let ctx = match Context::load(SettingsOverrides::default()) {
+        Ok(ctx) => ctx,
+        Err(error) => return request.fail(error_message(error)),
+    };
     match request {
-        UiRequest::Refresh => UiResponse::Refresh(refresh_data().map_err(error_message)),
-        UiRequest::RefreshSnapshots { game_slug } => {
-            UiResponse::RefreshSnapshots(list_snapshots(Some(game_slug)).map_err(error_message))
-        }
+        UiRequest::Refresh => UiResponse::Refresh(refresh_data(&ctx).map_err(error_message)),
+        UiRequest::RefreshSnapshots { game_slug } => UiResponse::RefreshSnapshots(
+            list_snapshots(&ctx, Some(&game_slug)).map_err(error_message),
+        ),
         UiRequest::SnapshotDetails { snapshot_id } => UiResponse::SnapshotDetails(
-            api::show_snapshot(ShowSnapshotOptions {
-                config_path: None,
-                backup_root: None,
-                snapshot: snapshot_id,
-            })
-            .map_err(error_message),
+            api::show_snapshot(&ctx, &snapshot_id).map_err(error_message),
         ),
         UiRequest::Backup { game_slug } => UiResponse::Backup(
-            api::backup_game(BackupOptions {
-                game_slug,
-                output_path: None,
-                config_path: None,
-                backup_root: None,
-                steam_id64: None,
-                steam_root_override: None,
-                dry_run: false,
-            })
+            api::backup_game(
+                &ctx,
+                &BackupRequest {
+                    game_slug,
+                    ..Default::default()
+                },
+            )
             .map_err(error_message),
         ),
         UiRequest::PlanRestore {
             game_slug,
             snapshot_id,
         } => UiResponse::PlanRestore(
-            api::plan_restore(RestorePlanOptions {
-                game_slug,
-                snapshot_path: snapshot_id,
-                config_path: None,
-                backup_root: None,
-                steam_id64: None,
-                steam_root_override: None,
-            })
+            api::plan_restore(
+                &ctx,
+                &RestoreRequest {
+                    game_slug,
+                    snapshot: snapshot_id,
+                    steam_id64: None,
+                },
+            )
             .map_err(error_message),
         ),
         UiRequest::Restore {
             game_slug,
             snapshot_id,
-        } => {
-            let plan = api::plan_restore(RestorePlanOptions {
-                game_slug: game_slug.clone(),
-                snapshot_path: snapshot_id.clone(),
-                config_path: None,
-                backup_root: None,
-                steam_id64: None,
-                steam_root_override: None,
-            });
-            match plan {
-                Ok(plan) if plan.blocking_warnings.is_empty() => UiResponse::Restore(
-                    api::restore_game(RestoreOptions {
-                        game_slug,
-                        snapshot_path: snapshot_id,
-                        config_path: None,
-                        backup_root: None,
-                        steam_id64: None,
-                        steam_root_override: None,
-                        dry_run: false,
-                    })
-                    .map(|result| format!("Restored {} files", result.restored_file_count))
-                    .map_err(error_message),
-                ),
-                Ok(plan) => UiResponse::Restore(Err(format!(
-                    "restore blocked by {:?}",
-                    plan.blocking_warnings
-                ))),
-                Err(error) => UiResponse::Restore(Err(error_message(error))),
-            }
+        } => UiResponse::Restore(
+            // restore_game re-plans and refuses on blocking warnings itself.
+            api::restore_game(
+                &ctx,
+                &RestoreRequest {
+                    game_slug,
+                    snapshot: snapshot_id,
+                    steam_id64: None,
+                },
+                false,
+            )
+            .map(|result| {
+                let files = result.plan.files_to_restore.len();
+                match result.safety_backup.and_then(|backup| backup.snapshot_id) {
+                    Some(id) => format!("Restored {files} file(s); previous save kept as {id}"),
+                    None => format!("Restored {files} file(s)"),
+                }
+            })
+            .map_err(error_message),
+        ),
+    }
+}
+
+impl UiRequest {
+    fn fail(self, error: String) -> UiResponse {
+        match self {
+            UiRequest::Refresh => UiResponse::Refresh(Err(error)),
+            UiRequest::RefreshSnapshots { .. } => UiResponse::RefreshSnapshots(Err(error)),
+            UiRequest::SnapshotDetails { .. } => UiResponse::SnapshotDetails(Err(error)),
+            UiRequest::Backup { .. } => UiResponse::Backup(Err(error)),
+            UiRequest::PlanRestore { .. } => UiResponse::PlanRestore(Err(error)),
+            UiRequest::Restore { .. } => UiResponse::Restore(Err(error)),
         }
     }
 }
 
-fn refresh_data() -> anyhow::Result<RefreshResult> {
-    let detected_games = api::detect_games(DetectOptions::default())?.games;
-    let selected_slug = detected_games.first().map(|game| game.slug.clone());
-    let snapshots = if selected_slug.is_some() {
-        list_snapshots(selected_slug)?
-    } else {
-        Vec::new()
+fn refresh_data(ctx: &Context) -> anyhow::Result<RefreshResult> {
+    let detected_games = api::detect_games(ctx)?.games;
+    let snapshots = match detected_games.first() {
+        Some(game) => list_snapshots(ctx, Some(&game.slug))?,
+        None => Vec::new(),
     };
-    let config = api::show_effective_settings(EffectiveSettingsOptions::default())?;
-
     Ok(RefreshResult {
         detected_games,
         snapshots,
-        config,
+        config: api::effective_settings(ctx),
     })
 }
 
-fn list_snapshots(game_slug: Option<String>) -> anyhow::Result<Vec<SnapshotSummary>> {
-    Ok(api::list_snapshots(ListSnapshotsOptions {
-        config_path: None,
-        backup_root: None,
-        game_slug,
-    })?
-    .snapshots)
+fn list_snapshots(ctx: &Context, game_slug: Option<&str>) -> anyhow::Result<Vec<SnapshotSummary>> {
+    Ok(api::list_snapshots(ctx, game_slug)?.snapshots)
 }
 
 fn error_message(error: anyhow::Error) -> String {
-    error.to_string()
+    format!("{error:#}")
 }
 
 fn warning_color(warning: &RestorePlanWarning) -> egui::Color32 {

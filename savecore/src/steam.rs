@@ -1,7 +1,5 @@
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use std::{collections::HashMap, fs};
-
-pub const STEAM_ROOT_ENV: &str = "soft_souls_steam_root";
 
 #[derive(Debug, Clone)]
 pub struct SteamInstall {
@@ -17,28 +15,13 @@ pub struct SteamApp {
     pub install_dir: Utf8PathBuf,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct SteamDiscoveryOptions {
-    pub steam_root_override: Option<String>,
-}
-
-pub fn find() -> anyhow::Result<SteamInstall> {
-    find_with_options(&SteamDiscoveryOptions::default())
-}
-
-pub fn find_with_options(options: &SteamDiscoveryOptions) -> anyhow::Result<SteamInstall> {
-    let override_root = options
-        .steam_root_override
-        .clone()
-        .or_else(|| std::env::var(STEAM_ROOT_ENV).ok());
-
-    if let Some(root) = override_root {
-        return find_from_roots(vec![Utf8PathBuf::from(
-            shellexpand::tilde(&root).to_string(),
-        )]);
+/// Finds Steam libraries and installed apps. With an override, only that
+/// root is searched; otherwise the platform's usual install locations are.
+pub fn discover(steam_root_override: Option<&Utf8Path>) -> anyhow::Result<SteamInstall> {
+    match steam_root_override {
+        Some(root) => find_from_roots(vec![root.to_path_buf()]),
+        None => find_from_roots(default_steam_roots()),
     }
-
-    find_from_roots(default_steam_roots())
 }
 
 pub(crate) fn find_from_roots(roots: Vec<Utf8PathBuf>) -> anyhow::Result<SteamInstall> {
@@ -210,10 +193,7 @@ mod tests {
         )
         .unwrap();
 
-        let install = find_with_options(&SteamDiscoveryOptions {
-            steam_root_override: Some(root.to_string()),
-        })
-        .unwrap();
+        let install = discover(Some(&root)).unwrap();
         let app = install.apps.get(&374320).unwrap();
 
         assert_eq!(app.steamapps_dir, steamapps);
@@ -245,10 +225,7 @@ mod tests {
         )
         .unwrap();
 
-        let install = find_with_options(&SteamDiscoveryOptions {
-            steam_root_override: Some(root.to_string()),
-        })
-        .unwrap();
+        let install = discover(Some(&root)).unwrap();
         let app = install.apps.get(&374320).unwrap();
 
         assert!(install.libraries.contains(&primary_steamapps));

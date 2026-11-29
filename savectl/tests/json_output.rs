@@ -3,28 +3,25 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
-    time::{SystemTime, UNIX_EPOCH},
 };
+
+const STEAM_ID: &str = "76561198000000000";
 
 #[test]
 fn detect_json_outputs_typed_result() {
-    let fixture = Fixture::new("detect-json");
-
-    let output = fixture.run(["detect", "--json"]);
-    let json = assert_json_success(output);
+    let fixture = Fixture::new();
+    let json = fixture.json(&["detect"]);
 
     assert_eq!(json["games"][0]["slug"], "ds3");
     assert!(json["games"][0]["save_candidates"].is_array());
 }
 
 #[test]
-fn backup_dry_run_json_outputs_typed_result() {
-    let fixture = Fixture::new("backup-json");
+fn backup_dry_run_json_outputs_plan_without_writing() {
+    let fixture = Fixture::new();
+    let json = fixture.json(&["backup", "ds3", "--dry-run"]);
 
-    let output = fixture.run(["backup", "ds3", "--dry-run", "--json"]);
-    let json = assert_json_success(output);
-
-    assert_eq!(json["slug"], "ds3");
+    assert_eq!(json["game_slug"], "ds3");
     assert_eq!(json["dry_run"], true);
     assert!(
         json["source_save_path"]
@@ -32,101 +29,109 @@ fn backup_dry_run_json_outputs_typed_result() {
             .unwrap()
             .ends_with(STEAM_ID)
     );
+    assert_eq!(json["files"][0]["path"], "DS30000.sl2");
+    assert!(json["metadata"].is_null());
+    assert!(!fixture.backup_root().exists());
+}
+
+#[test]
+fn backup_defaults_to_the_platform_data_dir() {
+    let fixture = Fixture::new();
+    let json = fixture.json(&["backup", "ds3", "--label", "before boss"]);
+
+    let dir = PathBuf::from(json["snapshot_dir"].as_str().unwrap());
+    assert!(dir.starts_with(fixture.backup_root()), "{}", dir.display());
+    assert_eq!(json["metadata"]["label"], "before boss");
+    assert_eq!(json["metadata"]["format_version"], 1);
+    assert!(!fixture.root.path().join("work/backups").exists());
+}
+
+#[test]
+fn backup_root_flag_overrides_default() {
+    let fixture = Fixture::new();
+    let json = fixture.json(&["--backup-root", "here", "backup", "ds3"]);
+
+    let dir = PathBuf::from(json["snapshot_dir"].as_str().unwrap());
     assert!(
-        json["output_zip_path"]
-            .as_str()
-            .unwrap()
-            .contains("backups/ds3")
+        dir.starts_with(fixture.root.path().join("work/here")),
+        "{}",
+        dir.display()
     );
 }
 
 #[test]
 fn plan_restore_json_outputs_resolved_paths() {
-    let fixture = Fixture::new("plan-json");
+    let fixture = Fixture::new();
     let snapshot = fixture.create_snapshot();
-
-    let output = fixture.run(["plan-restore", "ds3", snapshot.as_str(), "--json"]);
-    let json = assert_json_success(output);
+    let json = fixture.json(&["plan-restore", "ds3", &snapshot]);
 
     assert_eq!(json["target_game_slug"], "ds3");
-    assert!(
-        json["snapshot_inventory"]["payload_zip_path"]
-            .as_str()
-            .unwrap()
-            .contains("payload.zip")
-    );
+    assert_eq!(json["snapshot"]["id"], snapshot.as_str());
+    assert_eq!(json["snapshot"]["integrity"], "verified");
     assert!(
         json["restore_destination_path"]
             .as_str()
             .unwrap()
             .ends_with(STEAM_ID)
     );
+    assert_eq!(json["files_to_restore"][0]["action"], "overwrite");
 }
 
 #[test]
 fn restore_dry_run_json_outputs_typed_result() {
-    let fixture = Fixture::new("restore-json");
+    let fixture = Fixture::new();
     let snapshot = fixture.create_snapshot();
+    let json = fixture.json(&["restore", "ds3", &snapshot, "--dry-run"]);
 
-    let output = fixture.run(["restore", "ds3", snapshot.as_str(), "--dry-run", "--json"]);
-    let json = assert_json_success(output);
-
-    assert_eq!(json["target_game_slug"], "ds3");
     assert_eq!(json["dry_run"], true);
-    assert_eq!(json["restored_file_count"], 1);
-    assert!(
-        json["restore_destination_path"]
-            .as_str()
-            .unwrap()
-            .ends_with(STEAM_ID)
+    assert_eq!(
+        json["plan"]["files_to_restore"].as_array().unwrap().len(),
+        1
     );
+    assert!(json["safety_backup"].is_null());
+}
+
+#[test]
+fn restore_writes_save_and_safety_backup() {
+    let fixture = Fixture::new();
+    let snapshot = fixture.create_snapshot();
+    fs::write(fixture.save_file(), b"changed").unwrap();
+
+    let json = fixture.json(&["restore", "ds3", &snapshot]);
+
+    assert_eq!(fs::read(fixture.save_file()).unwrap(), b"fake save");
+    assert_eq!(json["safety_backup"]["metadata"]["kind"], "safety");
 }
 
 #[test]
 fn list_snapshots_json_outputs_catalog() {
-    let fixture = Fixture::new("list-json");
-    fixture.create_snapshot();
+    let fixture = Fixture::new();
+    let snapshot = fixture.create_snapshot();
+    let json = fixture.json(&["list-snapshots"]);
 
-    let output = fixture.run(["list-snapshots", "--json"]);
-    let json = assert_json_success(output);
-
-    assert_eq!(json["backup_root"], "backups");
-    assert_eq!(json["snapshots"][0]["game_slug"], "ds3");
-    assert!(
-        json["snapshots"][0]["id"]
-            .as_str()
-            .unwrap()
-            .starts_with("ds3/")
-    );
+    assert_eq!(json["backup_root"], fixture.backup_root().to_str().unwrap());
+    assert_eq!(json["snapshots"][0]["id"], snapshot.as_str());
+    assert_eq!(json["snapshots"][0]["kind"], "manual");
 }
 
 #[test]
-fn show_snapshot_json_outputs_snapshot_and_inventory() {
-    let fixture = Fixture::new("show-json");
+fn show_snapshot_json_outputs_metadata() {
+    let fixture = Fixture::new();
     let snapshot = fixture.create_snapshot();
-
-    let output = fixture.run(["show-snapshot", snapshot.as_str(), "--json"]);
-    let json = assert_json_success(output);
+    let json = fixture.json(&["show-snapshot", &snapshot]);
 
     assert_eq!(json["snapshot"]["game_slug"], "ds3");
-    assert!(
-        json["inventory"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|entry| { entry["path"].as_str() == Some("DS30000.sl2") })
-    );
+    assert_eq!(json["snapshot"]["integrity"], "verified");
+    assert_eq!(json["metadata"]["files"][0]["path"], "DS30000.sl2");
 }
 
 #[test]
 fn show_config_json_outputs_effective_settings() {
-    let fixture = Fixture::new("config-json");
-
-    let output = fixture.run(["show-config", "--json"]);
-    let json = assert_json_success(output);
+    let fixture = Fixture::new();
+    let json = fixture.json(&["show-config"]);
 
     assert_eq!(json["config_loaded"], false);
-    assert_eq!(json["backup_root"], "backups");
+    assert_eq!(json["backup_root"], fixture.backup_root().to_str().unwrap());
     assert!(
         json["config_path"]
             .as_str()
@@ -136,11 +141,24 @@ fn show_config_json_outputs_effective_settings() {
 }
 
 #[test]
-fn check_running_json_outputs_activity_result() {
-    let fixture = Fixture::new("running-json");
+fn config_flag_is_honored() {
+    let fixture = Fixture::new();
+    let config = fixture.root.path().join("custom.toml");
+    fs::write(&config, "[paths]\nbackup_root = \"custom-backups\"\n").unwrap();
 
-    let output = fixture.run(["check-running", "ds3", "--json"]);
-    let json = assert_json_success(output);
+    let json = fixture.json(&["--config", config.to_str().unwrap(), "show-config"]);
+
+    assert_eq!(json["config_loaded"], true);
+    assert_eq!(
+        json["backup_root"],
+        fixture.root.path().join("custom-backups").to_str().unwrap()
+    );
+}
+
+#[test]
+fn check_running_json_outputs_activity_result() {
+    let fixture = Fixture::new();
+    let json = fixture.json(&["check-running", "ds3"]);
 
     assert_eq!(json["games"][0]["game_slug"], "ds3");
     assert_eq!(json["games"][0]["process_hints"][0], "DarkSoulsIII.exe");
@@ -149,82 +167,86 @@ fn check_running_json_outputs_activity_result() {
 
 #[test]
 fn json_errors_are_structured_on_stderr() {
-    let fixture = Fixture::new("error-json");
-
-    let output = fixture.run(["backup", "unknown", "--dry-run", "--json"]);
+    let fixture = Fixture::new();
+    let output = fixture.run(&["backup", "unknown", "--dry-run", "--json"]);
 
     assert!(!output.status.success());
-    assert!(String::from_utf8(output.stdout).unwrap().is_empty());
+    assert!(output.stdout.is_empty());
     let json: Value = serde_json::from_slice(&output.stderr).unwrap();
     assert!(
         json["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("unknown game slug 'unknown'")
+            .contains("unknown game 'unknown'")
     );
 }
 
-const STEAM_ID: &str = "76561198000000000";
-
 struct Fixture {
-    work_dir: PathBuf,
-    steam_root: PathBuf,
-    config_home: PathBuf,
-    home: PathBuf,
+    root: tempfile::TempDir,
 }
 
 impl Fixture {
-    fn new(name: &str) -> Self {
-        let root = unique_temp_dir(name);
-        let work_dir = root.join("work");
-        let steam_root = root.join("steam");
-        let config_home = root.join("xdg");
-        let home = root.join("home");
-        fs::create_dir_all(&work_dir).unwrap();
-        fs::create_dir_all(&config_home).unwrap();
-        fs::create_dir_all(&home).unwrap();
-        write_fake_ds3_steam_root(&steam_root);
-
-        Self {
-            work_dir,
-            steam_root,
-            config_home,
-            home,
+    fn new() -> Self {
+        let root = tempfile::Builder::new()
+            .prefix("savectl-test-")
+            .tempdir()
+            .unwrap();
+        for dir in ["work", "home", "xdg-config", "xdg-data"] {
+            fs::create_dir_all(root.path().join(dir)).unwrap();
         }
+        write_fake_ds3_steam_root(&root.path().join("steam"));
+        Self { root }
     }
 
-    fn run<const N: usize>(&self, args: [&str; N]) -> Output {
+    fn backup_root(&self) -> PathBuf {
+        self.root.path().join("xdg-data/soft-souls/backups")
+    }
+
+    fn save_file(&self) -> PathBuf {
+        self.root
+            .path()
+            .join("steam/steamapps/compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII")
+            .join(STEAM_ID)
+            .join("DS30000.sl2")
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        let root = self.root.path();
         Command::new(env!("CARGO_BIN_EXE_savectl"))
             .args(args)
-            .current_dir(&self.work_dir)
-            .env("soft_souls_steam_root", &self.steam_root)
-            .env("XDG_CONFIG_HOME", &self.config_home)
-            .env("HOME", &self.home)
+            .current_dir(root.join("work"))
+            .env("soft_souls_steam_root", root.join("steam"))
+            .env("XDG_CONFIG_HOME", root.join("xdg-config"))
+            .env("XDG_DATA_HOME", root.join("xdg-data"))
+            .env("HOME", root.join("home"))
             .output()
             .unwrap()
     }
 
+    fn json(&self, args: &[&str]) -> Value {
+        let mut args = args.to_vec();
+        args.push("--json");
+        let output = self.run(&args);
+        assert!(
+            output.status.success(),
+            "command failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
     fn create_snapshot(&self) -> String {
-        let output = self.run(["backup", "ds3", "--json"]);
-        let json = assert_json_success(output);
-        let metadata_path = PathBuf::from(json["metadata_path"].as_str().unwrap());
-        metadata_path
-            .parent()
+        self.json(&["backup", "ds3"])["snapshot_id"]
+            .as_str()
             .unwrap()
-            .to_string_lossy()
             .to_string()
     }
-}
-
-fn assert_json_success(output: Output) -> Value {
-    assert!(
-        output.status.success(),
-        "command failed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(String::from_utf8_lossy(&output.stderr).is_empty());
-    serde_json::from_slice(&output.stdout).unwrap()
 }
 
 fn write_fake_ds3_steam_root(root: &Path) {
@@ -244,12 +266,4 @@ fn write_fake_ds3_steam_root(root: &Path) {
     )
     .unwrap();
     fs::write(save_dir.join("DS30000.sl2"), b"fake save").unwrap();
-}
-
-fn unique_temp_dir(name: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    std::env::temp_dir().join(format!("savectl-{name}-{nanos}"))
 }

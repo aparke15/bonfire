@@ -1,117 +1,92 @@
-use crate::{GameManifest, types::*};
-use camino::Utf8PathBuf;
-use std::{ffi::OsStr, fs};
+//! Detects whether a game is running by matching process names against the
+//! manifest's executable hints.
+//!
+//! Under Proton, `/proc/<pid>/exe` points at Wine's `wine64-preloader`, not at
+//! the game, so the executable link alone never matches. The game's name is
+//! in `argv[0]` (as a Windows path, e.g. `S:\...\Game\eldenring.exe`) and in
+//! `comm` (cut to 15 bytes by the kernel). Every name a process exposes is
+//! checked.
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+use crate::{GameManifest, types::*};
+
+/// Names a running process is known by. Each is a bare file name, not a path.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProcessInfo {
     pub pid: u32,
-    pub executable: String,
-    pub command_line: Option<String>,
+    /// Basename of `argv[0]`.
+    pub argv0_name: Option<String>,
+    /// Basename of the executable image.
+    pub exe_name: Option<String>,
+    /// Linux `comm` (at most 15 bytes).
+    pub comm: Option<String>,
 }
 
-pub trait ProcessProvider {
+impl ProcessInfo {
+    /// The most descriptive name, for display.
+    pub fn display_name(&self) -> String {
+        self.argv0_name
+            .clone()
+            .or_else(|| self.exe_name.clone())
+            .or_else(|| self.comm.clone())
+            .unwrap_or_else(|| format!("pid {}", self.pid))
+    }
+
+    pub fn matches(&self, hint: &str) -> bool {
+        let hint = basename(hint);
+        let equal = |name: &Option<String>| {
+            name.as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(hint))
+        };
+        if equal(&self.argv0_name) || equal(&self.exe_name) || equal(&self.comm) {
+            return true;
+        }
+        // comm is truncated to 15 bytes; compare prefixes for longer names.
+        self.comm.as_deref().is_some_and(|comm| {
+            comm.len() == COMM_MAX_LEN
+                && hint.len() > COMM_MAX_LEN
+                && hint.is_char_boundary(COMM_MAX_LEN)
+                && hint[..COMM_MAX_LEN].eq_ignore_ascii_case(comm)
+        })
+    }
+}
+
+const COMM_MAX_LEN: usize = 15;
+
+pub trait ProcessProvider: Send + Sync {
     fn running_processes(&self) -> anyhow::Result<Vec<ProcessInfo>>;
 }
 
+/// Reads the real process table (`/proc` on Linux, the OS process list on
+/// Windows).
 #[derive(Debug, Clone, Default)]
 pub struct PlatformProcessProvider;
 
 impl ProcessProvider for PlatformProcessProvider {
     fn running_processes(&self) -> anyhow::Result<Vec<ProcessInfo>> {
-        running_processes_for_platform()
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct ProcfsProcessProvider;
-
-impl ProcessProvider for ProcfsProcessProvider {
-    fn running_processes(&self) -> anyhow::Result<Vec<ProcessInfo>> {
-        running_processes_from_proc(&Utf8PathBuf::from("/proc"))
+        platform::running_processes()
     }
 }
 
 pub fn check_game_activity(
     manifests: &[GameManifest],
     game_slug: Option<&str>,
+    provider: &dyn ProcessProvider,
 ) -> anyhow::Result<CheckGameActivityResult> {
-    check_game_activity_with_provider(manifests, game_slug, &PlatformProcessProvider)
-}
-
-pub fn check_game_activity_with_provider(
-    manifests: &[GameManifest],
-    game_slug: Option<&str>,
-    provider: &impl ProcessProvider,
-) -> anyhow::Result<CheckGameActivityResult> {
-    let running_processes = provider.running_processes()?;
+    let processes = provider.running_processes()?;
     let games = manifests
         .iter()
         .filter(|manifest| game_slug.is_none_or(|slug| slug == manifest.slug))
-        .map(|manifest| game_activity_from_processes(manifest, &running_processes))
+        .map(|manifest| game_activity_from_processes(manifest, &processes))
         .collect();
-
     Ok(CheckGameActivityResult { games })
 }
 
-pub fn activity_warnings_for_manifest(
+pub fn activity_warnings(
     manifest: &GameManifest,
+    provider: &dyn ProcessProvider,
 ) -> anyhow::Result<Vec<ActivityWarning>> {
-    let result = check_game_activity_with_provider(
-        std::slice::from_ref(manifest),
-        None,
-        &PlatformProcessProvider,
-    )?;
-    Ok(result
-        .games
-        .into_iter()
-        .next()
-        .map(|activity| activity.warnings)
-        .unwrap_or_default())
-}
-
-#[cfg(target_os = "windows")]
-fn running_processes_for_platform() -> anyhow::Result<Vec<ProcessInfo>> {
-    running_processes_from_sysinfo()
-}
-
-#[cfg(not(target_os = "windows"))]
-fn running_processes_for_platform() -> anyhow::Result<Vec<ProcessInfo>> {
-    running_processes_from_proc(&Utf8PathBuf::from("/proc"))
-}
-
-#[cfg(target_os = "windows")]
-fn running_processes_from_sysinfo() -> anyhow::Result<Vec<ProcessInfo>> {
-    use sysinfo::System;
-
-    let system = System::new_all();
-    let processes = system
-        .processes()
-        .iter()
-        .map(|(pid, process)| {
-            let executable = process
-                .exe()
-                .and_then(|path| path.file_name())
-                .map(|name| name.to_string_lossy().to_string())
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| process.name().to_string());
-            let command_line = (!process.cmd().is_empty()).then(|| {
-                process
-                    .cmd()
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            });
-
-            ProcessInfo {
-                pid: pid.as_u32(),
-                executable,
-                command_line,
-            }
-        })
-        .collect();
-
-    Ok(processes)
+    let processes = provider.running_processes()?;
+    Ok(game_activity_from_processes(manifest, &processes).warnings)
 }
 
 pub fn game_activity_from_processes(
@@ -123,19 +98,12 @@ pub fn game_activity_from_processes(
         .as_ref()
         .map(|ids| ids.proc.clone())
         .unwrap_or_default();
-    let normalized_hints = hints
-        .iter()
-        .map(|hint| normalize_process_name(hint))
-        .collect::<Vec<_>>();
     let running_processes = processes
         .iter()
-        .filter(|process| {
-            let executable = normalize_process_name(&process.executable);
-            normalized_hints.iter().any(|hint| hint == &executable)
-        })
+        .filter(|process| hints.iter().any(|hint| process.matches(hint)))
         .map(|process| RunningProcess {
             pid: process.pid,
-            executable: process.executable.clone(),
+            executable: process.display_name(),
         })
         .collect::<Vec<_>>();
     let warnings = if running_processes.is_empty() {
@@ -155,215 +123,225 @@ pub fn game_activity_from_processes(
     }
 }
 
-fn running_processes_from_proc(proc_root: &Utf8PathBuf) -> anyhow::Result<Vec<ProcessInfo>> {
-    let mut processes = Vec::new();
-
-    if !proc_root.is_dir() {
-        return Ok(processes);
-    }
-
-    for entry in fs::read_dir(proc_root)? {
-        let Ok(entry) = entry else {
-            continue;
-        };
-        let file_name = entry.file_name();
-        let Some(pid) = file_name.to_string_lossy().parse::<u32>().ok() else {
-            continue;
-        };
-        let path = entry.path();
-
-        if let Some(process) = process_from_proc_dir(pid, &path) {
-            processes.push(process);
-        }
-    }
-
-    Ok(processes)
+fn basename(name: &str) -> &str {
+    name.rsplit(['/', '\\']).next().unwrap_or(name)
 }
 
-fn process_from_proc_dir(pid: u32, path: &std::path::Path) -> Option<ProcessInfo> {
-    let executable = fs::read_link(path.join("exe"))
-        .ok()
-        .and_then(|path| {
+fn non_empty(name: &str) -> Option<String> {
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+mod platform {
+    use super::{ProcessInfo, basename, non_empty};
+    use std::{fs, path::Path};
+
+    pub fn running_processes() -> anyhow::Result<Vec<ProcessInfo>> {
+        Ok(from_proc_root(Path::new("/proc")))
+    }
+
+    pub(super) fn from_proc_root(root: &Path) -> Vec<ProcessInfo> {
+        let Ok(entries) = fs::read_dir(root) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
+                from_proc_dir(pid, &entry.path())
+            })
+            .collect()
+    }
+
+    fn from_proc_dir(pid: u32, dir: &Path) -> Option<ProcessInfo> {
+        let argv0_name = fs::read(dir.join("cmdline")).ok().and_then(|bytes| {
+            let argv0 = bytes.split(|byte| *byte == 0).next()?;
+            non_empty(basename(&String::from_utf8_lossy(argv0)))
+        });
+        let exe_name = fs::read_link(dir.join("exe")).ok().and_then(|path| {
             path.file_name()
-                .map(OsStr::to_string_lossy)
-                .map(|name| name.to_string())
-        })
-        .or_else(|| read_comm(path));
-    let executable = executable?;
-    let command_line = fs::read(path.join("cmdline")).ok().and_then(|bytes| {
-        let joined = bytes
-            .split(|byte| *byte == 0)
-            .filter(|part| !part.is_empty())
-            .map(|part| String::from_utf8_lossy(part).to_string())
-            .collect::<Vec<_>>()
-            .join(" ");
-        (!joined.is_empty()).then_some(joined)
-    });
-
-    Some(ProcessInfo {
-        pid,
-        executable,
-        command_line,
-    })
+                .and_then(|name| name.to_str())
+                .and_then(non_empty)
+        });
+        let comm = fs::read_to_string(dir.join("comm"))
+            .ok()
+            .and_then(|comm| non_empty(&comm));
+        let info = ProcessInfo {
+            pid,
+            argv0_name,
+            exe_name,
+            comm,
+        };
+        (info.argv0_name.is_some() || info.exe_name.is_some() || info.comm.is_some())
+            .then_some(info)
+    }
 }
 
-fn read_comm(path: &std::path::Path) -> Option<String> {
-    fs::read_to_string(path.join("comm"))
-        .ok()
-        .map(|name| name.trim().to_string())
-        .filter(|name| !name.is_empty())
-}
+#[cfg(target_os = "windows")]
+mod platform {
+    use super::{ProcessInfo, basename, non_empty};
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-fn normalize_process_name(name: &str) -> String {
-    name.rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(name)
-        .to_ascii_lowercase()
+    pub fn running_processes() -> anyhow::Result<Vec<ProcessInfo>> {
+        let mut system = System::new()
+            .map_err(|error| anyhow::anyhow!("failed to read the process list: {error}"))?;
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+        );
+        Ok(system
+            .processes()
+            .iter()
+            .map(|(pid, process)| ProcessInfo {
+                pid: pid.as_u32(),
+                argv0_name: None,
+                exe_name: process
+                    .exe()
+                    .and_then(|path| path.file_name())
+                    .and_then(|name| name.to_str())
+                    .and_then(non_empty),
+                comm: process.name().to_str().map(basename).and_then(non_empty),
+            })
+            .collect())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[derive(Debug, Clone)]
-    struct FakeProcessProvider {
-        processes: Vec<ProcessInfo>,
+    fn manifest(hints: &[&str]) -> GameManifest {
+        let mut manifest = crate::test_support::manifest("ds3");
+        manifest.ids.as_mut().unwrap().proc = hints.iter().map(|hint| hint.to_string()).collect();
+        manifest
     }
 
-    impl ProcessProvider for FakeProcessProvider {
-        fn running_processes(&self) -> anyhow::Result<Vec<ProcessInfo>> {
-            Ok(self.processes.clone())
+    fn named(pid: u32, exe: &str) -> ProcessInfo {
+        ProcessInfo {
+            pid,
+            exe_name: Some(exe.into()),
+            ..Default::default()
         }
     }
 
     #[test]
-    fn game_running_returns_warning() {
-        let manifest = manifest_with_hints(vec!["DarkSoulsIII.exe"]);
+    fn native_exe_name_matches_case_insensitively() {
         let activity = game_activity_from_processes(
-            &manifest,
-            &[ProcessInfo {
-                pid: 42,
-                executable: "DarkSoulsIII.exe".to_string(),
-                command_line: None,
-            }],
+            &manifest(&["DarkSoulsIII.exe"]),
+            &[named(42, "darksoulsiii.exe")],
         );
-
         assert_eq!(activity.running_processes.len(), 1);
         assert_eq!(activity.warnings.len(), 1);
     }
 
     #[test]
-    fn game_not_running_returns_no_warning() {
-        let manifest = manifest_with_hints(vec!["DarkSoulsIII.exe"]);
+    fn unrelated_process_does_not_match() {
         let activity = game_activity_from_processes(
-            &manifest,
-            &[ProcessInfo {
-                pid: 7,
-                executable: "other.exe".to_string(),
-                command_line: None,
-            }],
+            &manifest(&["DarkSoulsIII.exe"]),
+            &[named(7, "other.exe")],
         );
-
         assert!(activity.warnings.is_empty());
     }
 
     #[test]
-    fn multiple_process_hints_are_checked() {
-        let manifest = manifest_with_hints(vec!["first.exe", "second.exe"]);
+    fn any_of_several_hints_matches() {
         let activity = game_activity_from_processes(
-            &manifest,
-            &[ProcessInfo {
-                pid: 9,
-                executable: "second.exe".to_string(),
-                command_line: None,
-            }],
+            &manifest(&["first.exe", "second.exe"]),
+            &[named(9, "second.exe")],
         );
-
         assert_eq!(activity.running_processes[0].pid, 9);
     }
 
+    /// Shape observed for Elden Ring under Proton Experimental (Phase 0).
     #[test]
-    fn windows_style_process_paths_match_by_basename() {
-        let manifest = manifest_with_hints(vec!["eldenring.exe"]);
-        let activity = game_activity_from_processes(
-            &manifest,
-            &[ProcessInfo {
-                pid: 11,
-                executable: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\ELDEN RING\\Game\\eldenring.exe".to_string(),
-                command_line: None,
-            }],
-        );
+    fn proton_game_matches_on_argv0_and_comm_not_exe() {
+        let process = ProcessInfo {
+            pid: 4693,
+            argv0_name: Some(basename(r"S:\steamapps\common\ELDEN RING\Game\eldenring.exe").into()),
+            exe_name: Some("wine64-preloader".into()),
+            comm: Some("eldenring.exe".into()),
+        };
+        assert!(process.matches("eldenring.exe"));
+        assert_eq!(process.display_name(), "eldenring.exe");
 
-        assert_eq!(activity.running_processes.len(), 1);
-        assert_eq!(
-            activity.running_processes[0].executable,
-            "C:\\Program Files (x86)\\Steam\\steamapps\\common\\ELDEN RING\\Game\\eldenring.exe"
-        );
+        let comm_only = ProcessInfo {
+            comm: Some("eldenring.exe".into()),
+            exe_name: Some("wine64-preloader".into()),
+            ..process
+        };
+        assert!(comm_only.matches("eldenring.exe"));
     }
 
     #[test]
-    fn provider_results_are_reusable_for_check_api() {
-        let manifests = vec![
-            manifest_with_hints(vec!["DarkSoulsIII.exe"]),
-            manifest_with_slug("other"),
-        ];
-        let provider = FakeProcessProvider {
-            processes: vec![ProcessInfo {
-                pid: 1,
-                executable: "DarkSoulsIII.exe".to_string(),
-                command_line: None,
-            }],
+    fn truncated_comm_matches_long_names_by_prefix() {
+        let process = ProcessInfo {
+            pid: 1,
+            comm: Some("DarkSoulsRemast".into()),
+            ..Default::default()
         };
+        assert!(process.matches("DarkSoulsRemastered.exe"));
+        assert!(!process.matches("DarkSoulsRemix_Launcher.exe"));
+        let short = ProcessInfo {
+            pid: 1,
+            comm: Some("DarkSoulsII".into()),
+            ..Default::default()
+        };
+        assert!(!short.matches("DarkSoulsIII.exe"));
+    }
 
-        let result = check_game_activity_with_provider(&manifests, Some("ds3"), &provider).unwrap();
+    #[test]
+    fn launcher_wrappers_do_not_match() {
+        // The Proton wrapper processes carry the game path deep in argv, but
+        // only argv[0] is considered.
+        let wrapper = ProcessInfo {
+            pid: 4596,
+            argv0_name: Some("python3".into()),
+            exe_name: Some("python3.13".into()),
+            comm: Some("python3".into()),
+        };
+        assert!(!wrapper.matches("eldenring.exe"));
+    }
+
+    #[test]
+    fn hints_with_paths_compare_by_basename() {
+        assert!(named(1, "eldenring.exe").matches(r"C:\Games\ELDEN RING\Game\eldenring.exe"));
+    }
+
+    #[test]
+    fn check_filters_by_slug() {
+        let manifests = vec![
+            manifest(&["DarkSoulsIII.exe"]),
+            crate::test_support::manifest("other"),
+        ];
+        let provider = crate::test_support::FakeProcesses(vec![named(1, "DarkSoulsIII.exe")]);
+
+        let result = check_game_activity(&manifests, Some("ds3"), &provider).unwrap();
 
         assert_eq!(result.games.len(), 1);
-        assert_eq!(result.games[0].game_slug, "ds3");
         assert_eq!(result.games[0].warnings.len(), 1);
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
-    fn unreadable_or_malformed_proc_entries_are_ignored() {
-        let root = Utf8PathBuf::from_path_buf(std::env::temp_dir().join(format!(
-                "savecore-proc-test-{}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::SystemTime::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            )))
-        .unwrap();
+    fn proc_reader_reads_argv0_and_skips_malformed_entries() {
+        let root = crate::test_support::temp_dir();
         std::fs::create_dir_all(root.join("not-a-pid")).unwrap();
         std::fs::create_dir_all(root.join("123")).unwrap();
+        std::fs::create_dir_all(root.join("456")).unwrap();
+        std::fs::write(
+            root.join("456/cmdline"),
+            b"S:\\Game\\eldenring.exe\0--flag\0",
+        )
+        .unwrap();
+        std::fs::write(root.join("456/comm"), b"eldenring.exe\n").unwrap();
 
-        let processes = running_processes_from_proc(&root).unwrap();
+        let processes = platform::from_proc_root(root.as_std_path());
 
-        assert!(processes.is_empty());
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    fn manifest_with_hints(hints: Vec<&str>) -> GameManifest {
-        let mut manifest = manifest_with_slug("ds3");
-        manifest.ids = Some(crate::GameIds {
-            steam: Some(374320),
-            proc: hints.into_iter().map(ToOwned::to_owned).collect(),
-        });
-        manifest
-    }
-
-    fn manifest_with_slug(slug: &str) -> GameManifest {
-        GameManifest {
-            name: slug.to_string(),
-            slug: slug.to_string(),
-            ids: Some(crate::GameIds {
-                steam: None,
-                proc: Vec::new(),
-            }),
-            save_locations: crate::SaveLocations {
-                windows: Vec::new(),
-                linux: Vec::new(),
-            },
-            patterns: Vec::new(),
-            notes: None,
-        }
+        assert_eq!(processes.len(), 1);
+        assert_eq!(processes[0].pid, 456);
+        assert_eq!(processes[0].argv0_name.as_deref(), Some("eldenring.exe"));
+        assert_eq!(processes[0].comm.as_deref(), Some("eldenring.exe"));
     }
 }

@@ -3,6 +3,9 @@ members = ["savecore", "savectl", "saveui"]
 exclude = ["spikes"]
 resolver = "2"
 
+[workspace.package]
+rust-version = "1.95"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

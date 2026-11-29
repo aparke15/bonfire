@@ -1,272 +1,361 @@
-use crate::{config, ops, restore, types::*};
-use anyhow::{Context, bail};
-use camino::Utf8PathBuf;
-use std::fs;
+//! On-disk snapshot format.
+//!
+//! A snapshot is a directory, normally `<backup root>/<game>/<timestamp>/`,
+//! holding `payload.zip` (the save files, relative to the save directory) and
+//! `metadata.json` ([`SnapshotMetadata`]). The metadata is written last, so a
+//! directory without it is an incomplete snapshot. Nothing in the metadata
+//! points at absolute paths inside the backup root, so the root can be moved.
 
-const METADATA_FILE: &str = "metadata.json";
-const PAYLOAD_FILE: &str = "payload.zip";
+use crate::{
+    archive,
+    types::{SnapshotIntegrity, SnapshotSummary, SnapshotWarning},
+};
+use anyhow::{Context as _, bail};
+use camino::{Utf8Path, Utf8PathBuf};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::{fs, io};
 
-pub fn list_snapshots(options: ListSnapshotsOptions) -> anyhow::Result<ListSnapshotsResult> {
-    let settings = config::resolve_effective_settings(config::SettingsInputs {
-        config_path: options.config_path,
-        backup_root: options.backup_root,
-        steam_root_override: None,
-    })?;
-    let backup_root = config::backup_root_path(&settings.backup_root);
-    let mut snapshots = Vec::new();
+pub const FORMAT_VERSION: u32 = 1;
+pub const METADATA_FILE: &str = "metadata.json";
+pub const PAYLOAD_FILE: &str = "payload.zip";
 
-    if !backup_root.is_dir() {
-        return Ok(ListSnapshotsResult {
-            backup_root: backup_root.to_string(),
-            snapshots,
-        });
-    }
-
-    for game_entry in fs::read_dir(&backup_root)? {
-        let game_entry = game_entry?;
-        if !game_entry.file_type()?.is_dir() {
-            continue;
-        }
-        let game_slug = game_entry.file_name().to_string_lossy().to_string();
-        if options
-            .game_slug
-            .as_ref()
-            .is_some_and(|filter| filter != &game_slug)
-        {
-            continue;
-        }
-
-        let game_dir = Utf8PathBuf::from_path_buf(game_entry.path())
-            .map_err(|path| anyhow::anyhow!("non-utf8 backup path: {}", path.display()))?;
-        for snapshot_entry in fs::read_dir(game_dir)? {
-            let snapshot_entry = snapshot_entry?;
-            if !snapshot_entry.file_type()?.is_dir() {
-                continue;
-            }
-            let snapshot_dir = Utf8PathBuf::from_path_buf(snapshot_entry.path())
-                .map_err(|path| anyhow::anyhow!("non-utf8 snapshot path: {}", path.display()))?;
-            snapshots.push(summarize_snapshot_dir(
-                &backup_root,
-                &snapshot_dir,
-                &game_slug,
-            ));
-        }
-    }
-
-    snapshots.sort_by(|left, right| {
-        right
-            .created_timestamp
-            .cmp(&left.created_timestamp)
-            .then_with(|| right.id.cmp(&left.id))
-    });
-
-    Ok(ListSnapshotsResult {
-        backup_root: backup_root.to_string(),
-        snapshots,
-    })
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SnapshotKind {
+    /// Made on request.
+    #[default]
+    Manual,
+    /// Made by quicksave.
+    Quick,
+    /// Made automatically when the save changed or the game exited.
+    Auto,
+    /// Made automatically right before a restore overwrote the save.
+    Safety,
 }
 
-pub fn show_snapshot(options: ShowSnapshotOptions) -> anyhow::Result<ShowSnapshotResult> {
-    let settings = config::resolve_effective_settings(config::SettingsInputs {
-        config_path: options.config_path,
-        backup_root: options.backup_root,
-        steam_root_override: None,
-    })?;
-    let backup_root = config::backup_root_path(&settings.backup_root);
-    let snapshot_dir = resolve_snapshot_reference(&options.snapshot, Some(&backup_root))?;
-    let game_slug = snapshot_dir
-        .parent()
-        .and_then(|parent| parent.file_name())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| "unknown".to_string());
-    let summary = summarize_snapshot_dir(&backup_root, &snapshot_dir, &game_slug);
-    let metadata = summary
-        .metadata_path
-        .as_ref()
-        .and_then(|path| fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice::<BackupResult>(&bytes).ok());
-    let inventory = summary
-        .archive_path
-        .as_ref()
-        .and_then(|path| restore::inventory_zip(&Utf8PathBuf::from(path)).ok())
-        .unwrap_or_default();
-
-    Ok(ShowSnapshotResult {
-        snapshot: summary,
-        metadata,
-        inventory,
-    })
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotFile {
+    /// Path relative to the save directory, `/`-separated.
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
 }
 
-pub(crate) fn resolve_snapshot_reference(
-    snapshot: &str,
-    backup_root: Option<&Utf8PathBuf>,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotMetadata {
+    pub format_version: u32,
+    pub game_slug: String,
+    pub game_name: String,
+    /// RFC 3339, UTC.
+    pub created_at: String,
+    pub kind: SnapshotKind,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    pub steam_id64: Option<String>,
+    /// The save directory the files were copied from (informational).
+    pub source_path: String,
+    pub files: Vec<SnapshotFile>,
+    pub archive_sha256: String,
+    pub app_version: String,
+}
+
+/// A snapshot that is complete enough to restore from.
+#[derive(Debug, Clone)]
+pub(crate) struct LoadedSnapshot {
+    pub summary: SnapshotSummary,
+    pub metadata: SnapshotMetadata,
+    pub archive_path: Utf8PathBuf,
+}
+
+impl LoadedSnapshot {
+    pub fn verify_archive(&self) -> anyhow::Result<bool> {
+        Ok(archive::sha256_file(&self.archive_path)? == self.metadata.archive_sha256)
+    }
+}
+
+/// Creates a fresh, uniquely named snapshot directory for `game_slug`.
+pub(crate) fn create_snapshot_dir(
+    backup_root: &Utf8Path,
+    game_slug: &str,
+    now: DateTime<Utc>,
 ) -> anyhow::Result<Utf8PathBuf> {
-    let raw_path = Utf8PathBuf::from(snapshot);
-    if raw_path.exists() {
-        return snapshot_dir_from_path(raw_path);
+    let game_dir = backup_root.join(game_slug);
+    fs::create_dir_all(&game_dir).with_context(|| format!("failed to create {game_dir}"))?;
+    let base = now.format("%Y%m%dT%H%M%S%.3fZ").to_string();
+    for attempt in 0..100 {
+        let name = if attempt == 0 {
+            base.clone()
+        } else {
+            format!("{base}-{attempt}")
+        };
+        let dir = game_dir.join(name);
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error).with_context(|| format!("failed to create {dir}")),
+        }
     }
+    bail!("could not find a free snapshot directory name under {game_dir}")
+}
 
-    if let Some((game_slug, timestamp)) = snapshot.split_once('/') {
-        let root = backup_root
-            .cloned()
-            .unwrap_or_else(|| config::backup_root_path("backups"));
-        let id_path = root.join(game_slug).join(timestamp);
-        if id_path.exists() {
-            return Ok(id_path);
+pub(crate) fn write_metadata(dir: &Utf8Path, metadata: &SnapshotMetadata) -> anyhow::Result<()> {
+    let path = dir.join(METADATA_FILE);
+    let partial = dir.join(format!("{METADATA_FILE}.partial"));
+    fs::write(&partial, serde_json::to_vec_pretty(metadata)?)
+        .with_context(|| format!("failed to write {partial}"))?;
+    fs::rename(&partial, &path).with_context(|| format!("failed to move {partial} into place"))?;
+    Ok(())
+}
+
+fn read_metadata(dir: &Utf8Path) -> Result<SnapshotMetadata, SnapshotWarning> {
+    let bytes = match fs::read(dir.join(METADATA_FILE)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(SnapshotWarning::MissingMetadata);
+        }
+        Err(_) => return Err(SnapshotWarning::InvalidMetadata),
+    };
+    let value: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| SnapshotWarning::InvalidMetadata)?;
+    match value
+        .get("format_version")
+        .and_then(serde_json::Value::as_u64)
+    {
+        Some(version) if version == u64::from(FORMAT_VERSION) => {}
+        // Prototype snapshots had no version field; treat them like any other
+        // unknown format rather than guessing at their layout.
+        _ => return Err(SnapshotWarning::UnsupportedFormatVersion),
+    }
+    serde_json::from_value(value).map_err(|_| SnapshotWarning::InvalidMetadata)
+}
+
+/// `<game>/<timestamp>` for snapshots inside the backup root, otherwise the
+/// directory path.
+fn snapshot_id(backup_root: &Utf8Path, dir: &Utf8Path) -> String {
+    match dir.strip_prefix(backup_root) {
+        Ok(relative) if relative.components().count() == 2 => relative.as_str().replace('\\', "/"),
+        _ => dir.to_string(),
+    }
+}
+
+/// Summarizes a snapshot directory without hashing anything.
+pub(crate) fn summarize(
+    backup_root: &Utf8Path,
+    dir: &Utf8Path,
+) -> (SnapshotSummary, Option<SnapshotMetadata>) {
+    let mut warnings = Vec::new();
+    let metadata = read_metadata(dir)
+        .map_err(|warning| warnings.push(warning))
+        .ok();
+    let archive_path = dir.join(PAYLOAD_FILE);
+    let archive_size = fs::metadata(&archive_path)
+        .ok()
+        .filter(|meta| meta.is_file())
+        .map(|meta| meta.len());
+    if archive_size.is_none() {
+        warnings.push(SnapshotWarning::MissingArchive);
+    }
+    let fallback_slug = dir
+        .parent()
+        .and_then(Utf8Path::file_name)
+        .unwrap_or("unknown");
+
+    let summary = SnapshotSummary {
+        id: snapshot_id(backup_root, dir),
+        dir: dir.to_string(),
+        game_slug: metadata
+            .as_ref()
+            .map_or_else(|| fallback_slug.to_string(), |meta| meta.game_slug.clone()),
+        created_at: metadata.as_ref().map(|meta| meta.created_at.clone()),
+        kind: metadata.as_ref().map(|meta| meta.kind),
+        label: metadata.as_ref().and_then(|meta| meta.label.clone()),
+        steam_id64: metadata.as_ref().and_then(|meta| meta.steam_id64.clone()),
+        file_count: metadata.as_ref().map(|meta| meta.files.len()),
+        archive_size,
+        integrity: if metadata.is_some() && archive_size.is_some() {
+            SnapshotIntegrity::Unchecked
+        } else {
+            SnapshotIntegrity::Unavailable
+        },
+        warnings,
+    };
+    (summary, metadata)
+}
+
+/// Lists snapshots in the backup root, newest first.
+pub(crate) fn list(
+    backup_root: &Utf8Path,
+    game_slug: Option<&str>,
+) -> anyhow::Result<Vec<SnapshotSummary>> {
+    let mut snapshots = Vec::new();
+    for game_dir in subdirectories(backup_root)? {
+        if game_slug.is_some_and(|slug| game_dir.file_name() != Some(slug)) {
+            continue;
+        }
+        for dir in subdirectories(&game_dir)? {
+            let (summary, _) = summarize(backup_root, &dir);
+            if game_slug.is_none_or(|slug| summary.game_slug == slug) {
+                snapshots.push(summary);
+            }
+        }
+    }
+    // Directory names are timestamps, so the ID orders by creation time even
+    // for snapshots whose metadata is unreadable.
+    snapshots.sort_by(|left, right| right.id.cmp(&left.id));
+    Ok(snapshots)
+}
+
+fn subdirectories(dir: &Utf8Path) -> anyhow::Result<Vec<Utf8PathBuf>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error).with_context(|| format!("failed to read {dir}")),
+    };
+    let mut dirs = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        if !entry.file_type()?.is_dir() || name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        if let Ok(path) = Utf8PathBuf::from_path_buf(entry.path()) {
+            dirs.push(path);
+        }
+    }
+    Ok(dirs)
+}
+
+/// Resolves a snapshot ID (`<game>/<timestamp>`, looked up in the backup root
+/// first) or a path to a snapshot directory, its `metadata.json` or its
+/// `payload.zip`.
+pub(crate) fn resolve_reference(
+    backup_root: &Utf8Path,
+    reference: &str,
+) -> anyhow::Result<Utf8PathBuf> {
+    if let Some((game, name)) = reference.split_once('/')
+        && !game.is_empty()
+        && !name.is_empty()
+        && !name.contains(['/', '\\'])
+        && !game.starts_with('.')
+    {
+        let dir = backup_root.join(game).join(name);
+        if dir.is_dir() {
+            return Ok(dir);
         }
     }
 
-    bail!("snapshot not found: {snapshot}")
-}
-
-fn snapshot_dir_from_path(path: Utf8PathBuf) -> anyhow::Result<Utf8PathBuf> {
+    let path = Utf8PathBuf::from(reference);
     if path.is_dir() {
         return Ok(path);
     }
-
-    if path.file_name() == Some(METADATA_FILE) || path.file_name() == Some(PAYLOAD_FILE) {
+    if path.is_file() && matches!(path.file_name(), Some(METADATA_FILE | PAYLOAD_FILE)) {
         return path
             .parent()
-            .map(ToOwned::to_owned)
-            .ok_or_else(|| anyhow::anyhow!("snapshot path has no parent"));
+            .map(Utf8Path::to_path_buf)
+            .context("snapshot path has no parent");
     }
-
-    bail!("snapshot path is not a snapshot directory: {path}")
+    bail!("snapshot not found: {reference} (not an ID in {backup_root} or a snapshot directory)")
 }
 
-fn summarize_snapshot_dir(
-    _backup_root: &Utf8PathBuf,
-    snapshot_dir: &Utf8PathBuf,
-    fallback_game_slug: &str,
-) -> SnapshotSummary {
-    let fallback_timestamp = snapshot_dir
-        .file_name()
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| "unknown".to_string());
-    let metadata_path = snapshot_dir.join(METADATA_FILE);
-    let sibling_archive_path = snapshot_dir.join(PAYLOAD_FILE);
-    let mut warnings = Vec::new();
-    let mut metadata = None;
-
-    if metadata_path.is_file() {
-        match fs::read(&metadata_path)
-            .with_context(|| format!("failed to read snapshot metadata: {metadata_path}"))
-            .and_then(|bytes| Ok(serde_json::from_slice::<BackupResult>(&bytes)?))
-        {
-            Ok(value) => metadata = Some(value),
-            Err(_) => warnings.push(SnapshotWarning::InvalidMetadata),
-        }
-    } else {
-        warnings.push(SnapshotWarning::MissingMetadata);
-    }
-
-    let game_slug = metadata
-        .as_ref()
-        .map(|metadata| metadata.slug.clone())
-        .unwrap_or_else(|| fallback_game_slug.to_string());
-    let created_timestamp = metadata
-        .as_ref()
-        .map(|metadata| metadata.timestamp.clone())
-        .unwrap_or(fallback_timestamp);
-    let id = format!("{game_slug}/{created_timestamp}");
-    let metadata_output_archive = metadata
-        .as_ref()
-        .map(|metadata| Utf8PathBuf::from(&metadata.output_zip_path));
-    let archive_path = choose_archive_path(&sibling_archive_path, metadata_output_archive.as_ref());
-
-    if archive_path.is_none() {
-        warnings.push(SnapshotWarning::MissingArchive);
-    }
-
-    if let (Some(metadata_archive), Some(archive_path)) = (&metadata_output_archive, &archive_path)
-        && metadata_archive != archive_path
-        && metadata_archive.exists()
-    {
-        warnings.push(SnapshotWarning::MetadataArchiveMismatch);
-    }
-
-    let (file_count, mut archive_warnings) = archive_path
-        .as_ref()
-        .map(inventory_file_count)
-        .unwrap_or((None, Vec::new()));
-    warnings.append(&mut archive_warnings);
-
-    let integrity = match (&metadata, &archive_path) {
-        (Some(metadata), Some(archive_path)) => match &metadata.sha256 {
-            Some(expected) => match ops::sha256_file(archive_path) {
-                Ok(actual) if &actual == expected => SnapshotIntegrity::Verified,
-                Ok(_) => {
-                    warnings.push(SnapshotWarning::MetadataArchiveMismatch);
-                    SnapshotIntegrity::Mismatch
-                }
-                Err(_) => {
-                    warnings.push(SnapshotWarning::UnreadableArchive);
-                    SnapshotIntegrity::Unknown
-                }
-            },
-            None => {
-                warnings.push(SnapshotWarning::LegacyIntegrityMissing);
-                SnapshotIntegrity::Unavailable
+/// Loads a snapshot for restoring; fails unless both metadata and archive
+/// are present and readable.
+pub(crate) fn load(backup_root: &Utf8Path, reference: &str) -> anyhow::Result<LoadedSnapshot> {
+    let dir = resolve_reference(backup_root, reference)?;
+    let (summary, metadata) = summarize(backup_root, &dir);
+    let Some(metadata) = metadata else {
+        let reason = match summary.warnings.first() {
+            Some(SnapshotWarning::MissingMetadata) => {
+                "it has no metadata.json (incomplete snapshot)"
             }
-        },
-        _ => SnapshotIntegrity::Unknown,
+            Some(SnapshotWarning::UnsupportedFormatVersion) => {
+                "it was made by an incompatible version"
+            }
+            _ => "its metadata.json is unreadable",
+        };
+        bail!("can't use snapshot {}: {reason}", summary.id);
     };
-
-    SnapshotSummary {
-        id,
-        game_slug,
-        created_timestamp,
-        archive_path: archive_path.map(|path| path.to_string()),
-        metadata_path: metadata_path.is_file().then(|| metadata_path.to_string()),
-        archive_size: archive_path_size(&sibling_archive_path, metadata_output_archive.as_ref()),
-        steam_id64: metadata.as_ref().and_then(snapshot_steam_id64),
-        file_count,
-        integrity,
-        warnings,
+    if summary.archive_size.is_none() {
+        bail!("can't use snapshot {}: payload.zip is missing", summary.id);
     }
+    Ok(LoadedSnapshot {
+        archive_path: dir.join(PAYLOAD_FILE),
+        summary,
+        metadata,
+    })
 }
 
-fn choose_archive_path(
-    sibling_archive_path: &Utf8PathBuf,
-    metadata_archive_path: Option<&Utf8PathBuf>,
-) -> Option<Utf8PathBuf> {
-    if sibling_archive_path.is_file() {
-        return Some(sibling_archive_path.clone());
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_dirs_are_unique_within_the_same_millisecond() {
+        let root = crate::test_support::temp_dir();
+        let now = Utc::now();
+        let first = create_snapshot_dir(&root, "ds3", now).unwrap();
+        let second = create_snapshot_dir(&root, "ds3", now).unwrap();
+        assert_ne!(first, second);
+        assert!(second.as_str().ends_with("-1"));
     }
 
-    metadata_archive_path.filter(|path| path.is_file()).cloned()
-}
-
-fn archive_path_size(
-    sibling_archive_path: &Utf8PathBuf,
-    metadata_archive_path: Option<&Utf8PathBuf>,
-) -> Option<u64> {
-    choose_archive_path(sibling_archive_path, metadata_archive_path)
-        .and_then(|path| fs::metadata(path).ok())
-        .map(|metadata| metadata.len())
-}
-
-fn inventory_file_count(archive_path: &Utf8PathBuf) -> (Option<usize>, Vec<SnapshotWarning>) {
-    match restore::inventory_zip(archive_path) {
-        Ok(files) => (Some(files.len()), Vec::new()),
-        Err(error) if error.to_string().contains("unsafe") => {
-            (None, vec![SnapshotWarning::UnsafeArchiveEntry])
-        }
-        Err(_) => (None, vec![SnapshotWarning::UnreadableArchive]),
+    #[test]
+    fn ids_are_relative_to_the_backup_root() {
+        let root = Utf8Path::new("/b");
+        assert_eq!(
+            snapshot_id(root, Utf8Path::new("/b/ds3/20000101T000000.000Z")),
+            "ds3/20000101T000000.000Z"
+        );
+        assert_eq!(
+            snapshot_id(root, Utf8Path::new("/elsewhere/snap")),
+            "/elsewhere/snap"
+        );
     }
-}
 
-fn snapshot_steam_id64(metadata: &BackupResult) -> Option<String> {
-    metadata
-        .resolved_candidates
-        .iter()
-        .find(|candidate| candidate.path == metadata.source_save_path)
-        .and_then(|candidate| candidate.steam_id64.clone())
-        .or_else(|| {
-            metadata
-                .resolved_candidates
-                .iter()
-                .find_map(|candidate| candidate.steam_id64.clone())
-        })
+    #[test]
+    fn unversioned_metadata_is_reported_not_parsed() {
+        let root = crate::test_support::temp_dir();
+        let dir = root.join("ds3/20000101T000000Z");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(METADATA_FILE),
+            br#"{"slug":"ds3","timestamp":"20000101T000000Z"}"#,
+        )
+        .unwrap();
+
+        let (summary, metadata) = summarize(&root, &dir);
+        assert!(metadata.is_none());
+        assert_eq!(
+            summary.warnings,
+            vec![
+                SnapshotWarning::UnsupportedFormatVersion,
+                SnapshotWarning::MissingArchive
+            ]
+        );
+        assert_eq!(summary.game_slug, "ds3");
+        assert!(
+            load(&root, "ds3/20000101T000000Z")
+                .unwrap_err()
+                .to_string()
+                .contains("incompatible version")
+        );
+    }
+
+    #[test]
+    fn ids_are_resolved_in_the_backup_root_before_the_working_directory() {
+        let root = crate::test_support::temp_dir();
+        let dir = root.join("ds3/snap");
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(resolve_reference(&root, "ds3/snap").unwrap(), dir);
+        assert_eq!(resolve_reference(&root, dir.as_str()).unwrap(), dir);
+        assert!(resolve_reference(&root, dir.join(METADATA_FILE).as_str()).is_err());
+        assert!(
+            resolve_reference(&root, "ds3/missing")
+                .unwrap_err()
+                .to_string()
+                .contains("snapshot not found")
+        );
+    }
 }

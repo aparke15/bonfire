@@ -28,7 +28,7 @@ Show config:
 .\savectl.exe show-config
 ```
 
-Expected: the backup root is shown. By default it is `backups` relative to the current folder.
+Expected: the backup root is shown. By default it is `%LOCALAPPDATA%\soft-souls\data\backups`.
 
 Check process/activity warnings:
 
@@ -44,7 +44,7 @@ Preview a backup:
 .\savectl.exe backup ds3 --dry-run
 ```
 
-Expected: source save path and output zip path are shown. Use another supported slug if DS3 is not installed: `elden-ring` or `lies-of-p`.
+Expected: the source save directory, the planned snapshot ID and the save files are shown. Use another supported slug if DS3 is not installed: `elden-ring` or `lies-of-p`.
 
 Create a backup:
 
@@ -52,7 +52,7 @@ Create a backup:
 .\savectl.exe backup ds3
 ```
 
-Expected: `backups\<game-slug>\<timestamp>\payload.zip` and `metadata.json` are created.
+Expected: `<backup root>\<game-slug>\<timestamp>\payload.zip` and `metadata.json` are created.
 
 List and inspect snapshots:
 

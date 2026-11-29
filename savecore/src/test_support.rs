@@ -1,0 +1,193 @@
+//! Shared fixtures for unit tests. Everything lives in a temporary directory
+//! that is removed on drop; nothing reads the real config, env vars or Steam.
+
+use crate::{
+    GameIds, GameManifest, SaveLocations,
+    config::{Environment, SettingsOverrides},
+    context::Context,
+    process::{ProcessInfo, ProcessProvider},
+    snapshot::METADATA_FILE,
+};
+use camino::{Utf8Path, Utf8PathBuf};
+use std::{fs, io::Write, ops::Deref};
+
+pub const STEAM_ID: &str = "76561198000000000";
+const DS3_SAVE_SUBDIR: &str =
+    "compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII";
+const DS3_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"374320\"\n  \"name\" \"DARK SOULS III\"\n  \"installdir\" \"DARK SOULS III\"\n}\n";
+
+/// A temporary directory, deleted on drop.
+pub struct TestDir {
+    _dir: tempfile::TempDir,
+    path: Utf8PathBuf,
+}
+
+impl Deref for TestDir {
+    type Target = Utf8Path;
+    fn deref(&self) -> &Utf8Path {
+        &self.path
+    }
+}
+
+pub fn temp_dir() -> TestDir {
+    let dir = tempfile::Builder::new()
+        .prefix("savecore-test-")
+        .tempdir()
+        .unwrap();
+    let path = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+    TestDir { _dir: dir, path }
+}
+
+pub struct FakeProcesses(pub Vec<ProcessInfo>);
+
+impl ProcessProvider for FakeProcesses {
+    fn running_processes(&self) -> anyhow::Result<Vec<ProcessInfo>> {
+        Ok(self.0.clone())
+    }
+}
+
+/// A fake Steam install with Dark Souls III and one save file, plus a backup
+/// root, all inside a temporary directory.
+pub struct Fixture {
+    pub dir: TestDir,
+    pub steam_root: Utf8PathBuf,
+    pub save_dir: Utf8PathBuf,
+    pub backup_root: Utf8PathBuf,
+}
+
+impl Fixture {
+    pub fn ds3() -> Self {
+        let dir = temp_dir();
+        let steam_root = dir.join("steam");
+        let steamapps = steam_root.join("steamapps");
+        let save_dir = steamapps.join(DS3_SAVE_SUBDIR).join(STEAM_ID);
+        fs::create_dir_all(&save_dir).unwrap();
+        fs::write(
+            steamapps.join("libraryfolders.vdf"),
+            "\"libraryfolders\"\n{\n}\n",
+        )
+        .unwrap();
+        fs::write(steamapps.join("appmanifest_374320.acf"), DS3_APP_MANIFEST).unwrap();
+        fs::write(save_dir.join("DS30000.sl2"), b"fake save").unwrap();
+        let backup_root = dir.join("data/backups");
+        Self {
+            dir,
+            steam_root,
+            save_dir,
+            backup_root,
+        }
+    }
+
+    /// DS3 installed in a second library listed in `libraryfolders.vdf`.
+    pub fn ds3_in_secondary_library() -> Self {
+        let dir = temp_dir();
+        let steam_root = dir.join("steam");
+        let secondary = dir.join("library2");
+        fs::create_dir_all(steam_root.join("steamapps")).unwrap();
+        fs::write(
+            steam_root.join("steamapps/libraryfolders.vdf"),
+            format!(
+                "\"libraryfolders\"\n{{\n  \"1\"\n  {{\n    \"path\" \"{secondary}\"\n  }}\n}}\n"
+            ),
+        )
+        .unwrap();
+        let save_dir = secondary
+            .join("steamapps")
+            .join(DS3_SAVE_SUBDIR)
+            .join(STEAM_ID);
+        fs::create_dir_all(&save_dir).unwrap();
+        fs::write(
+            secondary.join("steamapps/appmanifest_374320.acf"),
+            DS3_APP_MANIFEST,
+        )
+        .unwrap();
+        fs::write(save_dir.join("DS30000.sl2"), b"fake save").unwrap();
+        let backup_root = dir.join("data/backups");
+        Self {
+            dir,
+            steam_root,
+            save_dir,
+            backup_root,
+        }
+    }
+
+    pub fn save_file(&self) -> Utf8PathBuf {
+        self.save_dir.join("DS30000.sl2")
+    }
+
+    /// Adds a second Steam account's save directory; returns it.
+    pub fn add_steam_account(&self, steam_id: &str, contents: &[u8]) -> Utf8PathBuf {
+        let dir = self.save_dir.with_file_name(steam_id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("DS30001.sl2"), contents).unwrap();
+        dir
+    }
+
+    pub fn env(&self) -> Environment {
+        Environment {
+            config_dir: Some(self.dir.join("config")),
+            data_dir: Some(self.dir.join("data")),
+            steam_root: Some(self.steam_root.to_string()),
+            current_dir: Some(self.dir.join("cwd")),
+        }
+    }
+
+    pub fn ctx(&self) -> Context {
+        self.ctx_with(Vec::new())
+    }
+
+    pub fn ctx_running(&self, exe: &str) -> Context {
+        self.ctx_with(vec![ProcessInfo {
+            pid: 4242,
+            exe_name: Some(exe.into()),
+            ..Default::default()
+        }])
+    }
+
+    fn ctx_with(&self, processes: Vec<ProcessInfo>) -> Context {
+        Context::load_with(SettingsOverrides::default(), &self.env())
+            .unwrap()
+            .with_process_provider(FakeProcesses(processes))
+    }
+
+    /// Updates a snapshot's recorded archive checksum after a test replaced
+    /// its archive, so the test reaches checks past the integrity check.
+    pub fn rewrite_archive_hash(&self, snapshot_dir: &Utf8Path) {
+        let path = snapshot_dir.join(METADATA_FILE);
+        let mut metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        metadata["archive_sha256"] = crate::archive::sha256_file(&snapshot_dir.join("payload.zip"))
+            .unwrap()
+            .into();
+        fs::write(path, serde_json::to_vec(&metadata).unwrap()).unwrap();
+    }
+}
+
+pub fn manifest(slug: &str) -> GameManifest {
+    GameManifest {
+        name: slug.to_string(),
+        slug: slug.to_string(),
+        ids: Some(GameIds {
+            steam: None,
+            proc: Vec::new(),
+        }),
+        save_locations: SaveLocations {
+            windows: Vec::new(),
+            linux: Vec::new(),
+        },
+        patterns: Vec::new(),
+        notes: None,
+    }
+}
+
+/// Writes a zip without any of `archive`'s name validation, to simulate
+/// archives made by other tools.
+pub fn write_raw_zip(path: &Utf8Path, entries: &[(&str, &[u8])]) {
+    let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    for (name, contents) in entries {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(contents).unwrap();
+    }
+    zip.finish().unwrap();
+}

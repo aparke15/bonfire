@@ -2,40 +2,71 @@
   {
     "name": "elden ring",
     "slug": "elden-ring",
-    "ids": { "steam": 1245620, "proc": ["eldenring.exe"] },
+    "ids": {
+      "steam": 1245620,
+      "proc": [
+        "eldenring.exe"
+      ]
+    },
     "save_locations": {
-      "windows": ["%AppData%/EldenRing/{steamId64}"],
+      "windows": [
+        "%AppData%/EldenRing/{steamId64}"
+      ],
       "linux": [
         "{steamLibrary}/compatdata/1245620/pfx/drive_c/users/steamuser/AppData/Roaming/EldenRing/{steamId64}"
       ]
     },
-    "patterns": ["ER*.sl2"],
-    "notes": "warn about steam cloud overwrites"
+    "patterns": [
+      "ER*.sl2",
+      "ER*.sl2.bak",
+      "ER*.co2",
+      "ER*.co2.bak"
+    ],
+    "notes": "Seamless Co-op saves use .co2. Restores take effect at the title screen until the 'updating save data' toast."
   },
   {
     "name": "lies of p",
     "slug": "lies-of-p",
-    "ids": { "steam": 1627720, "proc": ["LiesofP-Win64-Shipping.exe"] },
+    "ids": {
+      "steam": 1627720,
+      "proc": [
+        "LiesofP-Win64-Shipping.exe"
+      ]
+    },
     "save_locations": {
-      "windows": ["%LocalAppData%/LiesofP/Saved/SaveGames"],
+      "windows": [
+        "%LocalAppData%/LiesofP/Saved/SaveGames"
+      ],
       "linux": [
         "{steamLibrary}/compatdata/1627720/pfx/drive_c/users/steamuser/AppData/Local/LiesofP/Saved/SaveGames"
       ]
     },
-    "patterns": ["*.sav", "*.sl2"],
+    "patterns": [
+      "*.sav",
+      "*.sl2"
+    ],
     "notes": null
   },
   {
     "name": "dark souls iii",
     "slug": "ds3",
-    "ids": { "steam": 374320, "proc": ["DarkSoulsIII.exe"] },
+    "ids": {
+      "steam": 374320,
+      "proc": [
+        "DarkSoulsIII.exe"
+      ]
+    },
     "save_locations": {
-      "windows": ["%AppData%/DarkSoulsIII/{steamId64}"],
+      "windows": [
+        "%AppData%/DarkSoulsIII/{steamId64}"
+      ],
       "linux": [
         "{steamLibrary}/compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII/{steamId64}"
       ]
     },
-    "patterns": ["DS*.sl2"],
+    "patterns": [
+      "DS*.sl2"
+    ],
     "notes": null
   }
 ]

@@ -14,10 +14,10 @@ Order: 0 → 1 → (2 and 3 in parallel) → 4 and 5 → 6 → 7. The CI part of
 
 Spikes and results so far: [phase0-findings.md](phase0-findings.md).
 
-- [ ] Hotkey spike on Windows, X11, KDE Wayland and GNOME Wayland, with a Proton game focused in fullscreen. (Spike built; registration verified on Hyprland. In-game test pending.)
-- [ ] Tray + egui spike: hide to tray, show again, quit from tray, on both OSes. (Linux/Wayland done: hide fails, close-and-reopen works. Windows pending.)
-- [ ] Confirm the suspected Proton process-detection bug: `/proc/<pid>/exe` likely resolves to `wine64-preloader`, so matching on the exe name fails. If confirmed, match on `cmdline` (and/or `comm`, which is truncated to 15 characters). (`procdump` spike built; needs a running game.)
-- [ ] Per game: verify behavior when copying a save while the game is writing it, and when restoring at the title screen.
+- [ ] Hotkey spike on Windows, X11, KDE Wayland and GNOME Wayland, with a Proton game focused in fullscreen. (Works in-game on Windows and on sway via the X11 grab; registration verified on Hyprland. KDE, GNOME pending.)
+- [x] Tray + egui spike: hide to tray, show again, quit from tray, on both OSes. (Linux on sway + waybar: hide fails, close-and-reopen works. Windows: hide works; left-click fix pending re-test.)
+- [x] Confirm the suspected Proton process-detection bug. Confirmed: `/proc/<pid>/exe` is `wine64-preloader`; match on the `argv[0]` basename (a Windows path), then `comm`. See [phase0-findings.md](phase0-findings.md).
+- [ ] Per game: verify behavior when copying a save while the game is writing it, and when restoring at the title screen. (Elden Ring done: restore works at the title screen until the "updating save data" toast. Torn copies handled by design in Phase 3.)
 - [x] Add a LICENSE (MIT OR Apache-2.0).
 
 ## Phase 1: Core foundation (blocks everything else)
@@ -27,6 +27,7 @@ Spikes and results so far: [phase0-findings.md](phase0-findings.md).
 - [ ] Default backup root in a proper data directory (`directories` crate); store paths relative to the backup root.
 - [ ] Lock file on the backup root so the desktop app, CLI and auto-backup can't write concurrently.
 - [ ] Fix snapshot inconsistencies: `backup --out` writes no metadata; listing and restore treat missing metadata differently; snapshot IDs are checked against the current directory first.
+- [ ] Restore file by file instead of swapping the whole save directory: never delete files the snapshot doesn't contain (`steam_autocloud.vdf`, `GraphicsConfig.xml`, `.bak`), and don't depend on renaming a directory the game may have open (Windows).
 - [ ] `savecore` tests: stop reading the real config file and env vars, stop writing to `savecore/backups`, share fixtures.
 - [ ] Upgrade `zip`, `sysinfo`, `eframe`; remove dead code and unused dependencies (`thiserror`, `directories` until used, `compression` config key, `steam::find()`, `ProcfsProcessProvider`, duplicate `activity_warnings_for_manifest`); remove the `shellexpand::full(..).unwrap()` panic.
 
@@ -68,7 +69,7 @@ Spikes and results so far: [phase0-findings.md](phase0-findings.md).
 - [ ] GitHub Actions CI: fmt, clippy, tests on Linux and Windows runners.
 - [ ] Release workflow on tag: Linux x86_64 tarball (optionally AppImage) and Windows zip, with SHA-256 checksums, attached to a GitHub Release.
 - [ ] Versioning, CHANGELOG, app icon.
-- [ ] User guide: install, hotkeys, Wayland caveats, Steam Cloud, the quickload workflow.
+- [ ] User guide: install, hotkeys, Wayland caveats, Steam Cloud, the quickload workflow, pinning the tray icon out of the Windows overflow area.
 - [ ] Decide on Windows code signing, or document the SmartScreen warning for unsigned builds.
 
 ## Phase 7: Validation and beta

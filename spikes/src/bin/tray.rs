@@ -249,7 +249,7 @@ mod linux_tray {
 mod windows_tray {
     use super::{Cmd, Sender, Shared};
     use tray_icon::{
-        MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent,
+        MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
         menu::{Menu, MenuEvent, MenuItem},
     };
 
@@ -276,7 +276,13 @@ mod windows_tray {
             menu_shared.wake();
         })));
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, .. } = event {
+            // Click fires for both press and release; act on release only.
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
                 let _ = tx.send(Cmd::Show);
                 shared.wake();
             }
@@ -287,6 +293,8 @@ mod windows_tray {
         let icon = tray_icon::Icon::from_rgba(rgba, 32, 32).ok()?;
         TrayIconBuilder::new()
             .with_menu(Box::new(menu))
+            // Left click = Show, right click = menu (the Windows convention).
+            .with_menu_on_left_click(false)
             .with_tooltip("Soft Souls Saver (spike)")
             .with_icon(icon)
             .build()

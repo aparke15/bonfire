@@ -37,10 +37,12 @@ Snapshots made before Phase 1 (no `format_version`) are listed as unsupported an
 
 ## Phase 2: Game coverage
 
-- [ ] Manifests for DS1R, DS2 SotFS, DS3, Sekiro, Elden Ring, AC6, Nightreign and Lies of P, with Windows and Proton paths. Include `.bak` files and Seamless Co-op `.co2` saves.
-- [ ] User-supplied manifest that overrides the built-in one, validated on load.
-- [ ] Warn when the snapshot's SteamID doesn't match the restore target.
-- [ ] Warn that Steam Cloud may overwrite a restored save.
+Sources and confidence per game: [game-saves.md](game-saves.md).
+
+- [x] Manifests for DS1R, DS2 SotFS, DS3, Sekiro, Elden Ring, AC6, Nightreign and Lies of P, with Windows and Proton paths. Include `.bak` files and Seamless Co-op `.co2` saves. (Per-account folders come in three spellings: decimal SteamID64, hex SteamID64 for DS2/DS3, 32-bit account ID for DS1R/Lies of P. Lies of P saves in its install folder.) Checked against PCGamingWiki, save tools and real paths on GitHub, not on installs; unverified: the AC6 and Nightreign folder spelling (decimal inferred) and the Lies of P process name. Real-install checks are in Phase 7.
+- [x] User-supplied manifest that overrides the built-in one, validated on load. (`games.json` next to `config.toml`, or `paths.manifests`.)
+- [x] Warn when the snapshot's SteamID doesn't match the restore target. (Non-blocking.)
+- [x] Warn that Steam Cloud may overwrite a restored save. (Non-blocking; raised when the target has `steam_autocloud.vdf`.)
 
 ## Phase 3: Practice features in the core
 

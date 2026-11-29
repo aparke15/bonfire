@@ -6,6 +6,23 @@ Save manager for Souls and Souls-like games, with a command-line tool and a nati
 
 Today the Rust workspace can detect supported Steam games on Linux (including Proton) and Windows, resolve save directories from a manifest, snapshot a game's save files, inspect snapshots, and restore through an explicit planning and safety flow. All adapters (CLI, UI) go through the same core crate so business logic lives in one place.
 
+## Supported Games
+
+All on Steam, on Windows and on Linux through Proton:
+
+| Game | Slug | Steam app ID |
+| --- | --- | --- |
+| Dark Souls Remastered | `ds1r` | 570940 |
+| Dark Souls II: Scholar of the First Sin | `ds2-sotfs` | 335300 |
+| Dark Souls III | `ds3` | 374320 |
+| Sekiro: Shadows Die Twice | `sekiro` | 814380 |
+| Elden Ring (including Seamless Co-op `.co2` saves) | `elden-ring` | 1245620 |
+| Armored Core VI: Fires of Rubicon | `ac6` | 1888160 |
+| Elden Ring Nightreign (including Seamless Co-op `.co2` saves) | `nightreign` | 2622380 |
+| Lies of P | `lies-of-p` | 1627720 |
+
+Save paths, file names, process names and how sure we are of each are in [docs/game-saves.md](docs/game-saves.md). Only Elden Ring has been tried on a real install so far. Other games can be added, or the built-in entries changed, with a [manifest override file](#game-manifest-override).
+
 ## Workspace
 
 - `savecore`: reusable application core and domain logic
@@ -53,7 +70,7 @@ Write a complete snapshot somewhere else (restorable by passing that directory):
 cargo run -p savectl -- backup elden-ring --out /tmp/elden-ring-snapshot
 ```
 
-Provide a Steam ID64 explicitly when needed:
+Provide a Steam ID64 explicitly when needed (always the 17-digit decimal SteamID64; it is converted for games whose save folders spell the account differently):
 
 ```sh
 cargo run -p savectl -- backup elden-ring --steam-id64 76561198000000000
@@ -114,7 +131,30 @@ Settings are resolved in this order, highest first: command-line flags, the `sof
 [paths]
 backup_root = "~/souls-backups"          # relative paths resolve against the config file's folder
 steam_root_override = "/mnt/games/Steam"
+manifests = "my-games.json"              # optional; defaults to games.json next to config.toml
 ```
+
+### Game manifest override
+
+To add a game or change a built-in one, put a `games.json` next to `config.toml` (`~/.config/soft-souls/games.json` on Linux, `%APPDATA%\soft-souls\config\games.json` on Windows), or point `paths.manifests` at another file (it must exist). It is a JSON array in the same format as the built-in [`savecore/assets/games.json`](savecore/assets/games.json). An entry with the slug of a built-in game replaces that game entirely; any other slug adds a game.
+
+```json
+[
+  {
+    "name": "Dark Souls III",
+    "slug": "ds3",
+    "ids": { "steam": 374320, "proc": ["DarkSoulsIII.exe"] },
+    "save_locations": {
+      "windows": ["%AppData%/DarkSoulsIII/{steamId64Hex}"],
+      "linux": ["{steamLibrary}/compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII/{steamId64Hex}"]
+    },
+    "patterns": ["DS3*.sl2", "DS3*.sl2.bak"],
+    "notes": null
+  }
+]
+```
+
+Save locations may use `{steamLibrary}` (the game's `steamapps` directory), `{installDir}` (its install folder), one Steam account token (`{steamId64}`, `{steamId64Hex}` or `{steamAccountId}`, see [docs/game-saves.md](docs/game-saves.md#per-account-folders)), `~`, and on Windows `%AppData%`, `%LocalAppData%`, `%UserProfile%`, `%Documents%` or any other environment variable. `patterns` are file-name globs; only matching files are backed up and restored. The file is checked on every start (unique slugs, non-empty patterns, valid globs, known tokens), and an invalid file stops the CLI and the app with an error naming the file and the entry. `savectl show-config` shows which file is used and whether it was found.
 
 ## Backup Layout
 
@@ -127,7 +167,7 @@ Each snapshot is a directory in the backup root:
 
 Its ID is `<game-slug>/<timestamp>`. Only files matching the game's save patterns are included (for Elden Ring, `ER*.sl2`, `ER*.co2` and their `.bak` files); Steam's `steam_autocloud.vdf` and graphics settings are not. `metadata.json` is versioned (`format_version`) and records the game, creation time, kind (`manual`, `quick`, `auto` or `safety`), optional label and notes, the Steam ID, the source directory, each file's size and SHA-256, the archive's SHA-256 and the app version. It holds no absolute paths into the backup root, so the root can be moved. It is written last: a directory without it is an incomplete snapshot, listed with a warning and never restored.
 
-Restore always plans first and refuses to write when a blocking warning applies (archive checksum mismatch, ambiguous Steam account, wrong game, game not installed). It writes the snapshot's save files one at a time over the current ones and leaves every other file in the save directory alone. If the restore would overwrite anything, the current save files are snapshotted first (kind `safety`); a failure partway through puts back the files already replaced.
+Restore always plans first and refuses to write when a blocking warning applies (archive checksum mismatch, ambiguous Steam account, wrong game, game not installed). Other warnings don't block: restoring a snapshot taken from another Steam account (the game may refuse a save that belongs to someone else), and restoring into a directory Steam Cloud manages (it has `steam_autocloud.vdf`; Steam may replace the restored save, so restore at the title screen and keep the local files if Steam reports a conflict). It writes the snapshot's save files one at a time over the current ones and leaves every other file in the save directory alone. If the restore would overwrite anything, the current save files are snapshotted first (kind `safety`); a failure partway through puts back the files already replaced.
 
 Commands that write (backup, restore) take a lock on the backup root, so the CLI and the desktop app can't interleave writes.
 
@@ -137,7 +177,7 @@ Linux support detects common Steam roots, parses `libraryfolders.vdf`, resolves 
 
 Windows support in `savecore` detects Steam roots from the native registry keys for Valve Steam, falls back to `ProgramFiles(x86)\Steam` and `ProgramFiles\Steam`, reuses the same Steam library/app manifest parsing, expands Windows manifest variables such as `%APPDATA%`, `%LOCALAPPDATA%`, `%USERPROFILE%`, and `%Documents%`, and checks running processes through `sysinfo`.
 
-The currently supported Windows save locations are manifest-backed for Elden Ring, Lies of P, and Dark Souls III. Windows support has fixture and cross-target type-check coverage, but still needs real-machine manual validation against actual Steam installs and save directories.
+Save locations for every [supported game](#supported-games) are in the manifest for both Windows and Proton. Windows support has fixture and cross-target type-check coverage, but still needs real-machine manual validation against actual Steam installs and save directories.
 
 ## Desktop UI
 

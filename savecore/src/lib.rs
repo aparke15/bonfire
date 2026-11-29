@@ -6,6 +6,7 @@ mod backup;
 pub mod config;
 pub mod context;
 pub mod lock;
+pub mod manifest;
 pub mod process;
 pub mod resolve;
 mod restore;
@@ -50,6 +51,8 @@ pub struct SaveLocations {
     pub linux: Vec<String>,
 }
 
+/// The built-in manifests, without the user's override file (see
+/// [`manifest`]).
 pub fn load_manifests() -> anyhow::Result<Vec<GameManifest>> {
-    Ok(serde_json::from_str(include_str!("../assets/games.json"))?)
+    manifest::built_in()
 }

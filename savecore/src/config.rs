@@ -5,7 +5,7 @@
 //! file, then platform defaults. Everything read from the process environment
 //! goes through [`Environment`], so tests can supply their own.
 
-use anyhow::Context as _;
+use anyhow::{Context as _, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -62,6 +62,10 @@ pub struct Settings {
     pub config_loaded: bool,
     pub backup_root: Utf8PathBuf,
     pub steam_root_override: Option<Utf8PathBuf>,
+    /// The user's game manifest override file: `paths.manifests` from the
+    /// config file, else `games.json` next to the config file. Only read if
+    /// it exists (a configured path must exist).
+    pub manifests_path: Option<Utf8PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -74,6 +78,7 @@ struct ConfigFile {
 struct ConfigPaths {
     backup_root: Option<String>,
     steam_root_override: Option<String>,
+    manifests: Option<String>,
 }
 
 pub fn resolve_settings(
@@ -118,12 +123,23 @@ pub fn resolve_settings(
             })
         })
         .or_else(|| paths.and_then(|paths| from_config(&paths.steam_root_override)));
+    let manifests_path = match paths.and_then(|paths| from_config(&paths.manifests)) {
+        Some(path) if !path.is_file() => bail!(
+            "paths.manifests in {} points at {path}, which is not a file",
+            config_path
+                .as_deref()
+                .map_or("the config file".into(), |p| p.to_string())
+        ),
+        Some(path) => Some(path),
+        None => config_base.map(|dir| dir.join(crate::manifest::OVERRIDE_FILE_NAME)),
+    };
 
     Ok(Settings {
         config_loaded: config.is_some(),
         config_path,
         backup_root,
         steam_root_override,
+        manifests_path,
     })
 }
 
@@ -168,6 +184,27 @@ mod tests {
         assert_eq!(settings.config_path, Some(temp.join("config/config.toml")));
         assert_eq!(settings.backup_root, temp.join("data/backups"));
         assert_eq!(settings.steam_root_override, None);
+        assert_eq!(
+            settings.manifests_path,
+            Some(temp.join("config/games.json"))
+        );
+    }
+
+    #[test]
+    fn configured_manifest_path_resolves_and_must_exist() {
+        let temp = crate::test_support::temp_dir();
+        write_config(&temp, "[paths]\nmanifests = \"my-games.json\"\n");
+
+        let err = resolve_settings(SettingsOverrides::default(), &env_in(&temp)).unwrap_err();
+        assert!(format!("{err:#}").contains("paths.manifests"), "{err:#}");
+        assert!(format!("{err:#}").contains("my-games.json"), "{err:#}");
+
+        fs::write(temp.join("config/my-games.json"), "[]").unwrap();
+        let settings = resolve_settings(SettingsOverrides::default(), &env_in(&temp)).unwrap();
+        assert_eq!(
+            settings.manifests_path,
+            Some(temp.join("config/my-games.json"))
+        );
     }
 
     #[test]

@@ -1,6 +1,104 @@
 [
   {
-    "name": "elden ring",
+    "name": "Dark Souls Remastered",
+    "slug": "ds1r",
+    "ids": {
+      "steam": 570940,
+      "proc": [
+        "DarkSoulsRemastered.exe"
+      ]
+    },
+    "save_locations": {
+      "windows": [
+        "%Documents%/NBGI/DARK SOULS REMASTERED/{steamAccountId}"
+      ],
+      "linux": [
+        "{steamLibrary}/compatdata/570940/pfx/drive_c/users/steamuser/Documents/NBGI/DARK SOULS REMASTERED/{steamAccountId}"
+      ]
+    },
+    "patterns": [
+      "DRAKS*.sl2",
+      "DRAKS*.sl2.bak",
+      "DRAKS*.co2",
+      "DRAKS*.co2.bak"
+    ],
+    "notes": "The per-account folder is the 32-bit Steam account ID, not the SteamID64."
+  },
+  {
+    "name": "Dark Souls II: Scholar of the First Sin",
+    "slug": "ds2-sotfs",
+    "ids": {
+      "steam": 335300,
+      "proc": [
+        "DarkSoulsII.exe"
+      ]
+    },
+    "save_locations": {
+      "windows": [
+        "%AppData%/DarkSoulsII/{steamId64Hex}"
+      ],
+      "linux": [
+        "{steamLibrary}/compatdata/335300/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsII/{steamId64Hex}"
+      ]
+    },
+    "patterns": [
+      "DS2SOFS*.sl2",
+      "DS2SOFS*.sl2.bak",
+      "DS2SOFS*.co2",
+      "DS2SOFS*.co2.bak"
+    ],
+    "notes": "The per-account folder is the SteamID64 in 16 hex digits. No Steam Cloud."
+  },
+  {
+    "name": "Dark Souls III",
+    "slug": "ds3",
+    "ids": {
+      "steam": 374320,
+      "proc": [
+        "DarkSoulsIII.exe"
+      ]
+    },
+    "save_locations": {
+      "windows": [
+        "%AppData%/DarkSoulsIII/{steamId64Hex}"
+      ],
+      "linux": [
+        "{steamLibrary}/compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII/{steamId64Hex}"
+      ]
+    },
+    "patterns": [
+      "DS3*.sl2",
+      "DS3*.sl2.bak",
+      "DS3*.co2",
+      "DS3*.co2.bak"
+    ],
+    "notes": "The per-account folder is the SteamID64 in 16 hex digits. No Steam Cloud."
+  },
+  {
+    "name": "Sekiro: Shadows Die Twice",
+    "slug": "sekiro",
+    "ids": {
+      "steam": 814380,
+      "proc": [
+        "sekiro.exe"
+      ]
+    },
+    "save_locations": {
+      "windows": [
+        "%AppData%/Sekiro/{steamId64}"
+      ],
+      "linux": [
+        "{steamLibrary}/compatdata/814380/pfx/drive_c/users/steamuser/AppData/Roaming/Sekiro/{steamId64}"
+      ]
+    },
+    "patterns": [
+      "S*.sl2",
+      "S*.sl2.bak"
+    ],
+    "notes": null
+  },
+  {
+    "name": "Elden Ring",
     "slug": "elden-ring",
     "ids": {
       "steam": 1245620,
@@ -25,7 +123,57 @@
     "notes": "Seamless Co-op saves use .co2. Restores take effect at the title screen until the 'updating save data' toast."
   },
   {
-    "name": "lies of p",
+    "name": "Armored Core VI: Fires of Rubicon",
+    "slug": "ac6",
+    "ids": {
+      "steam": 1888160,
+      "proc": [
+        "armoredcore6.exe"
+      ]
+    },
+    "save_locations": {
+      "windows": [
+        "%AppData%/ArmoredCore6/{steamId64}"
+      ],
+      "linux": [
+        "{steamLibrary}/compatdata/1888160/pfx/drive_c/users/steamuser/AppData/Roaming/ArmoredCore6/{steamId64}"
+      ]
+    },
+    "patterns": [
+      "AC6*.sl2",
+      "AC6*.sl2.bak",
+      "AC6*.co2",
+      "AC6*.co2.bak"
+    ],
+    "notes": null
+  },
+  {
+    "name": "Elden Ring Nightreign",
+    "slug": "nightreign",
+    "ids": {
+      "steam": 2622380,
+      "proc": [
+        "nightreign.exe"
+      ]
+    },
+    "save_locations": {
+      "windows": [
+        "%AppData%/Nightreign/{steamId64}"
+      ],
+      "linux": [
+        "{steamLibrary}/compatdata/2622380/pfx/drive_c/users/steamuser/AppData/Roaming/Nightreign/{steamId64}"
+      ]
+    },
+    "patterns": [
+      "NR*.sl2",
+      "NR*.sl2.bak",
+      "NR*.co2",
+      "NR*.co2.bak"
+    ],
+    "notes": "Seamless Co-op (Seamless Duo) saves use .co2."
+  },
+  {
+    "name": "Lies of P",
     "slug": "lies-of-p",
     "ids": {
       "steam": 1627720,
@@ -35,38 +183,15 @@
     },
     "save_locations": {
       "windows": [
-        "%LocalAppData%/LiesofP/Saved/SaveGames"
+        "{installDir}/LiesofP/Saved/SaveGames/{steamAccountId}"
       ],
       "linux": [
-        "{steamLibrary}/compatdata/1627720/pfx/drive_c/users/steamuser/AppData/Local/LiesofP/Saved/SaveGames"
+        "{installDir}/LiesofP/Saved/SaveGames/{steamAccountId}"
       ]
     },
     "patterns": [
-      "*.sav",
-      "*.sl2"
+      "*.sav"
     ],
-    "notes": null
-  },
-  {
-    "name": "dark souls iii",
-    "slug": "ds3",
-    "ids": {
-      "steam": 374320,
-      "proc": [
-        "DarkSoulsIII.exe"
-      ]
-    },
-    "save_locations": {
-      "windows": [
-        "%AppData%/DarkSoulsIII/{steamId64}"
-      ],
-      "linux": [
-        "{steamLibrary}/compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII/{steamId64}"
-      ]
-    },
-    "patterns": [
-      "DS*.sl2"
-    ],
-    "notes": null
+    "notes": "Steam saves live in the game's install folder, in a folder named after the 32-bit Steam account ID."
   }
 ]

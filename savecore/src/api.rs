@@ -94,6 +94,8 @@ pub fn effective_settings(ctx: &Context) -> EffectiveSettingsResult {
             .steam_root_override
             .as_ref()
             .map(ToString::to_string),
+        manifests_path: settings.manifests_path.as_ref().map(ToString::to_string),
+        manifests_loaded: ctx.manifests_overridden(),
     }
 }
 
@@ -296,6 +298,60 @@ mod tests {
     }
 
     #[test]
+    fn restoring_into_another_account_warns_without_blocking() {
+        let fixture = Fixture::ds3();
+        let other = fixture.add_steam_account("76561198000000001", b"second live save");
+        let backup = backup_game(
+            &fixture.ctx(),
+            &BackupRequest {
+                game_slug: "ds3".into(),
+                steam_id64: Some(STEAM_ID.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let request = RestoreRequest {
+            steam_id64: Some("76561198000000001".into()),
+            ..restore_request(backup.snapshot_id.as_deref().unwrap())
+        };
+
+        let plan = plan_restore(&fixture.ctx(), &request).unwrap();
+        assert_eq!(
+            plan.restore_destination_path.as_deref(),
+            Some(other.as_str())
+        );
+        assert_eq!(plan.warnings, vec![RestorePlanWarning::SteamIdMismatch]);
+        assert!(plan.blocking_warnings.is_empty());
+        assert!(
+            RestorePlanWarning::SteamIdMismatch
+                .message()
+                .contains("different Steam account")
+        );
+
+        restore_game(&fixture.ctx(), &request, false).unwrap();
+        assert_eq!(fs::read(other.join("DS30000.sl2")).unwrap(), b"fake save");
+    }
+
+    #[test]
+    fn steam_cloud_managed_target_warns_without_blocking() {
+        let fixture = Fixture::ds3();
+        let backup = backup(&fixture);
+        fs::write(fixture.save_dir.join("steam_autocloud.vdf"), b"steam").unwrap();
+        let request = restore_request(backup.snapshot_id.as_deref().unwrap());
+
+        let plan = plan_restore(&fixture.ctx(), &request).unwrap();
+        assert_eq!(
+            plan.warnings,
+            vec![RestorePlanWarning::SteamCloudMayOverwrite]
+        );
+        assert!(plan.blocking_warnings.is_empty());
+        let message = RestorePlanWarning::SteamCloudMayOverwrite.message();
+        assert!(message.contains("Steam Cloud") && message.contains("title screen"));
+
+        restore_game(&fixture.ctx(), &request, false).unwrap();
+    }
+
+    #[test]
     fn plan_restore_reports_missing_snapshot() {
         let fixture = Fixture::ds3();
         let err = plan_restore(&fixture.ctx(), &restore_request("ds3/does-not-exist")).unwrap_err();
@@ -368,12 +424,20 @@ mod tests {
         };
 
         let plan = plan_restore(&fixture.ctx(), &request).unwrap();
-        assert_eq!(plan.warnings, vec![RestorePlanWarning::SaveDirMissing]);
+        assert_eq!(
+            plan.warnings,
+            vec![
+                RestorePlanWarning::SaveDirMissing,
+                RestorePlanWarning::SteamIdMismatch
+            ]
+        );
+        assert!(plan.blocking_warnings.is_empty());
         assert!(!plan.safety_backup_planned);
 
         let result = restore_game(&fixture.ctx(), &request, false).unwrap();
         assert!(result.safety_backup.is_none());
-        let new_dir = fixture.save_dir.with_file_name("76561198000000001");
+        // DS3 names account folders with the hex SteamID64.
+        let new_dir = fixture.save_dir.with_file_name("01100001025e4c01");
         assert_eq!(fs::read(new_dir.join("DS30000.sl2")).unwrap(), b"fake save");
     }
 

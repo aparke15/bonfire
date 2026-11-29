@@ -119,11 +119,18 @@ pub enum RestorePlanWarning {
     SnapshotIntegrityMismatch,
     MultipleCandidateTargets,
     AmbiguousSteamId,
+    /// The snapshot was taken from another Steam account's save directory.
+    SteamIdMismatch,
+    /// The destination has `steam_autocloud.vdf`: Steam Cloud syncs it.
+    SteamCloudMayOverwrite,
 }
 
 impl RestorePlanWarning {
     pub fn blocks_restore_execution(&self) -> bool {
-        !matches!(self, Self::SaveDirMissing)
+        !matches!(
+            self,
+            Self::SaveDirMissing | Self::SteamIdMismatch | Self::SteamCloudMayOverwrite
+        )
     }
 
     pub fn message(&self) -> &'static str {
@@ -142,6 +149,15 @@ impl RestorePlanWarning {
             Self::MultipleCandidateTargets => "several save directories exist for this game",
             Self::AmbiguousSteamId => {
                 "pass a Steam ID to choose which account's save directory to restore into"
+            }
+            Self::SteamIdMismatch => {
+                "the snapshot was taken from a different Steam account than the one being \
+                 restored into; the game may refuse to load a save that belongs to another account"
+            }
+            Self::SteamCloudMayOverwrite => {
+                "Steam Cloud syncs this save directory and may overwrite the restored save; \
+                 restore while the game is at the title screen (or closed), and if Steam reports \
+                 a cloud conflict on next launch, keep the local files"
             }
         }
     }
@@ -241,4 +257,8 @@ pub struct EffectiveSettingsResult {
     pub config_loaded: bool,
     pub backup_root: String,
     pub steam_root_override: Option<String>,
+    /// Where the game manifest override file is looked for.
+    pub manifests_path: Option<String>,
+    /// Whether that file exists and was applied.
+    pub manifests_loaded: bool,
 }

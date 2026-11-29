@@ -12,6 +12,8 @@ use camino::{Utf8Path, Utf8PathBuf};
 use std::{fs, io::Write, ops::Deref};
 
 pub const STEAM_ID: &str = "76561198000000000";
+/// [`STEAM_ID`] as Dark Souls III spells its save folder (hex SteamID64).
+pub const STEAM_ID_HEX: &str = "01100001025e4c00";
 const DS3_SAVE_SUBDIR: &str =
     "compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII";
 const DS3_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"374320\"\n  \"name\" \"DARK SOULS III\"\n  \"installdir\" \"DARK SOULS III\"\n}\n";
@@ -60,7 +62,7 @@ impl Fixture {
         let dir = temp_dir();
         let steam_root = dir.join("steam");
         let steamapps = steam_root.join("steamapps");
-        let save_dir = steamapps.join(DS3_SAVE_SUBDIR).join(STEAM_ID);
+        let save_dir = steamapps.join(DS3_SAVE_SUBDIR).join(STEAM_ID_HEX);
         fs::create_dir_all(&save_dir).unwrap();
         fs::write(
             steamapps.join("libraryfolders.vdf"),
@@ -94,7 +96,7 @@ impl Fixture {
         let save_dir = secondary
             .join("steamapps")
             .join(DS3_SAVE_SUBDIR)
-            .join(STEAM_ID);
+            .join(STEAM_ID_HEX);
         fs::create_dir_all(&save_dir).unwrap();
         fs::write(
             secondary.join("steamapps/appmanifest_374320.acf"),
@@ -115,9 +117,11 @@ impl Fixture {
         self.save_dir.join("DS30000.sl2")
     }
 
-    /// Adds a second Steam account's save directory; returns it.
+    /// Adds a second Steam account's save directory (`steam_id` is a
+    /// decimal SteamID64); returns it.
     pub fn add_steam_account(&self, steam_id: &str, contents: &[u8]) -> Utf8PathBuf {
-        let dir = self.save_dir.with_file_name(steam_id);
+        let hex = format!("{:016x}", steam_id.parse::<u64>().unwrap());
+        let dir = self.save_dir.with_file_name(hex);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("DS30001.sl2"), contents).unwrap();
         dir

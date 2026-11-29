@@ -301,6 +301,15 @@ fn run(cli: Cli) -> Result<()> {
                 "steam root override: {}",
                 result.steam_root_override.as_deref().unwrap_or("none")
             );
+            println!(
+                "game manifest override: {}{}",
+                result.manifests_path.as_deref().unwrap_or("none"),
+                if result.manifests_loaded {
+                    " (loaded)"
+                } else {
+                    " (not present)"
+                }
+            );
         }
         Cmd::CheckRunning { game_slug } => {
             let result = api::check_game_activity(&ctx, game_slug.as_deref())?;

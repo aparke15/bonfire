@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Soft Souls Saver
+GenericName=Save Manager
+Comment=Back up saves and practice with quicksave/quickload for Souls-like games
+Exec=saveui
+Icon=document-save
+Terminal=false
+Categories=Game;Utility;
+StartupWMClass=io.github.aparke15.SoftSoulsSaver

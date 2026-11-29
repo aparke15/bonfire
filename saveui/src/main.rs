@@ -1,14 +1,12 @@
-use saveui::SaveUiApp;
+// Release builds on Windows are GUI apps (no console window).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-fn main() -> eframe::Result {
-    let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default().with_inner_size([1120.0, 760.0]),
-        ..Default::default()
-    };
-
-    eframe::run_native(
-        "Soft Souls Saver",
-        options,
-        Box::new(|creation_context| Ok(Box::new(SaveUiApp::new(creation_context)))),
-    )
+fn main() -> std::process::ExitCode {
+    match saveui::run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }

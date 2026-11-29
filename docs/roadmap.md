@@ -55,26 +55,28 @@ Sources and confidence per game: [game-saves.md](game-saves.md).
 
 ## Phase 4: Desktop app (rebuild `saveui`)
 
-- [ ] Single process owning tray, hotkeys and auto-backup; close-to-tray; single instance.
-- [ ] Hotkey bindings in settings; optional sound cue on quicksave/quickload.
-- [ ] Snapshot browser with labels, kinds and filters.
-- [ ] SteamID picker.
-- [ ] Settings editor.
-- [ ] Human-readable warnings instead of debug output.
-- [ ] Restore confirmation tied to the exact plan that was previewed.
-- [ ] Optional start on login.
+- [x] Single process owning tray, hotkeys and auto-backup; close-to-tray; single instance. (Linux: window closes and reopens from the tray, ksni; Windows: window hides, tray-icon. Single instance via a lock file plus a loopback "show" message.)
+- [x] Hotkey bindings in settings; ~~optional sound cue~~ desktop notification on quicksave/quickload. (A sound library would pull in ALSA headers on Linux and break the dependency-free CI build; notifications go over D-Bus / WinRT instead.)
+- [x] Snapshot browser with labels, kinds and filters.
+- [x] SteamID picker.
+- [x] Settings editor (writes `config.toml`, keeps comments; app options in `[app]`).
+- [x] Human-readable warnings instead of debug output.
+- [x] Restore confirmation tied to the exact plan that was previewed.
+- [x] Optional start on login (XDG autostart / `Run` key).
+- [ ] Not yet exercised: clicking through the window (only the main view was checked on Hyprland), the tray on Windows and on a Linux tray host, hotkeys in-game through the app, the portal binding flow on KDE/GNOME, notifications on Windows, start on login.
 
 ## Phase 5: CLI parity
 
 - [x] `quicksave`, `quickload`, `label`, `prune` commands. (Done in Phase 3, plus `quick` to pick the slot and `watch`.)
 - [x] Expose `--config` / `--backup-root`. (Done in Phase 1.)
-- [ ] Human-readable output for `detect`.
+- [x] Human-readable output for `detect`. (Done in Phase 1.)
 
 ## Phase 6: Release engineering
 
 - [x] GitHub Actions CI: fmt, clippy, tests on Linux and Windows runners (`.github/workflows/ci.yml`, toolchain pinned to 1.95.0, no apt packages: every X11/Wayland/GL library is loaded at run time). Not yet run on GitHub; the Windows test run is reasoned, not observed (the tests were only compiled for `x86_64-pc-windows-gnu`). The `savecore::api` tests are skipped on Windows because their fixture is Proton-shaped and the Windows manifests resolve through the real `%APPDATA%`; injecting the platform environment through `Context` would let them run there.
 - [x] Release workflow on tag: Linux x86_64 tarball (optionally AppImage) and Windows zip, with SHA-256 checksums, attached to a GitHub Release (`.github/workflows/release.yml`; no AppImage yet). Not yet exercised by a real tag. The Linux build runs on `ubuntu-latest`, so it needs that image's glibc or newer.
-- [ ] Versioning, CHANGELOG, app icon.
+- [ ] Versioning, CHANGELOG, app icon. (The tray and window use a drawn placeholder icon.)
+- [ ] Ship `packaging/linux/*.desktop` in the Linux release archive.
 - [ ] User guide: install, hotkeys, Wayland caveats, Steam Cloud, the quickload workflow, pinning the tray icon out of the Windows overflow area.
 - [ ] Decide on Windows code signing, or document the SmartScreen warning for unsigned builds.
 

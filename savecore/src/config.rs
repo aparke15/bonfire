@@ -5,7 +5,8 @@
 //! file, then platform defaults. Everything read from the process environment
 //! goes through [`Environment`], so tests can supply their own.
 
-use anyhow::Context as _;
+use crate::snapshot::SnapshotKind;
+use anyhow::{Context as _, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -62,18 +63,60 @@ pub struct Settings {
     pub config_loaded: bool,
     pub backup_root: Utf8PathBuf,
     pub steam_root_override: Option<Utf8PathBuf>,
+    /// The user's game manifest override file: `paths.manifests` from the
+    /// config file, else `games.json` next to the config file. Only read if
+    /// it exists (a configured path must exist).
+    pub manifests_path: Option<Utf8PathBuf>,
+    pub retention: Retention,
+}
+
+/// How many snapshots of each automatic kind to keep per game (config
+/// section `[retention]`). `0` keeps all of that kind. Manual snapshots are
+/// never pruned, and neither is the current quicksave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Retention {
+    pub quick: u32,
+    pub auto: u32,
+    pub safety: u32,
+}
+
+impl Default for Retention {
+    fn default() -> Self {
+        Self {
+            quick: 10,
+            auto: 20,
+            safety: 10,
+        }
+    }
+}
+
+impl Retention {
+    /// The number of snapshots of `kind` to keep; `None` means all.
+    pub fn keep(&self, kind: SnapshotKind) -> Option<usize> {
+        let count = match kind {
+            SnapshotKind::Manual => return None,
+            SnapshotKind::Quick => self.quick,
+            SnapshotKind::Auto => self.auto,
+            SnapshotKind::Safety => self.safety,
+        };
+        (count > 0).then_some(count as usize)
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 struct ConfigFile {
     #[serde(default)]
     paths: ConfigPaths,
+    #[serde(default)]
+    retention: Retention,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 struct ConfigPaths {
     backup_root: Option<String>,
     steam_root_override: Option<String>,
+    manifests: Option<String>,
 }
 
 pub fn resolve_settings(
@@ -118,12 +161,26 @@ pub fn resolve_settings(
             })
         })
         .or_else(|| paths.and_then(|paths| from_config(&paths.steam_root_override)));
+    let manifests_path = match paths.and_then(|paths| from_config(&paths.manifests)) {
+        Some(path) if !path.is_file() => bail!(
+            "paths.manifests in {} points at {path}, which is not a file",
+            config_path
+                .as_deref()
+                .map_or("the config file".into(), |p| p.to_string())
+        ),
+        Some(path) => Some(path),
+        None => config_base.map(|dir| dir.join(crate::manifest::OVERRIDE_FILE_NAME)),
+    };
 
     Ok(Settings {
         config_loaded: config.is_some(),
         config_path,
         backup_root,
         steam_root_override,
+        manifests_path,
+        retention: config
+            .as_ref()
+            .map_or_else(Retention::default, |config| config.retention),
     })
 }
 
@@ -153,7 +210,7 @@ mod tests {
     }
 
     fn write_config(dir: &Utf8Path, contents: &str) -> Utf8PathBuf {
-        let path = dir.join("config/config.toml");
+        let path = dir.join("config").join("config.toml");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, contents).unwrap();
         path
@@ -168,24 +225,45 @@ mod tests {
         assert_eq!(settings.config_path, Some(temp.join("config/config.toml")));
         assert_eq!(settings.backup_root, temp.join("data/backups"));
         assert_eq!(settings.steam_root_override, None);
+        assert_eq!(
+            settings.manifests_path,
+            Some(temp.join("config/games.json"))
+        );
+    }
+
+    #[test]
+    fn configured_manifest_path_resolves_and_must_exist() {
+        let temp = crate::test_support::temp_dir();
+        write_config(&temp, "[paths]\nmanifests = \"my-games.json\"\n");
+
+        let err = resolve_settings(SettingsOverrides::default(), &env_in(&temp)).unwrap_err();
+        assert!(format!("{err:#}").contains("paths.manifests"), "{err:#}");
+        assert!(format!("{err:#}").contains("my-games.json"), "{err:#}");
+
+        fs::write(temp.join("config/my-games.json"), "[]").unwrap();
+        let settings = resolve_settings(SettingsOverrides::default(), &env_in(&temp)).unwrap();
+        assert_eq!(
+            settings.manifests_path,
+            Some(temp.join("config/my-games.json"))
+        );
     }
 
     #[test]
     fn config_paths_resolve_relative_to_config_file() {
         let temp = crate::test_support::temp_dir();
+        // Built from the temp dir so it is absolute on Windows too, where
+        // `/opt/steam` has no drive and counts as relative.
+        let steam = temp.join("opt/steam");
         write_config(
             &temp,
-            "[paths]\nbackup_root = \"saves\"\nsteam_root_override = \"/opt/steam\"\n",
+            &format!("[paths]\nbackup_root = \"saves\"\nsteam_root_override = '{steam}'\n"),
         );
 
         let settings = resolve_settings(SettingsOverrides::default(), &env_in(&temp)).unwrap();
 
         assert!(settings.config_loaded);
         assert_eq!(settings.backup_root, temp.join("config/saves"));
-        assert_eq!(
-            settings.steam_root_override.as_deref(),
-            Some(Utf8Path::new("/opt/steam"))
-        );
+        assert_eq!(settings.steam_root_override, Some(steam));
     }
 
     #[test]
@@ -196,35 +274,30 @@ mod tests {
             "[paths]\nbackup_root = \"/b/config\"\nsteam_root_override = \"/s/config\"\n",
         );
         let mut env = env_in(&temp);
-        env.steam_root = Some("/s/env".into());
+        env.steam_root = Some(temp.join("s/env").into_string());
 
         let settings = resolve_settings(SettingsOverrides::default(), &env).unwrap();
-        assert_eq!(
-            settings.steam_root_override.as_deref(),
-            Some(Utf8Path::new("/s/env"))
-        );
+        assert_eq!(settings.steam_root_override, Some(temp.join("s/env")));
 
         let settings = resolve_settings(
             SettingsOverrides {
                 config_path: None,
                 backup_root: Some("rel-backups".into()),
-                steam_root: Some("/s/flag".into()),
+                steam_root: Some(temp.join("s/flag")),
             },
             &env,
         )
         .unwrap();
         assert_eq!(settings.backup_root, temp.join("cwd/rel-backups"));
-        assert_eq!(
-            settings.steam_root_override.as_deref(),
-            Some(Utf8Path::new("/s/flag"))
-        );
+        assert_eq!(settings.steam_root_override, Some(temp.join("s/flag")));
     }
 
     #[test]
     fn explicit_config_path_is_used() {
         let temp = crate::test_support::temp_dir();
         let path = temp.join("elsewhere.toml");
-        fs::write(&path, "[paths]\nbackup_root = \"/b/explicit\"\n").unwrap();
+        let backup_root = temp.join("b/explicit");
+        fs::write(&path, format!("[paths]\nbackup_root = '{backup_root}'\n")).unwrap();
 
         let settings = resolve_settings(
             SettingsOverrides {
@@ -236,7 +309,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(settings.config_path, Some(path));
-        assert_eq!(settings.backup_root, Utf8Path::new("/b/explicit"));
+        assert_eq!(settings.backup_root, backup_root);
     }
 
     #[test]
@@ -248,6 +321,35 @@ mod tests {
 
         assert!(format!("{err:#}").contains("failed to parse config"));
         assert!(format!("{err:#}").contains(path.as_str()));
+    }
+
+    #[test]
+    fn retention_defaults_and_overrides() {
+        let temp = crate::test_support::temp_dir();
+        let settings = resolve_settings(SettingsOverrides::default(), &env_in(&temp)).unwrap();
+        assert_eq!(settings.retention, Retention::default());
+        assert_eq!(settings.retention.keep(SnapshotKind::Quick), Some(10));
+        assert_eq!(settings.retention.keep(SnapshotKind::Manual), None);
+
+        write_config(&temp, "[retention]\nauto = 5\nsafety = 0\n");
+        let settings = resolve_settings(SettingsOverrides::default(), &env_in(&temp)).unwrap();
+        assert_eq!(
+            settings.retention,
+            Retention {
+                quick: 10,
+                auto: 5,
+                safety: 0
+            }
+        );
+        assert_eq!(settings.retention.keep(SnapshotKind::Safety), None);
+    }
+
+    #[test]
+    fn unknown_retention_keys_are_rejected() {
+        let temp = crate::test_support::temp_dir();
+        write_config(&temp, "[retention]\nmanual = 3\n");
+        let err = resolve_settings(SettingsOverrides::default(), &env_in(&temp)).unwrap_err();
+        assert!(format!("{err:#}").contains("manual"), "{err:#}");
     }
 
     #[test]

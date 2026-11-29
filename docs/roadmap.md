@@ -37,18 +37,20 @@ Snapshots made before Phase 1 (no `format_version`) are listed as unsupported an
 
 ## Phase 2: Game coverage
 
-- [ ] Manifests for DS1R, DS2 SotFS, DS3, Sekiro, Elden Ring, AC6, Nightreign and Lies of P, with Windows and Proton paths. Include `.bak` files and Seamless Co-op `.co2` saves.
-- [ ] User-supplied manifest that overrides the built-in one, validated on load.
-- [ ] Warn when the snapshot's SteamID doesn't match the restore target.
-- [ ] Warn that Steam Cloud may overwrite a restored save.
+Sources and confidence per game: [game-saves.md](game-saves.md).
+
+- [x] Manifests for DS1R, DS2 SotFS, DS3, Sekiro, Elden Ring, AC6, Nightreign and Lies of P, with Windows and Proton paths. Include `.bak` files and Seamless Co-op `.co2` saves. (Per-account folders come in three spellings: decimal SteamID64, hex SteamID64 for DS2/DS3, 32-bit account ID for DS1R/Lies of P. Lies of P saves in its install folder.) Checked against PCGamingWiki, save tools and real paths on GitHub, not on installs; unverified: the AC6 and Nightreign folder spelling (decimal inferred) and the Lies of P process name. Real-install checks are in Phase 7.
+- [x] User-supplied manifest that overrides the built-in one, validated on load. (`games.json` next to `config.toml`, or `paths.manifests`.)
+- [x] Warn when the snapshot's SteamID doesn't match the restore target. (Non-blocking.)
+- [x] Warn that Steam Cloud may overwrite a restored save. (Non-blocking; raised when the target has `steam_autocloud.vdf`.)
 
 ## Phase 3: Practice features in the core
 
-- [ ] Quick slots: quicksave / quickload per game, N rotating quick slots, a "current slot" pointer.
-- [ ] Safe copy of saves the game may be writing: hash, wait, re-hash, retry until stable.
-- [ ] Restore-while-running policy (see risk 2).
-- [ ] Auto-backup: watch save files (`notify`, debounced) plus a backup when the game exits (process watching).
-- [ ] Retention per kind (e.g. last 20 auto, last 10 quick); never prune manual saves.
+- [x] Quick slots: quicksave / quickload per game, N rotating quick slots, a "current slot" pointer. (`api::quicksave` / `quickload` / `select_quick`; pointer in `<backup root>/<game>/quick.json`; the newest `[retention] quick` quicksaves are the slots.)
+- [x] Safe copy of saves the game may be writing: hash, wait, re-hash, retry until stable. (`savecore::stable`: size/mtime checked around each read, two matching reads 100 ms apart, 10 s timeout. Save formats aren't parsed.)
+- [x] Restore-while-running policy (see risk 2). (Blocking `GameRunning` warning unless `RestoreRequest.allow_while_running`, which quickload and `restore --allow-running` set; then a `RestoringWhileRunning` note about the title screen.)
+- [x] Auto-backup: watch save files (`notify`, debounced) plus a backup when the game exits (process watching). (`savecore::watch::AutoBackup`, `savectl watch`; skips snapshots whose files match an existing one.)
+- [x] Retention per kind (e.g. last 20 auto, last 10 quick); never prune manual saves. (`[retention]` quick 10, auto 20, safety 10; the current quicksave is never pruned.)
 - [x] Cheap integrity checks: cache hashes or compute on demand instead of on every listing. (Done in Phase 1: listing never hashes; `show-snapshot` and restore verify.)
 
 ## Phase 4: Desktop app (rebuild `saveui`)
@@ -64,14 +66,14 @@ Snapshots made before Phase 1 (no `format_version`) are listed as unsupported an
 
 ## Phase 5: CLI parity
 
-- [ ] `quicksave`, `quickload`, `label`, `prune` commands.
+- [x] `quicksave`, `quickload`, `label`, `prune` commands. (Done in Phase 3, plus `quick` to pick the slot and `watch`.)
 - [x] Expose `--config` / `--backup-root`. (Done in Phase 1.)
 - [ ] Human-readable output for `detect`.
 
 ## Phase 6: Release engineering
 
-- [ ] GitHub Actions CI: fmt, clippy, tests on Linux and Windows runners.
-- [ ] Release workflow on tag: Linux x86_64 tarball (optionally AppImage) and Windows zip, with SHA-256 checksums, attached to a GitHub Release.
+- [x] GitHub Actions CI: fmt, clippy, tests on Linux and Windows runners (`.github/workflows/ci.yml`, toolchain pinned to 1.95.0, no apt packages: every X11/Wayland/GL library is loaded at run time). Not yet run on GitHub; the Windows test run is reasoned, not observed (the tests were only compiled for `x86_64-pc-windows-gnu`). The `savecore::api` tests are skipped on Windows because their fixture is Proton-shaped and the Windows manifests resolve through the real `%APPDATA%`; injecting the platform environment through `Context` would let them run there.
+- [x] Release workflow on tag: Linux x86_64 tarball (optionally AppImage) and Windows zip, with SHA-256 checksums, attached to a GitHub Release (`.github/workflows/release.yml`; no AppImage yet). Not yet exercised by a real tag. The Linux build runs on `ubuntu-latest`, so it needs that image's glibc or newer.
 - [ ] Versioning, CHANGELOG, app icon.
 - [ ] User guide: install, hotkeys, Wayland caveats, Steam Cloud, the quickload workflow, pinning the tray icon out of the Windows overflow area.
 - [ ] Decide on Windows code signing, or document the SmartScreen warning for unsigned builds.

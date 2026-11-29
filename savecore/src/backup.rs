@@ -2,7 +2,8 @@ use crate::{
     archive,
     context::{Context, Game},
     process, resolve,
-    snapshot::{self, FORMAT_VERSION, PAYLOAD_FILE, SnapshotFile, SnapshotMetadata},
+    snapshot::{self, FORMAT_VERSION, PAYLOAD_FILE, SnapshotMetadata},
+    stable::{self, StableFiles},
     types::{BackupRequest, BackupResult, ResolvedSaveCandidate},
 };
 use anyhow::{Context as _, bail};
@@ -18,11 +19,20 @@ pub(crate) const TEMP_PREFIX: &str = ".soft-souls-";
 /// Backs up the game's save files. The caller holds the backup-root lock.
 pub(crate) fn backup(ctx: &Context, request: &BackupRequest) -> anyhow::Result<BackupResult> {
     let game = ctx.game(&request.game_slug)?;
-    let manifest = game.manifest;
-    ensure_installed(&game)?;
+    let (selected, candidates) = resolve_source(&game, request.steam_id64.as_deref())?;
+    let current = read_current(ctx, &game, &selected)?;
+    write_snapshot(ctx, &game, &selected, &candidates, request, current)
+}
 
-    let candidates =
-        resolve::resolve_save_candidates(manifest, game.steam_app, request.steam_id64.as_deref())?;
+/// Picks the save directory to back up from: the existing candidate with
+/// the most save files. Returns it and all candidates.
+pub(crate) fn resolve_source(
+    game: &Game<'_>,
+    steam_id64: Option<&str>,
+) -> anyhow::Result<(ResolvedSaveCandidate, Vec<ResolvedSaveCandidate>)> {
+    let manifest = game.manifest;
+    ensure_installed(game)?;
+    let candidates = resolve::resolve_save_candidates(manifest, game.steam_app, steam_id64)?;
     let Some(selected) = resolve::select_best_candidate(&candidates) else {
         let attempted = candidates
             .iter()
@@ -38,35 +48,39 @@ pub(crate) fn backup(ctx: &Context, request: &BackupRequest) -> anyhow::Result<B
             }
         );
     };
-    write_snapshot(ctx, &game, selected, &candidates, request)
+    Ok((selected.clone(), candidates))
 }
 
-/// Snapshots the save files in `source` (one of `candidates`).
+/// Reads the save files in `source` in a consistent state (see
+/// [`crate::stable`]). Fails when there are none.
+pub(crate) fn read_current(
+    ctx: &Context,
+    game: &Game<'_>,
+    source: &ResolvedSaveCandidate,
+) -> anyhow::Result<StableFiles> {
+    let patterns = &game.manifest.patterns;
+    let dir = Utf8Path::new(&source.path);
+    let current = stable::read_save_files(dir, patterns, ctx.stable_read())?;
+    if current.files.is_empty() {
+        bail!("no save files matching {} in {dir}", patterns.join(", "));
+    }
+    Ok(current)
+}
+
+/// Snapshots `current`, the save files read from `source` (one of
+/// `candidates`).
 pub(crate) fn write_snapshot(
     ctx: &Context,
     game: &Game<'_>,
     source: &ResolvedSaveCandidate,
     candidates: &[ResolvedSaveCandidate],
     request: &BackupRequest,
+    current: StableFiles,
 ) -> anyhow::Result<BackupResult> {
     let manifest = game.manifest;
     let selected = source;
     let source = Utf8PathBuf::from(&selected.path);
-    let contents = read_save_files(&source, &manifest.patterns)?;
-    if contents.is_empty() {
-        bail!(
-            "no save files matching {} in {source}",
-            manifest.patterns.join(", ")
-        );
-    }
-    let files = contents
-        .iter()
-        .map(|(path, bytes)| SnapshotFile {
-            path: path.clone(),
-            size: bytes.len() as u64,
-            sha256: archive::sha256_bytes(bytes),
-        })
-        .collect::<Vec<_>>();
+    let StableFiles { contents, files } = current;
     let activity_warnings = process::activity_warnings(manifest, ctx.processes())?;
     let backup_root = &ctx.settings().backup_root;
     let now = Utc::now();
@@ -145,22 +159,6 @@ pub(crate) fn ensure_installed(game: &Game<'_>) -> anyhow::Result<()> {
         );
     }
     Ok(())
-}
-
-/// Reads every file under `dir` whose name matches one of `patterns`, keyed
-/// by `/`-separated path relative to `dir`, sorted by path.
-pub(crate) fn read_save_files(
-    dir: &Utf8Path,
-    patterns: &[String],
-) -> anyhow::Result<Vec<(String, Vec<u8>)>> {
-    list_save_files(dir, patterns)?
-        .into_iter()
-        .map(|relative| {
-            let path = dir.join(&relative);
-            let bytes = fs::read(&path).with_context(|| format!("failed to read {path}"))?;
-            Ok((relative, bytes))
-        })
-        .collect()
 }
 
 /// Paths (relative, `/`-separated, sorted) of the files under `dir` whose

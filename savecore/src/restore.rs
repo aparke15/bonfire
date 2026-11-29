@@ -13,12 +13,15 @@ use crate::{
     backup::{self, TEMP_PREFIX},
     context::{Context, Game},
     process, resolve,
-    snapshot::{self, LoadedSnapshot, SnapshotKind},
+    snapshot::{self, LoadedSnapshot, SnapshotKind, SnapshotMetadata},
     types::*,
 };
 use anyhow::{Context as _, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use std::{fs, io::Write};
+
+/// Steam Auto-Cloud writes this into every directory it syncs.
+const STEAM_AUTOCLOUD_FILE: &str = "steam_autocloud.vdf";
 
 struct Planned<'a> {
     game: Game<'a>,
@@ -78,6 +81,9 @@ fn plan_inner<'a>(ctx: &'a Context, request: &RestoreRequest) -> anyhow::Result<
         Some(_) if !target_exists => warnings.push(RestorePlanWarning::SaveDirMissing),
         Some(_) => {}
     }
+    if let Some(target) = &target {
+        warnings.extend(target_warnings(&snapshot.metadata, target));
+    }
 
     let destination = target
         .as_ref()
@@ -97,6 +103,14 @@ fn plan_inner<'a>(ctx: &'a Context, request: &RestoreRequest) -> anyhow::Result<
         Some(dir) if target_exists => !backup::list_save_files(dir, &manifest.patterns)?.is_empty(),
         _ => false,
     };
+    let activity_warnings = process::activity_warnings(manifest, ctx.processes())?;
+    if !activity_warnings.is_empty() {
+        warnings.push(if request.allow_while_running {
+            RestorePlanWarning::RestoringWhileRunning
+        } else {
+            RestorePlanWarning::GameRunning
+        });
+    }
     let blocking_warnings = warnings
         .iter()
         .copied()
@@ -114,7 +128,7 @@ fn plan_inner<'a>(ctx: &'a Context, request: &RestoreRequest) -> anyhow::Result<
         resolved_candidates: candidates,
         warnings,
         blocking_warnings,
-        activity_warnings: process::activity_warnings(manifest, ctx.processes())?,
+        activity_warnings,
     };
     Ok(Planned {
         game,
@@ -122,6 +136,27 @@ fn plan_inner<'a>(ctx: &'a Context, request: &RestoreRequest) -> anyhow::Result<
         target,
         result,
     })
+}
+
+/// Non-blocking warnings about the chosen save directory: a snapshot from
+/// another Steam account, and Steam Cloud managing the directory.
+fn target_warnings(
+    metadata: &SnapshotMetadata,
+    target: &ResolvedSaveCandidate,
+) -> Vec<RestorePlanWarning> {
+    let mut warnings = Vec::new();
+    if let (Some(snapshot_id), Some(target_id)) = (&metadata.steam_id64, &target.steam_id64)
+        && snapshot_id != target_id
+    {
+        warnings.push(RestorePlanWarning::SteamIdMismatch);
+    }
+    if Utf8Path::new(&target.path)
+        .join(STEAM_AUTOCLOUD_FILE)
+        .is_file()
+    {
+        warnings.push(RestorePlanWarning::SteamCloudMayOverwrite);
+    }
+    warnings
 }
 
 /// Restores a snapshot. The caller holds the backup-root lock.
@@ -150,6 +185,8 @@ pub(crate) fn restore(
             dry_run,
             plan,
             safety_backup: None,
+            current_save_matches: None,
+            pruned: Vec::new(),
         });
     }
 
@@ -181,23 +218,38 @@ pub(crate) fn restore(
         }
     }
 
-    let safety_backup = if plan.safety_backup_planned {
-        let request = BackupRequest {
-            game_slug: game.manifest.slug.clone(),
-            kind: SnapshotKind::Safety,
-            label: Some(format!("before restoring {}", plan.snapshot.id)),
-            ..Default::default()
+    // Keep the current save unless a snapshot already holds exactly these
+    // files (pressing quickload twice, restoring right after a quicksave).
+    let mut safety_backup = None;
+    let mut current_save_matches = None;
+    if plan.safety_backup_planned {
+        let current = backup::read_current(ctx, &game, &target)?;
+        current_save_matches = if snapshot.metadata.files == current.files {
+            Some(plan.snapshot.id.clone())
+        } else {
+            snapshot::find_matching(
+                &ctx.settings().backup_root,
+                &game.manifest.slug,
+                &current.files,
+            )?
         };
-        Some(backup::write_snapshot(
-            ctx,
-            &game,
-            &target,
-            &plan.resolved_candidates,
-            &request,
-        )?)
-    } else {
-        None
-    };
+        if current_save_matches.is_none() {
+            let request = BackupRequest {
+                game_slug: game.manifest.slug.clone(),
+                kind: SnapshotKind::Safety,
+                label: Some(format!("before restoring {}", plan.snapshot.id)),
+                ..Default::default()
+            };
+            safety_backup = Some(backup::write_snapshot(
+                ctx,
+                &game,
+                &target,
+                &plan.resolved_candidates,
+                &request,
+                current,
+            )?);
+        }
+    }
 
     apply(Utf8Path::new(&target.path), &contents).map_err(|error| match &safety_backup {
         Some(backup) => error.context(format!(
@@ -214,6 +266,8 @@ pub(crate) fn restore(
         dry_run,
         plan,
         safety_backup,
+        current_save_matches,
+        pruned: Vec::new(),
     })
 }
 

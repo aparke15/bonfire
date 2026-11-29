@@ -20,7 +20,7 @@ pub const FORMAT_VERSION: u32 = 1;
 pub const METADATA_FILE: &str = "metadata.json";
 pub const PAYLOAD_FILE: &str = "payload.zip";
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SnapshotKind {
     /// Made on request.
@@ -89,7 +89,8 @@ pub(crate) fn create_snapshot_dir(
         let name = if attempt == 0 {
             base.clone()
         } else {
-            format!("{base}-{attempt}")
+            // Zero-padded so names sort in creation order as strings.
+            format!("{base}-{attempt:02}")
         };
         let dir = game_dir.join(name);
         match fs::create_dir(&dir) {
@@ -190,22 +191,70 @@ pub(crate) fn list(
     backup_root: &Utf8Path,
     game_slug: Option<&str>,
 ) -> anyhow::Result<Vec<SnapshotSummary>> {
+    Ok(list_with_metadata(backup_root, game_slug)?
+        .into_iter()
+        .map(|(summary, _)| summary)
+        .collect())
+}
+
+/// Like [`list`], with each snapshot's metadata when it is readable.
+pub(crate) fn list_with_metadata(
+    backup_root: &Utf8Path,
+    game_slug: Option<&str>,
+) -> anyhow::Result<Vec<(SnapshotSummary, Option<SnapshotMetadata>)>> {
     let mut snapshots = Vec::new();
     for game_dir in subdirectories(backup_root)? {
         if game_slug.is_some_and(|slug| game_dir.file_name() != Some(slug)) {
             continue;
         }
         for dir in subdirectories(&game_dir)? {
-            let (summary, _) = summarize(backup_root, &dir);
-            if game_slug.is_none_or(|slug| summary.game_slug == slug) {
-                snapshots.push(summary);
+            let entry = summarize(backup_root, &dir);
+            if game_slug.is_none_or(|slug| entry.0.game_slug == slug) {
+                snapshots.push(entry);
             }
         }
     }
     // Directory names are timestamps, so the ID orders by creation time even
     // for snapshots whose metadata is unreadable.
-    snapshots.sort_by(|left, right| right.id.cmp(&left.id));
+    snapshots.sort_by(|left, right| right.0.id.cmp(&left.0.id));
     Ok(snapshots)
+}
+
+/// The newest snapshot of `game_slug` in the backup root whose files are
+/// exactly `files` (same paths, sizes and hashes).
+pub(crate) fn find_matching(
+    backup_root: &Utf8Path,
+    game_slug: &str,
+    files: &[SnapshotFile],
+) -> anyhow::Result<Option<String>> {
+    Ok(list_with_metadata(backup_root, Some(game_slug))?
+        .into_iter()
+        .find(|(summary, metadata)| {
+            summary.archive_size.is_some()
+                && metadata.as_ref().is_some_and(|meta| meta.files == files)
+        })
+        .map(|(summary, _)| summary.id))
+}
+
+/// Rewrites a snapshot's label. An empty label removes it.
+pub(crate) fn set_label(
+    backup_root: &Utf8Path,
+    reference: &str,
+    label: Option<&str>,
+) -> anyhow::Result<(SnapshotSummary, SnapshotMetadata)> {
+    let mut snapshot = load(backup_root, reference)?;
+    let dir = snapshot
+        .archive_path
+        .parent()
+        .context("snapshot archive has no parent directory")?
+        .to_path_buf();
+    snapshot.metadata.label = label
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .map(str::to_string);
+    write_metadata(&dir, &snapshot.metadata)?;
+    let (summary, _) = summarize(backup_root, &dir);
+    Ok((summary, snapshot.metadata))
 }
 
 fn subdirectories(dir: &Utf8Path) -> anyhow::Result<Vec<Utf8PathBuf>> {
@@ -296,9 +345,17 @@ mod tests {
         let root = crate::test_support::temp_dir();
         let now = Utc::now();
         let first = create_snapshot_dir(&root, "ds3", now).unwrap();
-        let second = create_snapshot_dir(&root, "ds3", now).unwrap();
-        assert_ne!(first, second);
-        assert!(second.as_str().ends_with("-1"));
+        let mut dirs = vec![first];
+        for _ in 0..11 {
+            dirs.push(create_snapshot_dir(&root, "ds3", now).unwrap());
+        }
+        assert!(dirs[1].as_str().ends_with("-01"));
+        // String order (which listing and quicksave stepping use) is
+        // creation order, past the tenth same-millisecond snapshot too.
+        let mut sorted = dirs.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted, dirs);
     }
 
     #[test]

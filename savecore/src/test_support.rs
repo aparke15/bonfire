@@ -1,6 +1,9 @@
 //! Shared fixtures for unit tests. Everything lives in a temporary directory
 //! that is removed on drop; nothing reads the real config, env vars or Steam.
 
+// `Fixture` is only used by the API tests, which don't run on Windows.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
+
 use crate::{
     GameIds, GameManifest, SaveLocations,
     config::{Environment, SettingsOverrides},
@@ -9,9 +12,16 @@ use crate::{
     snapshot::METADATA_FILE,
 };
 use camino::{Utf8Path, Utf8PathBuf};
-use std::{fs, io::Write, ops::Deref};
+use std::{
+    fs,
+    io::Write,
+    ops::Deref,
+    sync::{Arc, Mutex},
+};
 
 pub const STEAM_ID: &str = "76561198000000000";
+/// [`STEAM_ID`] as Dark Souls III spells its save folder (hex SteamID64).
+pub const STEAM_ID_HEX: &str = "01100001025e4c00";
 const DS3_SAVE_SUBDIR: &str =
     "compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII";
 const DS3_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"374320\"\n  \"name\" \"DARK SOULS III\"\n  \"installdir\" \"DARK SOULS III\"\n}\n";
@@ -46,6 +56,40 @@ impl ProcessProvider for FakeProcesses {
     }
 }
 
+/// A process table the test can change while something polls it.
+#[derive(Clone, Default)]
+pub struct SharedProcesses(Arc<Mutex<Vec<ProcessInfo>>>);
+
+impl SharedProcesses {
+    pub fn running(exe: &str) -> Self {
+        let shared = Self::default();
+        shared.set_running(exe);
+        shared
+    }
+
+    pub fn set_running(&self, exe: &str) {
+        self.set(vec![process_named(exe)]);
+    }
+
+    pub fn set(&self, processes: Vec<ProcessInfo>) {
+        *self.0.lock().unwrap() = processes;
+    }
+}
+
+impl ProcessProvider for SharedProcesses {
+    fn running_processes(&self) -> anyhow::Result<Vec<ProcessInfo>> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+}
+
+fn process_named(exe: &str) -> ProcessInfo {
+    ProcessInfo {
+        pid: 4242,
+        exe_name: Some(exe.into()),
+        ..Default::default()
+    }
+}
+
 /// A fake Steam install with Dark Souls III and one save file, plus a backup
 /// root, all inside a temporary directory.
 pub struct Fixture {
@@ -60,7 +104,7 @@ impl Fixture {
         let dir = temp_dir();
         let steam_root = dir.join("steam");
         let steamapps = steam_root.join("steamapps");
-        let save_dir = steamapps.join(DS3_SAVE_SUBDIR).join(STEAM_ID);
+        let save_dir = steamapps.join(DS3_SAVE_SUBDIR).join(STEAM_ID_HEX);
         fs::create_dir_all(&save_dir).unwrap();
         fs::write(
             steamapps.join("libraryfolders.vdf"),
@@ -94,7 +138,7 @@ impl Fixture {
         let save_dir = secondary
             .join("steamapps")
             .join(DS3_SAVE_SUBDIR)
-            .join(STEAM_ID);
+            .join(STEAM_ID_HEX);
         fs::create_dir_all(&save_dir).unwrap();
         fs::write(
             secondary.join("steamapps/appmanifest_374320.acf"),
@@ -115,9 +159,11 @@ impl Fixture {
         self.save_dir.join("DS30000.sl2")
     }
 
-    /// Adds a second Steam account's save directory; returns it.
+    /// Adds a second Steam account's save directory (`steam_id` is a
+    /// decimal SteamID64); returns it.
     pub fn add_steam_account(&self, steam_id: &str, contents: &[u8]) -> Utf8PathBuf {
-        let dir = self.save_dir.with_file_name(steam_id);
+        let hex = format!("{:016x}", steam_id.parse::<u64>().unwrap());
+        let dir = self.save_dir.with_file_name(hex);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("DS30001.sl2"), contents).unwrap();
         dir
@@ -137,17 +183,21 @@ impl Fixture {
     }
 
     pub fn ctx_running(&self, exe: &str) -> Context {
-        self.ctx_with(vec![ProcessInfo {
-            pid: 4242,
-            exe_name: Some(exe.into()),
-            ..Default::default()
-        }])
+        self.ctx_with(vec![process_named(exe)])
     }
 
     fn ctx_with(&self, processes: Vec<ProcessInfo>) -> Context {
         Context::load_with(SettingsOverrides::default(), &self.env())
             .unwrap()
             .with_process_provider(FakeProcesses(processes))
+            .with_stable_read(crate::stable::FAST)
+    }
+
+    /// Writes the config file the fixture's contexts load.
+    pub fn write_config(&self, contents: &str) {
+        let dir = self.dir.join("config");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("config.toml"), contents).unwrap();
     }
 
     /// Updates a snapshot's recorded archive checksum after a test replaced

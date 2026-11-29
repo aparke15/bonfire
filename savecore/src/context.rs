@@ -7,7 +7,9 @@ use crate::{
     config::{self, Environment, Settings, SettingsOverrides},
     load_manifests,
     lock::BackupRootLock,
+    manifest,
     process::{PlatformProcessProvider, ProcessProvider},
+    stable::StableReadPolicy,
     steam::{self, SteamApp, SteamInstall},
 };
 use anyhow::bail;
@@ -19,8 +21,11 @@ const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct Context {
     settings: Settings,
     manifests: Vec<GameManifest>,
+    /// Whether the user's manifest override file was found and applied.
+    manifests_overridden: bool,
     steam: SteamInstall,
     processes: Arc<dyn ProcessProvider>,
+    stable_read: StableReadPolicy,
 }
 
 /// A manifest plus where Steam has it installed.
@@ -45,12 +50,22 @@ impl Context {
 
     pub fn load_with(overrides: SettingsOverrides, env: &Environment) -> anyhow::Result<Self> {
         let settings = config::resolve_settings(overrides, env)?;
+        let mut manifests = load_manifests()?;
+        let override_path = settings
+            .manifests_path
+            .as_deref()
+            .filter(|path| path.is_file());
+        if let Some(path) = override_path {
+            manifests = manifest::merge(manifests, manifest::load_override(path)?);
+        }
         let steam = steam::discover(settings.steam_root_override.as_deref())?;
         Ok(Self {
+            manifests_overridden: override_path.is_some(),
             settings,
-            manifests: load_manifests()?,
+            manifests,
             steam,
             processes: Arc::new(PlatformProcessProvider),
+            stable_read: StableReadPolicy::default(),
         })
     }
 
@@ -59,12 +74,28 @@ impl Context {
         self
     }
 
+    /// Timing for reading save files that may be changing.
+    pub fn with_stable_read(mut self, policy: StableReadPolicy) -> Self {
+        self.stable_read = policy;
+        self
+    }
+
+    pub fn stable_read(&self) -> StableReadPolicy {
+        self.stable_read
+    }
+
     pub fn settings(&self) -> &Settings {
         &self.settings
     }
 
     pub fn manifests(&self) -> &[GameManifest] {
         &self.manifests
+    }
+
+    /// True when the manifests include the user's override file
+    /// ([`Settings::manifests_path`]).
+    pub fn manifests_overridden(&self) -> bool {
+        self.manifests_overridden
     }
 
     pub fn steam(&self) -> &SteamInstall {
@@ -104,5 +135,98 @@ impl fmt::Debug for Context {
             .field("manifests", &self.manifests.len())
             .field("steam_libraries", &self.steam.libraries)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::Fixture;
+    use std::fs;
+
+    fn load(fixture: &Fixture) -> anyhow::Result<Context> {
+        Context::load_with(SettingsOverrides::default(), &fixture.env())
+    }
+
+    fn write_override(fixture: &Fixture, json: &str) {
+        fs::create_dir_all(fixture.dir.join("config")).unwrap();
+        fs::write(fixture.dir.join("config/games.json"), json).unwrap();
+    }
+
+    fn slugs(manifests: &[GameManifest]) -> Vec<&str> {
+        manifests.iter().map(|m| m.slug.as_str()).collect()
+    }
+
+    #[test]
+    fn built_in_manifests_without_an_override_file() {
+        let fixture = Fixture::ds3();
+        let ctx = load(&fixture).unwrap();
+
+        assert!(!ctx.manifests_overridden());
+        assert_eq!(slugs(ctx.manifests()), slugs(&load_manifests().unwrap()));
+    }
+
+    #[test]
+    fn override_file_replaces_by_slug_and_adds_games() {
+        let fixture = Fixture::ds3();
+        write_override(
+            &fixture,
+            r#"[
+              {
+                "name": "Dark Souls III (mine)",
+                "slug": "ds3",
+                "ids": { "steam": 374320, "proc": ["DarkSoulsIII.exe"] },
+                "save_locations": {
+                  "windows": [],
+                  "linux": ["{steamLibrary}/compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII/{steamId64Hex}"]
+                },
+                "patterns": ["*.sl2"],
+                "notes": null
+              },
+              {
+                "name": "Another Game",
+                "slug": "another-game",
+                "ids": null,
+                "save_locations": { "windows": ["%AppData%/Another"], "linux": ["~/.another"] },
+                "patterns": ["*.sav"],
+                "notes": null
+              }
+            ]"#,
+        );
+
+        let ctx = load(&fixture).unwrap();
+
+        assert!(ctx.manifests_overridden());
+        let mut expected = slugs(&load_manifests().unwrap())
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        expected.push("another-game".into());
+        assert_eq!(slugs(ctx.manifests()), expected);
+        let ds3 = ctx.game("ds3").unwrap();
+        assert_eq!(ds3.manifest.name, "Dark Souls III (mine)");
+        assert_eq!(ds3.manifest.patterns, ["*.sl2"]);
+        assert_eq!(
+            ctx.game("another-game").unwrap().manifest.name,
+            "Another Game"
+        );
+    }
+
+    #[test]
+    fn invalid_override_file_fails_with_its_path() {
+        let fixture = Fixture::ds3();
+        write_override(
+            &fixture,
+            r#"[{ "name": "x", "slug": "x", "ids": null,
+                  "save_locations": { "windows": ["%AppData%/{steamid64}"], "linux": [] },
+                  "patterns": ["*.sl2"], "notes": null }]"#,
+        );
+
+        let error = format!("{:#}", load(&fixture).unwrap_err());
+
+        let path = fixture.dir.join("config").join("games.json");
+        assert!(error.contains(path.as_str()), "{error}");
+        assert!(error.contains("game 'x'"), "{error}");
+        assert!(error.contains("unknown token {steamid64}"), "{error}");
     }
 }

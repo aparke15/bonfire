@@ -4,7 +4,9 @@ All notable changes to Soft Souls Saver are recorded here. The format follows [K
 
 ## [Unreleased]
 
-First public release. Everything below is new.
+## [0.1.0-beta.1] - 2026-11-29
+
+First public release (beta). Everything below is new.
 
 ### Games
 - Dark Souls Remastered, Dark Souls II: Scholar of the First Sin, Dark Souls III, Sekiro, Elden Ring (including Seamless Co-op saves), Armored Core VI, Elden Ring Nightreign and Lies of P, on Windows and on Linux through Proton. Save folders are found in every Steam library, including each game's per-account folder naming (decimal or hex SteamID64, or the 32-bit account ID). See [docs/game-saves.md](docs/game-saves.md).

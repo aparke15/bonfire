@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+# No apt packages are needed on Linux: with eframe's glow/wayland/x11
+# features, winit, glutin, x11-dl, x11rb (dl-libxcb), xkbcommon-dl and
+# wayland-sys (dlopen) all load libX11/libxcb/libxkbcommon/libwayland/
+# libEGL/libGL at run time, so the build links only libc, libm, libgcc_s.
+# No test opens a window. The `spikes/` workspace is excluded and not built.
+
+# The toolchain is pinned to the workspace's rust-version (Cargo.toml) so new
+# clippy lints don't break CI unannounced; bump both together.
+
+jobs:
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  check:
+    name: clippy and tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2.9.3
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked

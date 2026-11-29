@@ -251,19 +251,19 @@ mod tests {
     #[test]
     fn config_paths_resolve_relative_to_config_file() {
         let temp = crate::test_support::temp_dir();
+        // Built from the temp dir so it is absolute on Windows too, where
+        // `/opt/steam` has no drive and counts as relative.
+        let steam = temp.join("opt/steam");
         write_config(
             &temp,
-            "[paths]\nbackup_root = \"saves\"\nsteam_root_override = \"/opt/steam\"\n",
+            &format!("[paths]\nbackup_root = \"saves\"\nsteam_root_override = '{steam}'\n"),
         );
 
         let settings = resolve_settings(SettingsOverrides::default(), &env_in(&temp)).unwrap();
 
         assert!(settings.config_loaded);
         assert_eq!(settings.backup_root, temp.join("config/saves"));
-        assert_eq!(
-            settings.steam_root_override.as_deref(),
-            Some(Utf8Path::new("/opt/steam"))
-        );
+        assert_eq!(settings.steam_root_override, Some(steam));
     }
 
     #[test]
@@ -274,35 +274,30 @@ mod tests {
             "[paths]\nbackup_root = \"/b/config\"\nsteam_root_override = \"/s/config\"\n",
         );
         let mut env = env_in(&temp);
-        env.steam_root = Some("/s/env".into());
+        env.steam_root = Some(temp.join("s/env").into_string());
 
         let settings = resolve_settings(SettingsOverrides::default(), &env).unwrap();
-        assert_eq!(
-            settings.steam_root_override.as_deref(),
-            Some(Utf8Path::new("/s/env"))
-        );
+        assert_eq!(settings.steam_root_override, Some(temp.join("s/env")));
 
         let settings = resolve_settings(
             SettingsOverrides {
                 config_path: None,
                 backup_root: Some("rel-backups".into()),
-                steam_root: Some("/s/flag".into()),
+                steam_root: Some(temp.join("s/flag")),
             },
             &env,
         )
         .unwrap();
         assert_eq!(settings.backup_root, temp.join("cwd/rel-backups"));
-        assert_eq!(
-            settings.steam_root_override.as_deref(),
-            Some(Utf8Path::new("/s/flag"))
-        );
+        assert_eq!(settings.steam_root_override, Some(temp.join("s/flag")));
     }
 
     #[test]
     fn explicit_config_path_is_used() {
         let temp = crate::test_support::temp_dir();
         let path = temp.join("elsewhere.toml");
-        fs::write(&path, "[paths]\nbackup_root = \"/b/explicit\"\n").unwrap();
+        let backup_root = temp.join("b/explicit");
+        fs::write(&path, format!("[paths]\nbackup_root = '{backup_root}'\n")).unwrap();
 
         let settings = resolve_settings(
             SettingsOverrides {
@@ -314,7 +309,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(settings.config_path, Some(path));
-        assert_eq!(settings.backup_root, Utf8Path::new("/b/explicit"));
+        assert_eq!(settings.backup_root, backup_root);
     }
 
     #[test]

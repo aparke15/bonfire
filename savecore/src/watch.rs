@@ -284,7 +284,9 @@ fn is_save_file(path: &Path, patterns: &[glob::Pattern]) -> bool {
     !name.starts_with(TEMP_PREFIX) && backup::matches_any(patterns, name)
 }
 
-#[cfg(test)]
+// Like the `api` tests: the DS3 fixture uses the Proton layout, and on
+// Windows the manifest would resolve the real %APPDATA% instead.
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
     use crate::{

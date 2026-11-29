@@ -306,7 +306,11 @@ pub fn check_game_activity(
     process::check_game_activity(ctx.manifests(), game_slug, ctx.processes())
 }
 
-#[cfg(test)]
+// The fixture lays saves out the way Proton does. On Windows the manifests
+// resolve through the real %APPDATA% instead, which these tests must never
+// read or write, so they run on Linux (and other Unix) only until the
+// platform environment can be injected through `Context`.
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
     use crate::{

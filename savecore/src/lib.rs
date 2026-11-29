@@ -1,16 +1,23 @@
-use camino::Utf8PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub mod api;
-pub mod backup;
+pub mod archive;
+mod backup;
 pub mod config;
-pub mod ops;
+pub mod context;
+pub mod lock;
 pub mod process;
 pub mod resolve;
-pub mod restore;
+mod restore;
 pub mod snapshot;
 pub mod steam;
 pub mod types;
+
+#[cfg(test)]
+mod test_support;
+
+pub use config::{Environment, Settings, SettingsOverrides};
+pub use context::Context;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GameManifest {
@@ -18,8 +25,16 @@ pub struct GameManifest {
     pub slug: String,
     pub ids: Option<GameIds>,
     pub save_locations: SaveLocations,
+    /// File-name globs for the game's save files. Only matching files are
+    /// backed up and restored.
     pub patterns: Vec<String>,
     pub notes: Option<String>,
+}
+
+impl GameManifest {
+    pub fn steam_appid(&self) -> Option<u32> {
+        self.ids.as_ref().and_then(|ids| ids.steam)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,15 +50,6 @@ pub struct SaveLocations {
     pub linux: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct DetectedGame {
-    pub manifest: GameManifest,
-    pub steam_appid: Option<u32>,
-    pub install_name: Option<String>,
-    pub candidate_paths: Vec<Utf8PathBuf>,
-}
-
 pub fn load_manifests() -> anyhow::Result<Vec<GameManifest>> {
-    let s = include_str!("../assets/games.json");
-    Ok(serde_json::from_str(s)?)
+    Ok(serde_json::from_str(include_str!("../assets/games.json"))?)
 }

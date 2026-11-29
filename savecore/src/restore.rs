@@ -1,427 +1,380 @@
-use crate::{GameManifest, backup, config, ops, resolve, snapshot, steam::SteamApp, types::*};
-use anyhow::{Context, bail};
-use camino::Utf8PathBuf;
-use glob::Pattern;
-use std::{
-    fs, io,
-    path::{Component, Path, PathBuf},
-    time::SystemTime,
-};
-use zip::{ZipArchive, read::ZipFile};
+//! Restoring a snapshot into the game's save directory.
+//!
+//! Only files matching the game's save patterns are written, one at a time,
+//! and nothing else in the directory is touched (Steam's
+//! `steam_autocloud.vdf`, graphics settings, files the snapshot doesn't
+//! have). Each file is written to a temporary file next to its target and
+//! renamed over it; if the rename is refused (Windows, file held open by the
+//! game) the contents are copied in place instead. Any failure puts back the
+//! files already replaced.
 
-pub fn plan_restore(
-    manifest: &GameManifest,
-    steam_app: Option<&SteamApp>,
-    options: RestorePlanOptions,
-    game_detected: bool,
-) -> anyhow::Result<RestorePlanResult> {
-    let snapshot = load_snapshot(&options.snapshot_path, options.backup_root.as_deref())?;
-    let candidates =
-        resolve::resolve_save_candidates(manifest, steam_app, options.steam_id64.as_deref())?;
-    let files_to_restore = inventory_zip(&snapshot.payload_zip_path)?;
-    let restore_target = choose_restore_target(&candidates);
+use crate::{
+    archive,
+    backup::{self, TEMP_PREFIX},
+    context::{Context, Game},
+    process, resolve,
+    snapshot::{self, LoadedSnapshot, SnapshotKind},
+    types::*,
+};
+use anyhow::{Context as _, bail};
+use camino::{Utf8Path, Utf8PathBuf};
+use std::{fs, io::Write};
+
+struct Planned<'a> {
+    game: Game<'a>,
+    snapshot: LoadedSnapshot,
+    target: Option<ResolvedSaveCandidate>,
+    result: RestorePlanResult,
+}
+
+pub(crate) fn plan(ctx: &Context, request: &RestoreRequest) -> anyhow::Result<RestorePlanResult> {
+    Ok(plan_inner(ctx, request)?.result)
+}
+
+fn plan_inner<'a>(ctx: &'a Context, request: &RestoreRequest) -> anyhow::Result<Planned<'a>> {
+    let game = ctx.game(&request.game_slug)?;
+    let manifest = game.manifest;
+    let mut snapshot = snapshot::load(&ctx.settings().backup_root, &request.snapshot)?;
     let mut warnings = Vec::new();
 
-    if !game_detected {
+    if !game.installed() {
         warnings.push(RestorePlanWarning::GameNotCurrentlyDetected);
     }
 
-    if snapshot.metadata.slug != manifest.slug
-        || !snapshot_matches_manifest(&files_to_restore, manifest)
-    {
+    snapshot.summary.integrity = if snapshot.verify_archive()? {
+        SnapshotIntegrity::Verified
+    } else {
+        warnings.push(RestorePlanWarning::SnapshotIntegrityMismatch);
+        SnapshotIntegrity::Mismatch
+    };
+
+    let patterns = backup::compile_patterns(&manifest.patterns);
+    let (save_entries, skipped): (Vec<_>, Vec<_>) = archive::inventory(&snapshot.archive_path)?
+        .into_iter()
+        .partition(|entry| backup::matches_any(&patterns, file_name(&entry.path)));
+    if snapshot.metadata.game_slug != manifest.slug || save_entries.is_empty() {
         warnings.push(RestorePlanWarning::SnapshotAppearsIncompatible);
     }
 
-    match &snapshot.metadata.sha256 {
-        Some(expected_hash) if ops::sha256_file(&snapshot.payload_zip_path)? != *expected_hash => {
-            warnings.push(RestorePlanWarning::SnapshotIntegrityMismatch);
-        }
-        Some(_) => {}
-        None => warnings.push(RestorePlanWarning::SnapshotIntegrityUnavailable),
-    }
-
-    let existing_candidates = candidates
+    let candidates =
+        resolve::resolve_save_candidates(manifest, game.steam_app, request.steam_id64.as_deref())?;
+    if candidates
         .iter()
         .filter(|candidate| candidate.exists)
-        .collect::<Vec<_>>();
-    if existing_candidates.len() > 1 {
+        .count()
+        > 1
+    {
         warnings.push(RestorePlanWarning::MultipleCandidateTargets);
-        if options.steam_id64.is_none() {
+        if request.steam_id64.is_none() {
             warnings.push(RestorePlanWarning::AmbiguousSteamId);
         }
     }
-
-    let restore_destination_path = restore_target.map(|candidate| candidate.path.clone());
-    let target_exists = restore_target.is_some_and(|candidate| candidate.exists);
-
-    if restore_destination_path.is_none() {
-        warnings.push(RestorePlanWarning::NoRestoreTargetResolved);
-    } else if !target_exists {
-        warnings.push(RestorePlanWarning::SaveDirMissing);
+    let target = resolve::select_best_candidate(&candidates)
+        .or_else(|| (candidates.len() == 1).then(|| &candidates[0]))
+        .cloned();
+    let target_exists = target.as_ref().is_some_and(|target| target.exists);
+    match &target {
+        None => warnings.push(RestorePlanWarning::NoRestoreTargetResolved),
+        Some(_) if !target_exists => warnings.push(RestorePlanWarning::SaveDirMissing),
+        Some(_) => {}
     }
 
-    let pre_restore_safety_backup = SafetyBackupPlan {
-        recommended: target_exists,
-        possible: target_exists,
-        reason: if target_exists {
-            Some("restore target currently exists".to_string())
-        } else {
-            Some("restore target is missing or unresolved".to_string())
-        },
+    let destination = target
+        .as_ref()
+        .map(|target| Utf8PathBuf::from(&target.path));
+    let files_to_restore = save_entries
+        .into_iter()
+        .map(|entry| RestoreFile {
+            action: match &destination {
+                Some(dir) if dir.join(&entry.path).exists() => RestoreAction::Overwrite,
+                _ => RestoreAction::Create,
+            },
+            path: entry.path,
+            size: entry.size,
+        })
+        .collect::<Vec<_>>();
+    let safety_backup_planned = match &destination {
+        Some(dir) if target_exists => !backup::list_save_files(dir, &manifest.patterns)?.is_empty(),
+        _ => false,
     };
     let blocking_warnings = warnings
         .iter()
-        .filter(|warning| warning.blocks_restore_execution())
-        .cloned()
-        .collect::<Vec<_>>();
+        .copied()
+        .filter(RestorePlanWarning::blocks_restore_execution)
+        .collect();
 
-    Ok(RestorePlanResult {
+    let result = RestorePlanResult {
         target_game_slug: manifest.slug.clone(),
-        selected_snapshot: snapshot.metadata,
-        snapshot_inventory: SnapshotInventory {
-            metadata_path: snapshot.metadata_path.map(|path| path.to_string()),
-            payload_zip_path: snapshot.payload_zip_path.to_string(),
-            file_count: files_to_restore.len(),
-        },
-        restore_destination_path,
-        files_to_restore,
+        snapshot: snapshot.summary.clone(),
+        restore_destination_path: destination.map(|dir| dir.to_string()),
         target_exists,
-        pre_restore_safety_backup,
+        files_to_restore,
+        skipped_files: skipped.into_iter().map(|entry| entry.path).collect(),
+        safety_backup_planned,
         resolved_candidates: candidates,
         warnings,
         blocking_warnings,
-        activity_warnings: Vec::new(),
+        activity_warnings: process::activity_warnings(manifest, ctx.processes())?,
+    };
+    Ok(Planned {
+        game,
+        snapshot,
+        target,
+        result,
     })
 }
 
-pub fn restore_game(
-    manifest: &GameManifest,
-    steam_app: Option<&SteamApp>,
-    options: RestoreOptions,
-    game_detected: bool,
+/// Restores a snapshot. The caller holds the backup-root lock.
+pub(crate) fn restore(
+    ctx: &Context,
+    request: &RestoreRequest,
+    dry_run: bool,
 ) -> anyhow::Result<RestoreResult> {
-    let plan = plan_restore(
-        manifest,
-        steam_app,
-        RestorePlanOptions {
-            game_slug: options.game_slug.clone(),
-            snapshot_path: options.snapshot_path.clone(),
-            config_path: options.config_path.clone(),
-            backup_root: options.backup_root.clone(),
-            steam_id64: options.steam_id64.clone(),
-            steam_root_override: options.steam_root_override.clone(),
-        },
-        game_detected,
-    )?;
-
+    let Planned {
+        game,
+        snapshot,
+        target,
+        result: plan,
+    } = plan_inner(ctx, request)?;
     if !plan.blocking_warnings.is_empty() {
-        bail!(
-            "restore blocked by planning warnings: {}",
-            warning_list(&plan.blocking_warnings)
-        );
+        let reasons = plan
+            .blocking_warnings
+            .iter()
+            .map(RestorePlanWarning::message)
+            .collect::<Vec<_>>();
+        bail!("restore blocked: {}", reasons.join("; "));
     }
-
-    let destination = plan
-        .restore_destination_path
-        .clone()
-        .ok_or_else(|| anyhow::anyhow!("restore destination was not resolved"))?;
-
-    if options.dry_run {
+    let target = target.context("restore destination was not resolved")?;
+    if dry_run {
         return Ok(RestoreResult {
-            target_game_slug: plan.target_game_slug,
-            selected_snapshot: plan.selected_snapshot,
-            restore_destination_path: destination,
-            dry_run: true,
+            dry_run,
+            plan,
             safety_backup: None,
-            restored_file_count: plan.files_to_restore.len(),
-            restored_files: plan.files_to_restore,
-            warnings: plan.warnings,
-            blocking_warnings: plan.blocking_warnings,
-            activity_warnings: plan.activity_warnings,
         });
     }
 
-    let destination_path = Utf8PathBuf::from(&destination);
-    let destination_parent = destination_path
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("restore destination has no parent"))?;
-    fs::create_dir_all(destination_parent)?;
+    // Read and check everything before touching the save directory.
+    let names = plan
+        .files_to_restore
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect::<Vec<_>>();
+    let contents = archive::read_entries(&snapshot.archive_path, &names)?;
+    for (path, bytes) in &contents {
+        let recorded = snapshot
+            .metadata
+            .files
+            .iter()
+            .find(|file| &file.path == path);
+        match recorded {
+            Some(file)
+                if file.size == bytes.len() as u64
+                    && file.sha256 == archive::sha256_bytes(bytes) => {}
+            Some(_) => bail!(
+                "{path} in snapshot {} doesn't match its recorded checksum",
+                plan.snapshot.id
+            ),
+            None => bail!(
+                "{path} is in the archive of snapshot {} but not in its metadata",
+                plan.snapshot.id
+            ),
+        }
+    }
 
-    let staging_dir = unique_sibling_dir(&destination_path, "restore-staging");
-    let rollback_dir = unique_sibling_dir(&destination_path, "restore-rollback");
-
-    extract_zip_to_staging(
-        &Utf8PathBuf::from(&plan.snapshot_inventory.payload_zip_path),
-        &staging_dir,
-    )?;
-    validate_staged_contents(&staging_dir, &plan.files_to_restore)?;
-
-    let safety_backup = if plan.target_exists {
-        Some(backup::backup_game(
-            manifest,
-            steam_app,
-            BackupOptions {
-                game_slug: manifest.slug.clone(),
-                output_path: None,
-                config_path: options.config_path.clone(),
-                backup_root: options.backup_root.clone(),
-                steam_id64: options.steam_id64.clone(),
-                steam_root_override: options.steam_root_override.clone(),
-                dry_run: false,
-            },
+    let safety_backup = if plan.safety_backup_planned {
+        let request = BackupRequest {
+            game_slug: game.manifest.slug.clone(),
+            kind: SnapshotKind::Safety,
+            label: Some(format!("before restoring {}", plan.snapshot.id)),
+            ..Default::default()
+        };
+        Some(backup::write_snapshot(
+            ctx,
+            &game,
+            &target,
+            &plan.resolved_candidates,
+            &request,
         )?)
     } else {
         None
     };
 
-    replace_destination(
-        &staging_dir,
-        &destination_path,
-        plan.target_exists,
-        &rollback_dir,
-    )?;
+    apply(Utf8Path::new(&target.path), &contents).map_err(|error| match &safety_backup {
+        Some(backup) => error.context(format!(
+            "restore failed; your previous save is in snapshot {}",
+            backup
+                .snapshot_id
+                .as_deref()
+                .unwrap_or(&backup.snapshot_dir)
+        )),
+        None => error.context("restore failed"),
+    })?;
 
     Ok(RestoreResult {
-        target_game_slug: plan.target_game_slug,
-        selected_snapshot: plan.selected_snapshot,
-        restore_destination_path: destination,
-        dry_run: false,
+        dry_run,
+        plan,
         safety_backup,
-        restored_file_count: plan.files_to_restore.len(),
-        restored_files: plan.files_to_restore,
-        warnings: plan.warnings,
-        blocking_warnings: plan.blocking_warnings,
-        activity_warnings: plan.activity_warnings,
     })
 }
 
-struct LoadedSnapshot {
-    metadata: BackupResult,
-    metadata_path: Option<Utf8PathBuf>,
-    payload_zip_path: Utf8PathBuf,
+struct Replaced {
+    target: Utf8PathBuf,
+    /// Copy of the file that was there before, if any.
+    previous: Option<Utf8PathBuf>,
 }
 
-fn load_snapshot(snapshot_path: &str, backup_root: Option<&str>) -> anyhow::Result<LoadedSnapshot> {
-    let backup_root = config::backup_root_path(backup_root.unwrap_or("backups"));
-    let snapshot_path = snapshot::resolve_snapshot_reference(snapshot_path, Some(&backup_root))?;
-
-    let (metadata_path, inferred_zip_path) = if snapshot_path.is_dir() {
-        (
-            snapshot_path.join("metadata.json"),
-            snapshot_path.join("payload.zip"),
-        )
-    } else if snapshot_path.file_name() == Some("metadata.json") {
-        let parent = snapshot_path
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("metadata path has no parent"))?;
-        (snapshot_path.clone(), parent.join("payload.zip"))
-    } else {
-        let parent = snapshot_path
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("snapshot path has no parent"))?;
-        (parent.join("metadata.json"), snapshot_path.clone())
-    };
-
-    if !metadata_path.is_file() {
-        bail!("snapshot metadata not found: {}", metadata_path);
-    }
-
-    let metadata: BackupResult = serde_json::from_slice(&fs::read(&metadata_path)?)
-        .with_context(|| format!("failed to read snapshot metadata: {metadata_path}"))?;
-    let metadata_zip_path = Utf8PathBuf::from(&metadata.output_zip_path);
-    let payload_zip_path = if inferred_zip_path.is_file() {
-        inferred_zip_path
-    } else {
-        metadata_zip_path
-    };
-
-    if !payload_zip_path.is_file() {
-        bail!("snapshot payload not found: {}", payload_zip_path);
-    }
-
-    Ok(LoadedSnapshot {
-        metadata,
-        metadata_path: Some(metadata_path),
-        payload_zip_path,
-    })
-}
-
-pub(crate) fn inventory_zip(zip_path: &Utf8PathBuf) -> anyhow::Result<Vec<RestoreFile>> {
-    let file = fs::File::open(zip_path)?;
-    let mut archive = ZipArchive::new(file)?;
-    let mut files = Vec::new();
-
-    for index in 0..archive.len() {
-        let entry = archive.by_index(index)?;
-        validate_zip_entry(&entry)?;
-        if entry.is_dir() {
-            continue;
+/// Writes `files` (relative path, contents) into `dir`, all or nothing.
+fn apply(dir: &Utf8Path, files: &[(String, Vec<u8>)]) -> anyhow::Result<()> {
+    fs::create_dir_all(dir).with_context(|| format!("failed to create {dir}"))?;
+    let mut replaced = Vec::new();
+    let outcome = files.iter().try_for_each(|(relative, bytes)| {
+        let target = dir.join(relative);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("failed to create {parent}"))?;
         }
-        let path = sanitized_zip_entry_path(entry.name())?;
-
-        files.push(RestoreFile {
-            path: path.to_string_lossy().replace('\\', "/"),
-            compressed_size: entry.compressed_size(),
-            uncompressed_size: entry.size(),
+        let staged = temp_sibling(&target, "new");
+        write_synced(&staged, bytes)?;
+        let previous = if target.exists() {
+            let copy = temp_sibling(&target, "old");
+            fs::copy(&target, &copy).with_context(|| format!("failed to copy {target} aside"))?;
+            Some(copy)
+        } else {
+            None
+        };
+        replaced.push(Replaced {
+            target: target.clone(),
+            previous,
         });
-    }
+        replace_file(&staged, &target)
+    });
 
-    Ok(files)
-}
-
-fn choose_restore_target(candidates: &[ResolvedSaveCandidate]) -> Option<&ResolvedSaveCandidate> {
-    resolve::select_best_candidate(candidates)
-        .or_else(|| (candidates.len() == 1).then(|| &candidates[0]))
-}
-
-fn snapshot_matches_manifest(files: &[RestoreFile], manifest: &GameManifest) -> bool {
-    let patterns = manifest
-        .patterns
-        .iter()
-        .filter_map(|pattern| Pattern::new(pattern).ok())
-        .collect::<Vec<_>>();
-
-    files.iter().any(|file| {
-        let file_name = file.path.rsplit('/').next().unwrap_or(file.path.as_str());
-        patterns.iter().any(|pattern| pattern.matches(file_name))
-    })
-}
-
-fn extract_zip_to_staging(zip_path: &Utf8PathBuf, staging_dir: &Utf8PathBuf) -> anyhow::Result<()> {
-    if staging_dir.exists() {
-        fs::remove_dir_all(staging_dir)?;
-    }
-    fs::create_dir_all(staging_dir)?;
-    let staging_root = staging_dir.canonicalize()?;
-
-    let file = fs::File::open(zip_path)?;
-    let mut archive = ZipArchive::new(file)?;
-
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index)?;
-        validate_zip_entry(&entry)?;
-        let relative_path = sanitized_zip_entry_path(entry.name())?;
-        let output_path = staging_dir.join(relative_path.to_string_lossy().as_ref());
-
-        if entry.is_dir() {
-            fs::create_dir_all(&output_path)?;
-            continue;
-        }
-
-        let output_parent = output_path
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("staged file has no parent"))?;
-        fs::create_dir_all(output_parent)?;
-        let canonical_parent = output_parent.canonicalize()?;
-        if !canonical_parent.starts_with(&staging_root) {
-            bail!(
-                "unsafe zip entry escapes staging directory: {}",
-                entry.name()
-            );
-        }
-
-        let mut output = fs::File::create(&output_path)?;
-        io::copy(&mut entry, &mut output)?;
-    }
-
-    Ok(())
-}
-
-fn validate_staged_contents(
-    staging_dir: &Utf8PathBuf,
-    expected_files: &[RestoreFile],
-) -> anyhow::Result<()> {
-    for expected in expected_files {
-        let relative_path = sanitized_zip_entry_path(&expected.path)?;
-        let staged_file = staging_dir.join(relative_path.to_string_lossy().as_ref());
-        let metadata = fs::metadata(&staged_file)
-            .with_context(|| format!("staged file missing: {}", expected.path))?;
-        if !metadata.is_file() {
-            bail!("staged entry is not a file: {}", expected.path);
-        }
-        if metadata.len() != expected.uncompressed_size {
-            bail!("staged file size mismatch: {}", expected.path);
-        }
-    }
-
-    Ok(())
-}
-
-fn replace_destination(
-    staging_dir: &Utf8PathBuf,
-    destination_path: &Utf8PathBuf,
-    target_exists: bool,
-    rollback_dir: &Utf8PathBuf,
-) -> anyhow::Result<()> {
-    if target_exists {
-        fs::rename(destination_path, rollback_dir)?;
-        if let Err(error) = fs::rename(staging_dir, destination_path) {
-            let _ = fs::rename(rollback_dir, destination_path);
-            return Err(error.into());
-        }
-        fs::remove_dir_all(rollback_dir)?;
-    } else {
-        fs::rename(staging_dir, destination_path)?;
-    }
-
-    Ok(())
-}
-
-fn validate_zip_entry(entry: &ZipFile<'_>) -> anyhow::Result<()> {
-    if let Some(mode) = entry.unix_mode() {
-        let file_type = mode & 0o170000;
-        if file_type != 0 && file_type != 0o100000 && file_type != 0o040000 {
-            bail!("unsupported zip entry type: {}", entry.name());
-        }
-    }
-
-    sanitized_zip_entry_path(entry.name()).map(|_| ())
-}
-
-fn sanitized_zip_entry_path(name: &str) -> anyhow::Result<PathBuf> {
-    if name.is_empty() || name.contains('\\') {
-        bail!("unsafe zip entry path: {name}");
-    }
-
-    let path = Path::new(name);
-    if path.is_absolute() {
-        bail!("unsafe absolute zip entry path: {name}");
-    }
-
-    let mut sanitized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Normal(part) => sanitized.push(part),
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                bail!("unsafe zip entry path: {name}");
+    let mut cleanup_errors = Vec::new();
+    if let Err(error) = outcome {
+        for entry in replaced.iter().rev() {
+            let undo = match &entry.previous {
+                Some(previous) => replace_file(previous, &entry.target),
+                None => remove_if_exists(&entry.target),
+            };
+            if let Err(undo_error) = undo {
+                cleanup_errors.push(format!("{}: {undo_error:#}", entry.target));
             }
         }
+        remove_temp_files(dir, files);
+        if !cleanup_errors.is_empty() {
+            return Err(error.context(format!("could not undo: {}", cleanup_errors.join("; "))));
+        }
+        return Err(error);
     }
-
-    if sanitized.as_os_str().is_empty() {
-        bail!("unsafe empty zip entry path: {name}");
-    }
-
-    Ok(sanitized)
+    remove_temp_files(dir, files);
+    Ok(())
 }
 
-fn unique_sibling_dir(destination_path: &Utf8PathBuf, label: &str) -> Utf8PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    let name = destination_path
-        .file_name()
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| "restore-target".to_string());
-    destination_path.with_file_name(format!(".{name}.{label}-{nanos}"))
+/// Moves `source` over `target`; falls back to copying the contents into
+/// `target` when the OS refuses the rename.
+fn replace_file(source: &Utf8Path, target: &Utf8Path) -> anyhow::Result<()> {
+    let Err(rename_error) = fs::rename(source, target) else {
+        return Ok(());
+    };
+    let bytes = fs::read(source).with_context(|| format!("failed to read {source}"))?;
+    write_synced(target, &bytes).with_context(|| {
+        format!("failed to replace {target} (rename failed too: {rename_error})")
+    })?;
+    remove_if_exists(source)
 }
 
-fn warning_list(warnings: &[RestorePlanWarning]) -> String {
-    warnings
-        .iter()
-        .map(|warning| format!("{warning:?}"))
-        .collect::<Vec<_>>()
-        .join(", ")
+fn write_synced(path: &Utf8Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let mut file = fs::File::create(path).with_context(|| format!("failed to write {path}"))?;
+    file.write_all(bytes)
+        .with_context(|| format!("failed to write {path}"))?;
+    file.sync_all()
+        .with_context(|| format!("failed to flush {path}"))
+}
+
+fn remove_if_exists(path: &Utf8Path) -> anyhow::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("failed to remove {path}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn remove_temp_files(dir: &Utf8Path, files: &[(String, Vec<u8>)]) {
+    for (relative, _) in files {
+        let target = dir.join(relative);
+        for kind in ["new", "old"] {
+            let _ = fs::remove_file(temp_sibling(&target, kind));
+        }
+    }
+}
+
+fn temp_sibling(target: &Utf8Path, kind: &str) -> Utf8PathBuf {
+    target.with_file_name(format!(
+        "{TEMP_PREFIX}{kind}-{}",
+        target.file_name().unwrap_or("file")
+    ))
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_leaves_other_files_alone_and_cleans_up() {
+        let dir = crate::test_support::temp_dir();
+        fs::write(dir.join("ER0000.sl2"), b"current").unwrap();
+        fs::write(dir.join("steam_autocloud.vdf"), b"steam").unwrap();
+        fs::write(dir.join("newer.sl2"), b"made after the snapshot").unwrap();
+
+        apply(
+            &dir,
+            &[
+                ("ER0000.sl2".into(), b"restored".to_vec()),
+                ("sub/x.sl2".into(), b"nested".to_vec()),
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(fs::read(dir.join("ER0000.sl2")).unwrap(), b"restored");
+        assert_eq!(fs::read(dir.join("sub/x.sl2")).unwrap(), b"nested");
+        assert_eq!(fs::read(dir.join("steam_autocloud.vdf")).unwrap(), b"steam");
+        assert_eq!(
+            fs::read(dir.join("newer.sl2")).unwrap(),
+            b"made after the snapshot"
+        );
+        let leftovers = fs::read_dir(dir.as_std_path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(TEMP_PREFIX))
+            .count();
+        assert_eq!(leftovers, 0);
+    }
+
+    #[test]
+    fn apply_rolls_back_earlier_files_when_a_later_one_fails() {
+        let dir = crate::test_support::temp_dir();
+        fs::write(dir.join("a.sl2"), b"old a").unwrap();
+        // A directory where a file should go makes the second write fail.
+        fs::create_dir_all(dir.join("b.sl2/blocker")).unwrap();
+
+        let err = apply(
+            &dir,
+            &[
+                ("a.sl2".into(), b"new a".to_vec()),
+                ("b.sl2".into(), b"new b".to_vec()),
+                ("c.sl2".into(), b"c".to_vec()),
+            ],
+        )
+        .unwrap_err();
+
+        assert!(!format!("{err:#}").is_empty());
+        assert_eq!(fs::read(dir.join("a.sl2")).unwrap(), b"old a");
+        assert!(!dir.join("c.sl2").exists());
+        assert!(!dir.join(format!("{TEMP_PREFIX}new-a.sl2")).exists());
+        assert!(!dir.join(format!("{TEMP_PREFIX}old-a.sl2")).exists());
+    }
 }

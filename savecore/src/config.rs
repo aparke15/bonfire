@@ -1,237 +1,261 @@
-use crate::{steam::STEAM_ROOT_ENV, types::*};
-use camino::Utf8PathBuf;
-use std::{env, fs};
+//! Settings resolution.
+//!
+//! Precedence, highest first: explicit overrides (CLI flags, UI), the
+//! `soft_souls_steam_root` environment variable (Steam root only), the config
+//! file, then platform defaults. Everything read from the process environment
+//! goes through [`Environment`], so tests can supply their own.
 
-const CONFIG_DIR_NAME: &str = "soft-souls";
+use anyhow::Context as _;
+use camino::{Utf8Path, Utf8PathBuf};
+use serde::{Deserialize, Serialize};
+use std::fs;
+
+pub const STEAM_ROOT_ENV: &str = "soft_souls_steam_root";
+const APP_DIR_NAME: &str = "soft-souls";
 const CONFIG_FILE_NAME: &str = "config.toml";
-const DEFAULT_BACKUP_ROOT: &str = "backups";
+const BACKUPS_DIR_NAME: &str = "backups";
 
-pub fn show_effective_settings(
-    options: EffectiveSettingsOptions,
-) -> anyhow::Result<EffectiveSettingsResult> {
-    resolve_effective_settings(SettingsInputs {
-        config_path: options.config_path,
-        backup_root: options.backup_root,
-        steam_root_override: options.steam_root_override,
-    })
-}
-
+/// Inputs taken from the process environment.
 #[derive(Debug, Clone, Default)]
-pub struct SettingsInputs {
-    pub config_path: Option<String>,
-    pub backup_root: Option<String>,
-    pub steam_root_override: Option<String>,
+pub struct Environment {
+    /// Directory holding `config.toml` when no explicit config path is given.
+    pub config_dir: Option<Utf8PathBuf>,
+    /// Directory holding the default `backups/` root.
+    pub data_dir: Option<Utf8PathBuf>,
+    /// Value of `soft_souls_steam_root`.
+    pub steam_root: Option<String>,
+    /// Base for relative override paths.
+    pub current_dir: Option<Utf8PathBuf>,
 }
 
-pub fn resolve_effective_settings(
-    inputs: SettingsInputs,
-) -> anyhow::Result<EffectiveSettingsResult> {
-    resolve_effective_settings_with_env(inputs, env::var(STEAM_ROOT_ENV).ok())
+impl Environment {
+    /// Reads the real environment: platform config/data directories
+    /// (`~/.config/soft-souls`, `~/.local/share/soft-souls` on Linux;
+    /// `%APPDATA%\soft-souls\config`, `%LOCALAPPDATA%\soft-souls\data` on
+    /// Windows), the Steam root variable and the working directory.
+    pub fn from_process() -> Self {
+        let dirs = directories::ProjectDirs::from("", "", APP_DIR_NAME);
+        let utf8 = |path: &std::path::Path| Utf8PathBuf::from_path_buf(path.to_path_buf()).ok();
+        Self {
+            config_dir: dirs.as_ref().and_then(|dirs| utf8(dirs.config_dir())),
+            data_dir: dirs.as_ref().and_then(|dirs| utf8(dirs.data_local_dir())),
+            steam_root: std::env::var(STEAM_ROOT_ENV).ok().filter(|v| !v.is_empty()),
+            current_dir: std::env::current_dir().ok().and_then(|dir| utf8(&dir)),
+        }
+    }
 }
 
-pub fn resolve_effective_settings_with_env(
-    inputs: SettingsInputs,
-    steam_root_env: Option<String>,
-) -> anyhow::Result<EffectiveSettingsResult> {
-    let config_path = inputs
+/// Explicit settings from the caller. Relative paths resolve against the
+/// working directory.
+#[derive(Debug, Clone, Default)]
+pub struct SettingsOverrides {
+    pub config_path: Option<Utf8PathBuf>,
+    pub backup_root: Option<Utf8PathBuf>,
+    pub steam_root: Option<Utf8PathBuf>,
+}
+
+/// Fully resolved settings. All paths are absolute when the environment
+/// provides a working directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settings {
+    pub config_path: Option<Utf8PathBuf>,
+    pub config_loaded: bool,
+    pub backup_root: Utf8PathBuf,
+    pub steam_root_override: Option<Utf8PathBuf>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct ConfigFile {
+    #[serde(default)]
+    paths: ConfigPaths,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct ConfigPaths {
+    backup_root: Option<String>,
+    steam_root_override: Option<String>,
+}
+
+pub fn resolve_settings(
+    overrides: SettingsOverrides,
+    env: &Environment,
+) -> anyhow::Result<Settings> {
+    let config_path = overrides
         .config_path
-        .as_deref()
-        .map(Utf8PathBuf::from)
-        .or_else(default_config_path);
-    let (config_loaded, config) = load_config(config_path.as_ref())?;
-    let config_paths = config.paths.as_ref();
+        .map(|path| absolutize(&path, env.current_dir.as_deref()))
+        .or_else(|| {
+            env.config_dir
+                .as_ref()
+                .map(|dir| dir.join(CONFIG_FILE_NAME))
+        });
+    let config = match &config_path {
+        Some(path) if path.is_file() => Some(load_config(path)?),
+        _ => None,
+    };
+    let config_base = config_path.as_ref().and_then(|path| path.parent());
+    let from_config = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(|value| absolutize(Utf8Path::new(&shellexpand::tilde(value)), config_base))
+    };
+    let paths = config.as_ref().map(|config| &config.paths);
 
-    let backup_root = inputs
+    let backup_root = overrides
         .backup_root
-        .or_else(|| config_paths.and_then(|paths| paths.backup_root.clone()))
-        .unwrap_or_else(|| DEFAULT_BACKUP_ROOT.to_string());
-    let steam_root_override = inputs
-        .steam_root_override
-        .or(steam_root_env)
-        .or_else(|| config_paths.and_then(|paths| paths.steam_root_override.clone()));
+        .map(|path| absolutize(&path, env.current_dir.as_deref()))
+        .or_else(|| paths.and_then(|paths| from_config(&paths.backup_root)))
+        .or_else(|| env.data_dir.as_ref().map(|dir| dir.join(BACKUPS_DIR_NAME)))
+        .context("no backup root: set paths.backup_root in the config file")?;
+    let steam_root_override = overrides
+        .steam_root
+        .map(|path| absolutize(&path, env.current_dir.as_deref()))
+        .or_else(|| {
+            env.steam_root.as_deref().map(|root| {
+                absolutize(
+                    Utf8Path::new(&shellexpand::tilde(root)),
+                    env.current_dir.as_deref(),
+                )
+            })
+        })
+        .or_else(|| paths.and_then(|paths| from_config(&paths.steam_root_override)));
 
-    Ok(EffectiveSettingsResult {
-        config_path: config_path.map(|path| path.to_string()),
-        config_loaded,
+    Ok(Settings {
+        config_loaded: config.is_some(),
+        config_path,
         backup_root,
         steam_root_override,
     })
 }
 
-pub fn backup_root_path(backup_root: &str) -> Utf8PathBuf {
-    Utf8PathBuf::from(backup_root)
+fn load_config(path: &Utf8Path) -> anyhow::Result<ConfigFile> {
+    let text = fs::read_to_string(path).with_context(|| format!("failed to read config {path}"))?;
+    toml::from_str(&text).with_context(|| format!("failed to parse config {path}"))
 }
 
-pub fn default_config_path() -> Option<Utf8PathBuf> {
-    default_config_path_from_env(env::var("XDG_CONFIG_HOME").ok(), env::var("HOME").ok())
-}
-
-pub fn default_config_path_from_env(
-    xdg_config_home: Option<String>,
-    home: Option<String>,
-) -> Option<Utf8PathBuf> {
-    xdg_config_home
-        .map(Utf8PathBuf::from)
-        .or_else(|| home.map(|home| Utf8PathBuf::from(home).join(".config")))
-        .map(|config_home| config_home.join(CONFIG_DIR_NAME).join(CONFIG_FILE_NAME))
-}
-
-fn load_config(config_path: Option<&Utf8PathBuf>) -> anyhow::Result<(bool, AppConfig)> {
-    let Some(config_path) = config_path else {
-        return Ok((false, AppConfig::default()));
-    };
-
-    if !config_path.is_file() {
-        return Ok((false, AppConfig::default()));
+fn absolutize(path: &Utf8Path, base: Option<&Utf8Path>) -> Utf8PathBuf {
+    match base {
+        Some(base) if path.is_relative() => base.join(path),
+        _ => path.to_path_buf(),
     }
-
-    let text = fs::read_to_string(config_path)
-        .map_err(|error| anyhow::anyhow!("failed to read config {config_path}: {error}"))?;
-    let config = toml::from_str::<AppConfig>(&text)
-        .map_err(|error| anyhow::anyhow!("failed to parse config {config_path}: {error}"))?;
-
-    Ok((true, config))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, time::SystemTime};
 
-    #[test]
-    fn no_config_file_uses_defaults() {
-        let config_path = unique_temp_dir("missing-config").join("config.toml");
-
-        let settings = resolve_effective_settings_with_env(
-            SettingsInputs {
-                config_path: Some(config_path.to_string()),
-                ..Default::default()
-            },
-            None,
-        )
-        .unwrap();
-
-        assert!(!settings.config_loaded);
-        assert_eq!(settings.backup_root, "backups");
-        assert_eq!(settings.steam_root_override, None);
+    fn env_in(dir: &Utf8Path) -> Environment {
+        Environment {
+            config_dir: Some(dir.join("config")),
+            data_dir: Some(dir.join("data")),
+            steam_root: None,
+            current_dir: Some(dir.join("cwd")),
+        }
     }
 
-    #[test]
-    fn config_file_sets_backup_and_steam_roots() {
-        let config_path = write_config(
-            "config-roots",
-            "[paths]\nbackup_root = \"/tmp/backups\"\nsteam_root_override = \"/tmp/steam\"\n",
-        );
-
-        let settings = resolve_effective_settings_with_env(
-            SettingsInputs {
-                config_path: Some(config_path.to_string()),
-                ..Default::default()
-            },
-            None,
-        )
-        .unwrap();
-
-        assert!(settings.config_loaded);
-        assert_eq!(settings.backup_root, "/tmp/backups");
-        assert_eq!(settings.steam_root_override.as_deref(), Some("/tmp/steam"));
-    }
-
-    #[test]
-    fn env_steam_root_overrides_config() {
-        let config_path = write_config(
-            "config-env-overrides",
-            "[paths]\nsteam_root_override = \"/tmp/config-steam\"\n",
-        );
-
-        let settings = resolve_effective_settings_with_env(
-            SettingsInputs {
-                config_path: Some(config_path.to_string()),
-                ..Default::default()
-            },
-            Some("/tmp/env-steam".to_string()),
-        )
-        .unwrap();
-
-        assert_eq!(
-            settings.steam_root_override.as_deref(),
-            Some("/tmp/env-steam")
-        );
-    }
-
-    #[test]
-    fn explicit_options_override_env_and_config() {
-        let config_path = write_config(
-            "config-explicit-overrides",
-            "[paths]\nbackup_root = \"/tmp/config-backups\"\nsteam_root_override = \"/tmp/config-steam\"\n",
-        );
-
-        let settings = resolve_effective_settings_with_env(
-            SettingsInputs {
-                config_path: Some(config_path.to_string()),
-                backup_root: Some("/tmp/api-backups".to_string()),
-                steam_root_override: Some("/tmp/api-steam".to_string()),
-            },
-            Some("/tmp/env-steam".to_string()),
-        )
-        .unwrap();
-
-        assert_eq!(settings.backup_root, "/tmp/api-backups");
-        assert_eq!(
-            settings.steam_root_override.as_deref(),
-            Some("/tmp/api-steam")
-        );
-    }
-
-    #[test]
-    fn malformed_config_returns_helpful_error() {
-        let config_path = write_config("config-malformed", "[paths\nbackup_root = true\n");
-
-        let err = resolve_effective_settings_with_env(
-            SettingsInputs {
-                config_path: Some(config_path.to_string()),
-                ..Default::default()
-            },
-            None,
-        )
-        .unwrap_err();
-
-        assert!(err.to_string().contains("failed to parse config"));
-        assert!(err.to_string().contains(config_path.as_str()));
-    }
-
-    #[test]
-    fn xdg_config_path_resolution_uses_temp_xdg_home() {
-        let path = default_config_path_from_env(
-            Some("/tmp/xdg-config".to_string()),
-            Some("/tmp/home".to_string()),
-        )
-        .unwrap();
-
-        assert_eq!(path.as_str(), "/tmp/xdg-config/soft-souls/config.toml");
-    }
-
-    #[test]
-    fn config_path_resolution_falls_back_to_home_config() {
-        let path = default_config_path_from_env(None, Some("/tmp/home".to_string())).unwrap();
-
-        assert_eq!(path.as_str(), "/tmp/home/.config/soft-souls/config.toml");
-    }
-
-    fn write_config(name: &str, contents: &str) -> Utf8PathBuf {
-        let dir = unique_temp_dir(name);
-        let path = dir.join("config.toml");
-        fs::create_dir_all(&dir).unwrap();
+    fn write_config(dir: &Utf8Path, contents: &str) -> Utf8PathBuf {
+        let path = dir.join("config/config.toml");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, contents).unwrap();
         path
     }
 
-    fn unique_temp_dir(name: &str) -> Utf8PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        Utf8PathBuf::from_path_buf(env::temp_dir().join(format!("savecore-{name}-{nanos}")))
-            .unwrap()
+    #[test]
+    fn defaults_come_from_environment_dirs() {
+        let temp = crate::test_support::temp_dir();
+        let settings = resolve_settings(SettingsOverrides::default(), &env_in(&temp)).unwrap();
+
+        assert!(!settings.config_loaded);
+        assert_eq!(settings.config_path, Some(temp.join("config/config.toml")));
+        assert_eq!(settings.backup_root, temp.join("data/backups"));
+        assert_eq!(settings.steam_root_override, None);
+    }
+
+    #[test]
+    fn config_paths_resolve_relative_to_config_file() {
+        let temp = crate::test_support::temp_dir();
+        write_config(
+            &temp,
+            "[paths]\nbackup_root = \"saves\"\nsteam_root_override = \"/opt/steam\"\n",
+        );
+
+        let settings = resolve_settings(SettingsOverrides::default(), &env_in(&temp)).unwrap();
+
+        assert!(settings.config_loaded);
+        assert_eq!(settings.backup_root, temp.join("config/saves"));
+        assert_eq!(
+            settings.steam_root_override.as_deref(),
+            Some(Utf8Path::new("/opt/steam"))
+        );
+    }
+
+    #[test]
+    fn env_steam_root_beats_config_and_overrides_beat_both() {
+        let temp = crate::test_support::temp_dir();
+        write_config(
+            &temp,
+            "[paths]\nbackup_root = \"/b/config\"\nsteam_root_override = \"/s/config\"\n",
+        );
+        let mut env = env_in(&temp);
+        env.steam_root = Some("/s/env".into());
+
+        let settings = resolve_settings(SettingsOverrides::default(), &env).unwrap();
+        assert_eq!(
+            settings.steam_root_override.as_deref(),
+            Some(Utf8Path::new("/s/env"))
+        );
+
+        let settings = resolve_settings(
+            SettingsOverrides {
+                config_path: None,
+                backup_root: Some("rel-backups".into()),
+                steam_root: Some("/s/flag".into()),
+            },
+            &env,
+        )
+        .unwrap();
+        assert_eq!(settings.backup_root, temp.join("cwd/rel-backups"));
+        assert_eq!(
+            settings.steam_root_override.as_deref(),
+            Some(Utf8Path::new("/s/flag"))
+        );
+    }
+
+    #[test]
+    fn explicit_config_path_is_used() {
+        let temp = crate::test_support::temp_dir();
+        let path = temp.join("elsewhere.toml");
+        fs::write(&path, "[paths]\nbackup_root = \"/b/explicit\"\n").unwrap();
+
+        let settings = resolve_settings(
+            SettingsOverrides {
+                config_path: Some(path.clone()),
+                ..Default::default()
+            },
+            &env_in(&temp),
+        )
+        .unwrap();
+
+        assert_eq!(settings.config_path, Some(path));
+        assert_eq!(settings.backup_root, Utf8Path::new("/b/explicit"));
+    }
+
+    #[test]
+    fn malformed_config_names_the_file() {
+        let temp = crate::test_support::temp_dir();
+        let path = write_config(&temp, "[paths\nbackup_root = true\n");
+
+        let err = resolve_settings(SettingsOverrides::default(), &env_in(&temp)).unwrap_err();
+
+        assert!(format!("{err:#}").contains("failed to parse config"));
+        assert!(format!("{err:#}").contains(path.as_str()));
+    }
+
+    #[test]
+    fn unknown_sections_are_ignored() {
+        let temp = crate::test_support::temp_dir();
+        write_config(&temp, "[backup]\ncompression = \"deflate\"\n");
+
+        let settings = resolve_settings(SettingsOverrides::default(), &env_in(&temp)).unwrap();
+        assert!(settings.config_loaded);
     }
 }

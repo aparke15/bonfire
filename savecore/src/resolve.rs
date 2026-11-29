@@ -7,10 +7,6 @@ use walkdir::WalkDir;
 const STEAM_ID64_TOKEN: &str = "{steamId64}";
 const STEAM_LIBRARY_TOKEN: &str = "{steamLibrary}";
 
-pub fn expand(template: &str, vars: &HashMap<&str, String>) -> Utf8PathBuf {
-    expand_for_platform(template, vars, current_platform(), &platform_env_vars())
-}
-
 fn expand_for_platform(
     template: &str,
     vars: &HashMap<&str, String>,
@@ -27,7 +23,9 @@ fn expand_for_platform(
         s = expand_windows_env_vars(&s, env_vars);
     }
 
-    Utf8PathBuf::from(shellexpand::full(&s).unwrap().to_string())
+    // `~` only: `$VAR` expansion would turn a literal `$` in a path into an
+    // error, and Windows `%VAR%` is handled above.
+    Utf8PathBuf::from(shellexpand::tilde(&s).to_string())
 }
 
 pub fn resolve_save_candidates(
@@ -211,7 +209,7 @@ fn infer_steam_id64_dirs(template: &str) -> anyhow::Result<Vec<String>> {
     let (prefix, suffix) = template
         .split_once(STEAM_ID64_TOKEN)
         .ok_or_else(|| anyhow::anyhow!("template does not contain steam id token"))?;
-    let parent = Utf8PathBuf::from(shellexpand::full(prefix.trim_end_matches('/'))?.to_string());
+    let parent = Utf8PathBuf::from(shellexpand::tilde(prefix.trim_end_matches('/')).to_string());
 
     if !parent.is_dir() {
         return Ok(Vec::new());
@@ -276,9 +274,11 @@ mod tests {
 
     #[test]
     fn expands_tilde_and_template_vars() {
-        let path = expand(
+        let path = expand_for_platform(
             "~/AppData/{steamId64}",
             &HashMap::from([("steamId64", "76561198000000000".to_string())]),
+            "linux",
+            &HashMap::new(),
         );
 
         assert!(path.as_str().contains("76561198000000000"));

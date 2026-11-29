@@ -22,14 +22,18 @@ Spikes and results so far: [phase0-findings.md](phase0-findings.md).
 
 ## Phase 1: Core foundation (blocks everything else)
 
-- [ ] Shared context object (settings, manifests, Steam install, process provider) resolved once per call; collapse the duplication in `savecore::api` and slim the `*Options` structs.
-- [ ] Versioned on-disk `SnapshotMetadata`, separate from API response types. Fields: kind (manual / quick / auto / safety), label and notes, SteamID, per-file hashes, app version.
-- [ ] Default backup root in a proper data directory (`directories` crate); store paths relative to the backup root.
-- [ ] Lock file on the backup root so the desktop app, CLI and auto-backup can't write concurrently.
-- [ ] Fix snapshot inconsistencies: `backup --out` writes no metadata; listing and restore treat missing metadata differently; snapshot IDs are checked against the current directory first.
-- [ ] Restore file by file instead of swapping the whole save directory: never delete files the snapshot doesn't contain (`steam_autocloud.vdf`, `GraphicsConfig.xml`, `.bak`), and don't depend on renaming a directory the game may have open (Windows).
-- [ ] `savecore` tests: stop reading the real config file and env vars, stop writing to `savecore/backups`, share fixtures.
-- [ ] Upgrade `zip`, `sysinfo`, `eframe`; remove dead code and unused dependencies (`thiserror`, `directories` until used, `compression` config key, `steam::find()`, `ProcfsProcessProvider`, duplicate `activity_warnings_for_manifest`); remove the `shellexpand::full(..).unwrap()` panic.
+- [x] Shared context object (settings, manifests, Steam install, process provider) resolved once per call; collapse the duplication in `savecore::api` and slim the `*Options` structs. (`savecore::Context`; requests are `BackupRequest` / `RestoreRequest`.)
+- [x] Versioned on-disk `SnapshotMetadata`, separate from API response types. Fields: kind (manual / quick / auto / safety), label and notes, SteamID, per-file hashes, app version.
+- [x] Default backup root in a proper data directory (`directories` crate); store paths relative to the backup root.
+- [x] Lock file on the backup root so the desktop app, CLI and auto-backup can't write concurrently.
+- [x] Fix snapshot inconsistencies: `backup --out` writes no metadata; listing and restore treat missing metadata differently; snapshot IDs are checked against the current directory first.
+- [x] Restore file by file instead of swapping the whole save directory: never delete files the snapshot doesn't contain (`steam_autocloud.vdf`, `GraphicsConfig.xml`, `.bak`), and don't depend on renaming a directory the game may have open (Windows). Backups now contain only files matching the save patterns.
+- [x] Proton-aware process detection: match `argv[0]` and `comm`, not just the exe link.
+- [x] `savecore` tests: stop reading the real config file and env vars, stop writing to `savecore/backups`, share fixtures.
+- [x] Upgrade `zip`, `sysinfo`, `eframe`; remove dead code and unused dependencies (`thiserror`, `directories` until used, `compression` config key, `steam::find()`, `ProcfsProcessProvider`, duplicate `activity_warnings_for_manifest`); remove the `shellexpand::full(..).unwrap()` panic.
+- [ ] On Windows, check a restore at the title screen with the game running: if renaming over the save is refused, restore falls back to writing in place; confirm which path the game allows.
+
+Snapshots made before Phase 1 (no `format_version`) are listed as unsupported and can't be restored.
 
 ## Phase 2: Game coverage
 
@@ -45,7 +49,7 @@ Spikes and results so far: [phase0-findings.md](phase0-findings.md).
 - [ ] Restore-while-running policy (see risk 2).
 - [ ] Auto-backup: watch save files (`notify`, debounced) plus a backup when the game exits (process watching).
 - [ ] Retention per kind (e.g. last 20 auto, last 10 quick); never prune manual saves.
-- [ ] Cheap integrity checks: cache hashes or compute on demand instead of on every listing.
+- [x] Cheap integrity checks: cache hashes or compute on demand instead of on every listing. (Done in Phase 1: listing never hashes; `show-snapshot` and restore verify.)
 
 ## Phase 4: Desktop app (rebuild `saveui`)
 
@@ -61,7 +65,7 @@ Spikes and results so far: [phase0-findings.md](phase0-findings.md).
 ## Phase 5: CLI parity
 
 - [ ] `quicksave`, `quickload`, `label`, `prune` commands.
-- [ ] Expose `--config` / `--backup-root`.
+- [x] Expose `--config` / `--backup-root`. (Done in Phase 1.)
 - [ ] Human-readable output for `detect`.
 
 ## Phase 6: Release engineering

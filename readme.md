@@ -15,6 +15,7 @@ All on Steam, on Windows and on Linux through Proton:
 | Game | Slug | Steam app ID |
 | --- | --- | --- |
 | Dark Souls Remastered | `ds1r` | 570940 |
+| Dark Souls II | `ds2` | 236430 |
 | Dark Souls II: Scholar of the First Sin | `ds2-sotfs` | 335300 |
 | Dark Souls III | `ds3` | 374320 |
 | Sekiro: Shadows Die Twice | `sekiro` | 814380 |
@@ -23,7 +24,7 @@ All on Steam, on Windows and on Linux through Proton:
 | Elden Ring Nightreign (including Seamless Co-op `.co2` saves) | `nightreign` | 2622380 |
 | Lies of P | `lies-of-p` | 1627720 |
 
-Save paths, file names, process names and how sure we are of each are in [docs/game-saves.md](docs/game-saves.md). Only Elden Ring has been tried on a real install so far. Other games can be added, or the built-in entries changed, with a [manifest override file](#game-manifest-override).
+Save paths, file names, process names and how sure we are of each are in [docs/game-saves.md](docs/game-saves.md). Beta testing on Windows covered Elden Ring, DS2 SotFS, DS3 and Sekiro; the others haven't been tried on a real install yet. Other games can be added, or the built-in entries changed, with a [manifest override file](#game-manifest-override).
 
 ## Workspace
 

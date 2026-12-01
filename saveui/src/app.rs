@@ -5,7 +5,7 @@ use crate::{
     app_config::{AppSettings, ConfigFile, EditableConfig},
     autostart,
     hotkeys::Hotkeys,
-    hub::{AutoStatus, Hub, HubCommand, LogLevel, QuickAction},
+    hub::{AutoStatus, Hub, HubCommand, LogEntry, LogLevel, QuickAction},
     jobs::{Done, Job, Jobs, PlanKey},
 };
 use eframe::egui::{self, Color32, RichText};
@@ -453,9 +453,30 @@ impl SaveUiApp {
     }
 
     fn log_panel(&mut self, ui: &mut egui::Ui) {
+        let log = self.deps.hub.state.lock().unwrap().log.clone();
         ui.horizontal(|ui| {
             ui.strong("Activity");
             ui.label(RichText::new(&self.status).weak());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let log_file = savecore::Environment::from_process()
+                    .data_dir
+                    .map(|dir| dir.join(crate::LOG_FILE_NAME));
+                if let Some(path) = log_file
+                    && ui
+                        .small_button("Show log file")
+                        .on_hover_text(path.as_str())
+                        .clicked()
+                {
+                    reveal(&path);
+                }
+                if ui
+                    .small_button("Copy")
+                    .on_hover_text("Copy the activity shown here")
+                    .clicked()
+                {
+                    ui.ctx().copy_text(log_text(&log));
+                }
+            });
         });
         if let Some(error) = self.error.clone() {
             ui.horizontal(|ui| {
@@ -465,20 +486,36 @@ impl SaveUiApp {
                 }
             });
         }
-        let log = self.deps.hub.state.lock().unwrap().log.clone();
         egui::ScrollArea::vertical()
             .id_salt("log")
             .stick_to_bottom(true)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for entry in &log {
+                // One label for the whole log, so a drag selects across
+                // lines and Ctrl+C copies them.
+                let mut job = egui::text::LayoutJob::default();
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                for (i, entry) in log.iter().enumerate() {
                     let color = match entry.level {
                         LogLevel::Info => ui.visuals().text_color(),
                         LogLevel::Warning => AMBER,
                         LogLevel::Error => RED,
                     };
-                    ui.label(RichText::new(format!("{}  {}", entry.time, entry.text)).color(color));
+                    let newline = if i + 1 < log.len() { "\n" } else { "" };
+                    job.append(
+                        &format!("{}  {}{newline}", entry.time, entry.text),
+                        0.0,
+                        egui::TextFormat::simple(font.clone(), color),
+                    );
                 }
+                job.wrap.max_width = ui.available_width();
+                ui.add(egui::Label::new(job).selectable(true))
+                    .context_menu(|ui| {
+                        if ui.button("Copy all").clicked() {
+                            ui.ctx().copy_text(log_text(&log));
+                            ui.close();
+                        }
+                    });
             });
     }
 
@@ -490,15 +527,30 @@ impl SaveUiApp {
             return;
         }
         let settings = self.settings();
-        let auto = self.deps.hub.state.lock().unwrap().auto.clone();
+        let (auto, running) = {
+            let state = self.deps.hub.state.lock().unwrap();
+            (state.auto.clone(), state.running.clone())
+        };
         let games = self.games.clone();
         for game in games {
             let selected = self.selected_game.as_deref() == Some(&game.slug);
-            let response = ui.selectable_label(selected, RichText::new(&game.name).strong());
+            let is_running = running.contains(&game.slug);
+            let mut name = RichText::new(&game.name).strong();
+            if is_running && !selected {
+                name = name.color(GREEN);
+            }
+            let response = ui.selectable_label(selected, name);
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
-                if !game.activity_warnings.is_empty() {
-                    ui.colored_label(GREEN, "running");
+                if is_running {
+                    ui.label(
+                        RichText::new("RUNNING")
+                            .small()
+                            .strong()
+                            .color(Color32::BLACK)
+                            .background_color(GREEN),
+                    )
+                    .on_hover_text("Hotkeys act on this game while it's the only one running.");
                 }
                 if settings.active_game.as_deref() == Some(&game.slug) {
                     ui.label(RichText::new("hotkey target").weak());
@@ -573,7 +625,7 @@ impl SaveUiApp {
             .map(|candidate| candidate.path.clone());
         ui.label(
             RichText::new(match &save_dir {
-                Some(dir) => format!("Saves: {dir}"),
+                Some(dir) => format!("Saves: {}", display_path(dir)),
                 None => "No save folder found yet; play until the game saves once.".into(),
             })
             .weak(),
@@ -803,7 +855,14 @@ impl SaveUiApp {
     }
 
     fn restore_section(&mut self, ui: &mut egui::Ui, game: &DetectGame, summary: &SnapshotSummary) {
-        let running = !game.activity_warnings.is_empty();
+        let running = self
+            .deps
+            .hub
+            .state
+            .lock()
+            .unwrap()
+            .running
+            .contains(&game.slug);
         let key = PlanKey {
             game: game.slug.clone(),
             snapshot: summary.id.clone(),
@@ -966,7 +1025,10 @@ impl SaveUiApp {
             ui.label(RichText::new("Examples: F5, Ctrl+F9, Alt+Shift+KeyQ. On Wayland desktops with a shortcut portal, you may also need to confirm or bind them in the desktop's settings.").weak());
             ui.end_row();
             ui.label("Notifications");
-            ui.checkbox(&mut config.app.notifications, "after quicksave and quickload");
+            ui.vertical(|ui| {
+                ui.checkbox(&mut config.app.notifications, "after quicksave and quickload");
+                ui.checkbox(&mut config.app.sounds, "play a sound too (fullscreen games hide notifications)");
+            });
             ui.end_row();
             ui.label("Window");
             ui.vertical(|ui| {
@@ -1053,9 +1115,71 @@ fn kind_name(snapshot: &SnapshotSummary) -> &'static str {
     }
 }
 
+/// A path the way the platform writes it: on Windows, backslashes only
+/// (paths are built from templates with `/`, which Windows accepts but
+/// looks broken), with doubled separators collapsed.
+fn display_path(path: &str) -> String {
+    if cfg!(windows) {
+        windows_path(path)
+    } else {
+        path.to_string()
+    }
+}
+
+fn windows_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        let c = if c == '/' { '\\' } else { c };
+        // Keep a leading `\\` (a network path); collapse any other double.
+        if c == '\\' && out.ends_with('\\') && out.len() > 1 {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn log_text(log: &[LogEntry]) -> String {
+    log.iter()
+        .map(|entry| format!("{}  {}", entry.time, entry.text))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Shows `path` in the system file manager.
+fn reveal(path: &camino::Utf8Path) {
+    #[cfg(windows)]
+    let result = std::process::Command::new("explorer")
+        .arg(format!("/select,{}", path.as_str().replace('/', "\\")))
+        .spawn();
+    #[cfg(not(windows))]
+    let result = std::process::Command::new("xdg-open")
+        .arg(path.parent().unwrap_or(path).as_str())
+        .spawn();
+    if let Err(error) = result {
+        eprintln!("can't open the file manager: {error}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_paths_use_backslashes_only() {
+        assert_eq!(
+            windows_path(r"G://SteamLibrary\steamapps/common\Lies of P/LiesofP"),
+            r"G:\SteamLibrary\steamapps\common\Lies of P\LiesofP"
+        );
+        assert_eq!(
+            windows_path(r"C:\Users\aaron/Documents/NBGI"),
+            r"C:\Users\aaron\Documents\NBGI"
+        );
+        assert_eq!(
+            windows_path(r"\\server\share/saves"),
+            r"\\server\share\saves"
+        );
+    }
 
     fn summary(kind: Option<SnapshotKind>) -> SnapshotSummary {
         SnapshotSummary {

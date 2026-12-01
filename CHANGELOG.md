@@ -4,6 +4,21 @@ All notable changes to Soft Souls Saver are recorded here. The format follows [K
 
 ## [Unreleased]
 
+Fixes from beta testing on Windows.
+
+### Added
+- Dark Souls II (the original release, `ds2`). It shares its save folder and executable name with Scholar of the First Sin; save file patterns and the install folder keep them apart.
+- A sound after each quicksave and quickload (setting: `sounds`), since Windows holds notifications back during fullscreen games.
+- The activity log is saved to `saveui.log` in the data folder, can be selected and copied, and has **Copy** and **Show log file** buttons.
+- Running games are marked in the game list (a green name and a RUNNING tag), checked every 2 seconds instead of only on Refresh.
+
+### Fixed
+- Hotkeys didn't fire while Dark Souls III or Sekiro had focus on Windows. A low-level keyboard hook now catches them alongside the registered hotkeys.
+- Dark Souls Remastered saves weren't found when Documents is redirected (for example to OneDrive): `%Documents%` now comes from Windows' known folder.
+- Copying didn't work anywhere in the app (the clipboard feature wasn't built in). The activity log also has a right-click **Copy all**.
+- Lies of P wasn't detected as running: its process is `LOP-Win64-Shipping.exe`.
+- Process hints may include folders (`Dark Souls II/Game/DarkSoulsII.exe`), matched against the end of the process's full path.
+
 ## [0.1.0-beta.1] - 2026-11-29
 
 First public release (beta). Everything below is new.

@@ -2,7 +2,7 @@
 
 Soft Souls Saver backs up your saves and turns them into practice checkpoints: quicksave before a boss, quickload after you die, without touching files by hand. It works with these Steam games on Windows and on Linux through Proton:
 
-Dark Souls Remastered, Dark Souls II: Scholar of the First Sin, Dark Souls III, Sekiro, Elden Ring (including Seamless Co-op), Armored Core VI, Elden Ring Nightreign and Lies of P.
+Dark Souls Remastered, Dark Souls II, Dark Souls II: Scholar of the First Sin, Dark Souls III, Sekiro, Elden Ring (including Seamless Co-op), Armored Core VI, Elden Ring Nightreign and Lies of P.
 
 The app is `saveui`. A command-line tool, `savectl`, does everything the app does and suits scripts and desktop keybindings.
 
@@ -31,7 +31,7 @@ The app needs an X11 or Wayland desktop. It runs on any recent distribution (bui
 
 ## First run
 
-The app finds your Steam libraries and lists the supported games you have installed. Select one: the header shows where its saves are. If it says no save folder exists yet, start the game and play until it saves once.
+The app finds your Steam libraries and lists the supported games you have installed. Select one: the header shows where its saves are. A game that's running has a green name and a **RUNNING** tag. If it says no save folder exists yet, start the game and play until it saves once.
 
 If you use more than one Steam account on this computer, pick the account in the game's header; backups and quickloads then use that account's saves.
 
@@ -50,7 +50,7 @@ FromSoft games read your save when you continue from the title screen, and write
 
 1. **Quicksave** where you want to come back to, such as in front of the fog wall: press **F5**, the tray menu's **Quicksave**, or the button in the app. You can do this while playing; the copy waits until the game has finished writing.
 2. Fight. When you die (or win and want another go), **quit to the title screen**.
-3. **Quickload**: press **F9**. A notification confirms it.
+3. **Quickload**: press **F9**. A sound and a notification confirm it.
 4. Continue from the title screen. You're back at your quicksave.
 
 The timing matters at step 3. The game reads the save when you continue, and writes its own state back soon after. In Elden Ring, a quickload made at the title screen counts as long as it lands before the "updating save data" message that appears after the online login prompt. If you quickload while in the game, the game will overwrite it.
@@ -91,6 +91,10 @@ While the app runs it takes these keys for itself, so other programs won't see t
   - **sway and other wlroots desktops** have no such service; the XWayland keys above still work in games. To bind keys at the desktop level instead, run the command-line tool, for example in sway's config: `bindsym F5 exec savectl quicksave elden-ring`.
 - **Steam Deck Game Mode** blocks global hotkeys; use desktop mode for practice sessions.
 
+### Windows
+
+Hotkeys work while any game has focus, including Dark Souls III and Sekiro, which block ordinary hotkeys: the app also watches the keyboard directly.
+
 If a key press arrives through more than one of these, it still counts once. The hotkey line at the top of the app shows what's registered; hover over it for details.
 
 ## The tray icon
@@ -101,6 +105,20 @@ Closing the window keeps the app running in the tray, so hotkeys and auto-backup
 - **Linux** needs a tray: KDE has one, waybar needs its `tray` module, and GNOME needs the AppIndicator extension. Without a tray, closing the window quits the app.
 
 Running the app again while it's already running just brings its window forward. In **Settings** you can also start it in the tray, start it when you log in, or make closing the window quit.
+
+## Notifications and sounds
+
+After every quicksave and quickload the app shows a notification and plays a short sound: the default beep when it worked, the error sound when it didn't. Windows holds notifications back while a fullscreen game runs (they wait in the notification center), so in-game the sound is what tells you it worked. Both can be turned off in **Settings**. On Linux the sound needs `canberra-gtk-play` (libcanberra), which most desktops have.
+
+## The activity log
+
+The **Activity** pane lists what the app did. Drag over it to select lines and press **Ctrl+C**, or choose **Copy** (or right-click, **Copy all**) to copy all of it. The app also writes the log to `saveui.log` (**Show log file** opens its folder):
+
+| Linux | Windows |
+| --- | --- |
+| `~/.local/share/soft-souls/saveui.log` | `%LOCALAPPDATA%\soft-souls\data\saveui.log` |
+
+It starts over at 1 MB, keeping the previous one as `saveui.log.old`.
 
 ## Steam Cloud
 
@@ -136,4 +154,4 @@ Add `--json` to any command for machine-readable output. The README has the full
 - **Hotkeys do nothing.** Check the hotkey line at the top of the app. Another program may already use the key: pick another in **Settings**. On Wayland, see [Linux and Wayland](#linux-and-wayland).
 - **A save from another Steam account.** The restore preview warns about it. The game may refuse to load a save that belongs to a different account.
 
-Problems and requests: open an issue on the project's GitHub page. Include what `savectl detect` and `savectl show-config` print, which you can trim of anything personal.
+Problems and requests: open an issue on the project's GitHub page. Include `saveui.log` and what `savectl detect` and `savectl show-config` print, which you can trim of anything personal.

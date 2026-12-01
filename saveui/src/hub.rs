@@ -23,11 +23,15 @@ use std::{
 };
 
 const LOG_LIMIT: usize = 200;
+/// The log file starts over (keeping one old copy) past this size.
+const LOG_FILE_LIMIT: u64 = 1024 * 1024;
 
 pub type RepaintHook = Box<dyn Fn() + Send>;
 /// Both hotkey backends can deliver the same key press.
 const DUPLICATE_WINDOW: Duration = Duration::from_millis(400);
 const AUTO_RETRY: Duration = Duration::from_secs(30);
+/// How often the running games are checked, for the window's indicator.
+const RUNNING_POLL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuickAction {
@@ -84,6 +88,9 @@ pub struct HubState {
     pub snapshots_changed: u64,
     pub busy: bool,
     pub stopped: bool,
+    /// Slugs of the supported games running now (checked every
+    /// [`RUNNING_POLL`]).
+    pub running: std::collections::BTreeSet<String>,
 }
 
 /// Cloneable handle: send commands, read state, register a repaint hook.
@@ -93,6 +100,7 @@ pub struct Hub {
     pub state: Arc<Mutex<HubState>>,
     pub settings: Arc<Mutex<AppSettings>>,
     repaint: Arc<Mutex<Option<RepaintHook>>>,
+    log_file: Arc<Mutex<Option<std::fs::File>>>,
 }
 
 impl Hub {
@@ -103,6 +111,7 @@ impl Hub {
             state: Arc::default(),
             settings: Arc::new(Mutex::new(settings)),
             repaint: Arc::default(),
+            log_file: Arc::default(),
         };
         let worker = hub.clone();
         thread::Builder::new()
@@ -135,12 +144,44 @@ impl Hub {
         *self.repaint.lock().unwrap() = repaint;
     }
 
+    /// Also appends the activity log to `path` from now on. When the file
+    /// has grown past [`LOG_FILE_LIMIT`] it moves to `<path>.old` first.
+    pub fn set_log_file(&self, path: &camino::Utf8Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        if std::fs::metadata(path).is_ok_and(|meta| meta.len() > LOG_FILE_LIMIT) {
+            let _ = std::fs::rename(path, format!("{path}.old"));
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
+        *self.log_file.lock().unwrap() = Some(file);
+        Ok(())
+    }
+
     pub fn log(&self, level: LogLevel, text: impl Into<String>) {
+        let now = chrono::Local::now();
+        let text = text.into();
+        if let Some(file) = self.log_file.lock().unwrap().as_mut() {
+            use std::io::Write;
+            let level_name = match level {
+                LogLevel::Info => "info",
+                LogLevel::Warning => "warning",
+                LogLevel::Error => "error",
+            };
+            let _ = writeln!(
+                file,
+                "{} {level_name:<7} {text}",
+                now.format("%Y-%m-%d %H:%M:%S")
+            );
+        }
         let mut state = self.state.lock().unwrap();
         state.log.push(LogEntry {
-            time: chrono::Local::now().format("%H:%M:%S").to_string(),
+            time: now.format("%H:%M:%S").to_string(),
             level,
-            text: text.into(),
+            text,
         });
         let excess = state.log.len().saturating_sub(LOG_LIMIT);
         state.log.drain(..excess);
@@ -170,6 +211,9 @@ struct Worker {
     autos: BTreeMap<String, RunningAuto>,
     failed_autos: BTreeMap<String, Instant>,
     last_quick: Option<(QuickAction, Instant)>,
+    /// Manifests for the running-game check, from the last settings load.
+    manifests: Vec<savecore::GameManifest>,
+    last_running_check: Option<Instant>,
 }
 
 impl Worker {
@@ -178,6 +222,8 @@ impl Worker {
             hub,
             autos: BTreeMap::new(),
             failed_autos: BTreeMap::new(),
+            manifests: Vec::new(),
+            last_running_check: None,
             last_quick: None,
         }
     }
@@ -192,6 +238,7 @@ impl Worker {
             }
             self.drain_auto_events();
             self.retry_failed_autos();
+            self.check_running();
         }
         for (_, auto) in std::mem::take(&mut self.autos) {
             auto.service.stop();
@@ -229,7 +276,11 @@ impl Worker {
             state.busy = false;
             state.snapshots_changed += 1;
         });
-        let notifications = self.settings().notifications;
+        let settings = self.settings();
+        let notifications = settings.notifications;
+        if settings.sounds {
+            notify::sound(outcome.is_ok());
+        }
         match outcome {
             Ok(message) => {
                 self.hub.log(LogLevel::Info, &message);
@@ -284,8 +335,36 @@ impl Worker {
         }
     }
 
+    fn check_running(&mut self) {
+        if self
+            .last_running_check
+            .is_some_and(|at| at.elapsed() < RUNNING_POLL)
+        {
+            return;
+        }
+        self.last_running_check = Some(Instant::now());
+        let provider = savecore::process::PlatformProcessProvider;
+        let Ok(activity) = savecore::process::check_game_activity(&self.manifests, None, &provider)
+        else {
+            return;
+        };
+        let running = activity
+            .games
+            .into_iter()
+            .filter(|game| !game.running_processes.is_empty())
+            .map(|game| game.game_slug)
+            .collect();
+        if self.hub.state.lock().unwrap().running != running {
+            self.hub.update(|state| state.running = running);
+        }
+    }
+
     fn reload(&mut self) {
         let ctx = Context::load(SettingsOverrides::default());
+        if let Ok(ctx) = &ctx {
+            self.manifests = ctx.manifests().to_vec();
+            self.last_running_check = None;
+        }
         let path = ctx
             .as_ref()
             .ok()
@@ -461,6 +540,36 @@ fn choose_target(running: &[String], active: Option<&str>) -> anyhow::Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_file_gets_every_entry_and_rolls_over_when_large() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("logs/saveui.log")).unwrap();
+        let hub = Hub {
+            commands: mpsc::channel().0,
+            state: Arc::default(),
+            settings: Arc::default(),
+            repaint: Arc::default(),
+            log_file: Arc::default(),
+        };
+        hub.set_log_file(&path).unwrap();
+        hub.log(LogLevel::Info, "quicksaved");
+        hub.log(LogLevel::Error, "Quickload failed: no quicksave");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines = text.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].ends_with("info    quicksaved"), "{text}");
+        assert!(
+            lines[1].ends_with("error   Quickload failed: no quicksave"),
+            "{text}"
+        );
+
+        std::fs::write(&path, vec![b'x'; LOG_FILE_LIMIT as usize + 1]).unwrap();
+        hub.set_log_file(&path).unwrap();
+        hub.log(LogLevel::Info, "fresh");
+        assert!(std::fs::read_to_string(&path).unwrap().ends_with("fresh\n"));
+        assert!(std::fs::metadata(format!("{path}.old")).unwrap().len() > LOG_FILE_LIMIT);
+    }
 
     fn games(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()

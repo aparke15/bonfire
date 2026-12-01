@@ -54,6 +54,9 @@ pub struct SnapshotMetadata {
     pub label: Option<String>,
     #[serde(default)]
     pub notes: Option<String>,
+    /// The folder (see [`crate::folders`]) the snapshot is filed in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     pub steam_id64: Option<String>,
     /// The save directory the files were copied from (informational).
     pub source_path: String,
@@ -173,6 +176,7 @@ pub(crate) fn summarize(
         created_at: metadata.as_ref().map(|meta| meta.created_at.clone()),
         kind: metadata.as_ref().map(|meta| meta.kind),
         label: metadata.as_ref().and_then(|meta| meta.label.clone()),
+        folder: metadata.as_ref().and_then(|meta| meta.folder.clone()),
         steam_id64: metadata.as_ref().and_then(|meta| meta.steam_id64.clone()),
         file_count: metadata.as_ref().map(|meta| meta.files.len()),
         archive_size,
@@ -242,16 +246,27 @@ pub(crate) fn set_label(
     reference: &str,
     label: Option<&str>,
 ) -> anyhow::Result<(SnapshotSummary, SnapshotMetadata)> {
+    update_metadata(backup_root, reference, |metadata| {
+        metadata.label = label
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(str::to_string);
+    })
+}
+
+/// Loads a snapshot's metadata, applies `change` and writes it back.
+pub(crate) fn update_metadata(
+    backup_root: &Utf8Path,
+    reference: &str,
+    change: impl FnOnce(&mut SnapshotMetadata),
+) -> anyhow::Result<(SnapshotSummary, SnapshotMetadata)> {
     let mut snapshot = load(backup_root, reference)?;
     let dir = snapshot
         .archive_path
         .parent()
         .context("snapshot archive has no parent directory")?
         .to_path_buf();
-    snapshot.metadata.label = label
-        .map(str::trim)
-        .filter(|label| !label.is_empty())
-        .map(str::to_string);
+    change(&mut snapshot.metadata);
     write_metadata(&dir, &snapshot.metadata)?;
     let (summary, _) = summarize(backup_root, &dir);
     Ok((summary, snapshot.metadata))
@@ -289,6 +304,7 @@ pub(crate) fn resolve_reference(
         && !name.is_empty()
         && !name.contains(['/', '\\'])
         && !game.starts_with('.')
+        && !name.starts_with('.')
     {
         let dir = backup_root.join(game).join(name);
         if dir.is_dir() {

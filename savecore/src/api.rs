@@ -4,8 +4,9 @@
 use crate::{
     backup,
     context::Context,
-    process, quick, resolve, restore, retention,
+    folders, process, quick, resolve, restore, retention,
     snapshot::{self, SnapshotKind},
+    trash,
     types::*,
 };
 use anyhow::Context as _;
@@ -84,6 +85,14 @@ fn prune_after_write(
         false,
     )
     .context("the snapshot was written, but pruning old snapshots failed")?;
+    // Best effort: an old trash entry that can't be deleted now will be
+    // tried again next time.
+    let _ = trash::purge_expired(
+        &settings.backup_root,
+        Some(game_slug),
+        settings.retention.trash_days,
+        chrono::Utc::now(),
+    );
     Ok(removed.into_iter().map(|summary| summary.id).collect())
 }
 
@@ -228,11 +237,126 @@ pub fn prune(ctx: &Context, game_slug: Option<&str>, dry_run: bool) -> anyhow::R
             dry_run,
         )?);
     }
+    let purged_trash = if dry_run {
+        Vec::new()
+    } else {
+        trash::purge_expired(
+            &settings.backup_root,
+            game_slug,
+            settings.retention.trash_days,
+            chrono::Utc::now(),
+        )?
+    };
     Ok(PruneResult {
         dry_run,
         retention: settings.retention,
         removed,
+        purged_trash,
     })
+}
+
+/// Moves a snapshot to its game's trash, where it stays for `[retention]
+/// trash_days`. Deleting the quickload slot makes quickload use the newest
+/// quicksave.
+pub fn delete_snapshot(ctx: &Context, reference: &str) -> anyhow::Result<SnapshotSummary> {
+    let _lock = ctx.lock_backup_root()?;
+    trash::move_to_trash(&ctx.settings().backup_root, reference, chrono::Utc::now())
+}
+
+/// Lists the trash of one game or all, most recently deleted first.
+pub fn list_trash(ctx: &Context, game_slug: Option<&str>) -> anyhow::Result<ListTrashResult> {
+    if let Some(slug) = game_slug {
+        ctx.game(slug)?;
+    }
+    let settings = ctx.settings();
+    Ok(ListTrashResult {
+        backup_root: settings.backup_root.to_string(),
+        trash_days: settings.retention.trash_days,
+        entries: trash::list(
+            &settings.backup_root,
+            game_slug,
+            settings.retention.trash_days,
+        )?,
+    })
+}
+
+/// Moves a snapshot from the trash back into the backup root.
+pub fn restore_from_trash(ctx: &Context, id: &str) -> anyhow::Result<SnapshotSummary> {
+    let _lock = ctx.lock_backup_root()?;
+    trash::restore(&ctx.settings().backup_root, id)
+}
+
+/// Deletes trashed snapshots for good: `ids`, or the whole trash of one game
+/// or all. Returns the IDs deleted.
+pub fn empty_trash(
+    ctx: &Context,
+    game_slug: Option<&str>,
+    ids: Option<&[String]>,
+) -> anyhow::Result<Vec<String>> {
+    if let Some(slug) = game_slug {
+        ctx.game(slug)?;
+    }
+    let _lock = ctx.lock_backup_root()?;
+    trash::delete_forever(&ctx.settings().backup_root, game_slug, ids)
+}
+
+/// A game's folders with their snapshot counts.
+pub fn list_folders(ctx: &Context, game_slug: &str) -> anyhow::Result<ListFoldersResult> {
+    let slug = ctx.game(game_slug)?.manifest.slug.clone();
+    let backup_root = &ctx.settings().backup_root;
+    let folders = folders::list(backup_root, &slug)?
+        .into_iter()
+        .map(|(name, snapshot_count)| FolderInfo {
+            name,
+            snapshot_count,
+        })
+        .collect();
+    let unfiled_count = snapshot::list(backup_root, Some(&slug))?
+        .iter()
+        .filter(|summary| summary.folder.is_none())
+        .count();
+    Ok(ListFoldersResult {
+        game_slug: slug,
+        folders,
+        unfiled_count,
+    })
+}
+
+/// Creates a folder (or finds it, ignoring letter case) and returns its name.
+pub fn create_folder(ctx: &Context, game_slug: &str, name: &str) -> anyhow::Result<String> {
+    let slug = ctx.game(game_slug)?.manifest.slug.clone();
+    let _lock = ctx.lock_backup_root()?;
+    folders::ensure(&ctx.settings().backup_root, &slug, name)
+}
+
+/// Renames a folder, refiling its snapshots; renaming onto an existing
+/// folder merges them. Returns the new name.
+pub fn rename_folder(
+    ctx: &Context,
+    game_slug: &str,
+    from: &str,
+    to: &str,
+) -> anyhow::Result<String> {
+    let slug = ctx.game(game_slug)?.manifest.slug.clone();
+    let _lock = ctx.lock_backup_root()?;
+    folders::rename(&ctx.settings().backup_root, &slug, from, to)
+}
+
+/// Removes a folder; its snapshots stay, unfiled. Returns how many.
+pub fn remove_folder(ctx: &Context, game_slug: &str, name: &str) -> anyhow::Result<usize> {
+    let slug = ctx.game(game_slug)?.manifest.slug.clone();
+    let _lock = ctx.lock_backup_root()?;
+    folders::remove(&ctx.settings().backup_root, &slug, name)
+}
+
+/// Files a snapshot in a folder (created if needed), or with `None` unfiles it.
+pub fn move_snapshot(
+    ctx: &Context,
+    reference: &str,
+    folder: Option<&str>,
+) -> anyhow::Result<SnapshotSummary> {
+    let _lock = ctx.lock_backup_root()?;
+    folders::move_snapshot(&ctx.settings().backup_root, reference, folder)
 }
 
 /// Sets or (with `None` or an empty label) clears a snapshot's label.
@@ -669,8 +793,9 @@ mod tests {
         let safety = result.safety_backup.unwrap();
         let safety_meta = safety.metadata.unwrap();
         assert_eq!(safety_meta.kind, SnapshotKind::Safety);
+        assert_eq!(safety_meta.label, None);
         assert_eq!(
-            safety_meta.label.as_deref(),
+            safety_meta.notes.as_deref(),
             Some(format!("before restoring {}", backup.snapshot_id.unwrap()).as_str())
         );
         let saved = crate::archive::read_entries(
@@ -1145,5 +1270,168 @@ mod tests {
 
         let summary = label_snapshot(&fixture.ctx(), &id, Some("")).unwrap();
         assert_eq!(summary.label, None);
+    }
+
+    fn ids_of(fixture: &Fixture) -> Vec<String> {
+        list_snapshots(&fixture.ctx(), Some("ds3"))
+            .unwrap()
+            .snapshots
+            .into_iter()
+            .map(|snapshot| snapshot.id)
+            .collect()
+    }
+
+    #[test]
+    fn labeled_and_filed_snapshots_are_not_rotated_or_counted() {
+        let fixture = Fixture::ds3();
+        fixture.write_config("[retention]\nquick = 1\n");
+        let labeled = quicksave_with(&fixture, b"one");
+        label_snapshot(&fixture.ctx(), &labeled, Some("before Margit")).unwrap();
+        let filed = quicksave_with(&fixture, b"two");
+        move_snapshot(&fixture.ctx(), &filed, Some("Bosses")).unwrap();
+        let plain_old = quicksave_with(&fixture, b"three");
+        let plain_new = quicksave_with(&fixture, b"four");
+
+        let left = ids_of(&fixture);
+        assert!(left.contains(&labeled) && left.contains(&filed), "{left:?}");
+        assert!(left.contains(&plain_new));
+        assert!(!left.contains(&plain_old), "{left:?}");
+    }
+
+    #[test]
+    fn deleted_snapshots_go_to_the_trash_and_come_back() {
+        let fixture = Fixture::ds3();
+        let first = quicksave_with(&fixture, b"one");
+        let second = quicksave_with(&fixture, b"two");
+
+        // Deleting the quickload slot falls back to the newest quicksave.
+        delete_snapshot(&fixture.ctx(), &second).unwrap();
+        assert_eq!(ids_of(&fixture), std::slice::from_ref(&first));
+        assert_eq!(
+            quick_slots(&fixture.ctx(), "ds3")
+                .unwrap()
+                .current
+                .as_deref(),
+            Some(first.as_str())
+        );
+        let trash = list_trash(&fixture.ctx(), Some("ds3")).unwrap();
+        assert_eq!(trash.trash_days, 30);
+        assert_eq!(trash.entries.len(), 1);
+        assert_eq!(trash.entries[0].summary.id, second);
+        assert_eq!(trash.entries[0].summary.kind, Some(SnapshotKind::Quick));
+        assert!(trash.entries[0].expires_at.is_some());
+        // Trashed snapshots can't be restored or used as IDs directly.
+        assert!(plan_restore(&fixture.ctx(), &restore_request(&second)).is_err());
+        assert!(plan_restore(&fixture.ctx(), &restore_request("ds3/.trash")).is_err());
+
+        let restored = restore_from_trash(&fixture.ctx(), &second).unwrap();
+        assert_eq!(restored.id, second);
+        assert_eq!(ids_of(&fixture), [second.clone(), first.clone()]);
+        assert!(list_trash(&fixture.ctx(), None).unwrap().entries.is_empty());
+        let shown = show_snapshot(&fixture.ctx(), &second).unwrap();
+        assert_eq!(shown.snapshot.integrity, SnapshotIntegrity::Verified);
+
+        delete_snapshot(&fixture.ctx(), &first).unwrap();
+        assert!(restore_from_trash(&fixture.ctx(), "ds3/../x").is_err());
+        assert_eq!(
+            empty_trash(&fixture.ctx(), Some("ds3"), None).unwrap(),
+            [first]
+        );
+        assert!(list_trash(&fixture.ctx(), None).unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn trash_past_its_days_is_purged_by_prune() {
+        let fixture = Fixture::ds3();
+        let id = backup(&fixture).snapshot_id.unwrap();
+        delete_snapshot(&fixture.ctx(), &id).unwrap();
+        // Not expired yet.
+        assert!(
+            prune(&fixture.ctx(), None, false)
+                .unwrap()
+                .purged_trash
+                .is_empty()
+        );
+        let root = fixture.backup_root.clone();
+        let purged = crate::trash::purge_expired(
+            &root,
+            None,
+            30,
+            chrono::Utc::now() + chrono::Duration::days(31),
+        )
+        .unwrap();
+        assert_eq!(purged, [id]);
+        // 0 days keeps trash forever.
+        let id = backup(&fixture).snapshot_id.unwrap();
+        delete_snapshot(&fixture.ctx(), &id).unwrap();
+        let far = chrono::Utc::now() + chrono::Duration::days(10_000);
+        assert!(
+            crate::trash::purge_expired(&root, None, 0, far)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn folders_can_be_created_renamed_merged_and_removed() {
+        let fixture = Fixture::ds3();
+        let ctx = fixture.ctx();
+        assert_eq!(create_folder(&ctx, "ds3", " Bosses ").unwrap(), "Bosses");
+        create_folder(&ctx, "ds3", "Empty").unwrap();
+        let a = backup(&fixture).snapshot_id.unwrap();
+        let b = backup_game(
+            &fixture.ctx(),
+            &BackupRequest {
+                game_slug: "ds3".into(),
+                folder: Some("bosses".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .snapshot_id
+        .unwrap();
+        move_snapshot(&ctx, &a, Some("Any%")).unwrap();
+
+        let names = |ctx: &Context| {
+            list_folders(ctx, "ds3")
+                .unwrap()
+                .folders
+                .into_iter()
+                .map(|folder| (folder.name, folder.snapshot_count))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(&ctx),
+            [
+                ("Bosses".to_string(), 1),
+                ("Empty".to_string(), 0),
+                ("Any%".to_string(), 1)
+            ]
+        );
+        assert_eq!(list_folders(&ctx, "ds3").unwrap().unfiled_count, 0);
+        // The archive is untouched by refiling.
+        let shown = show_snapshot(&ctx, &a).unwrap();
+        assert_eq!(shown.snapshot.integrity, SnapshotIntegrity::Verified);
+        assert_eq!(shown.snapshot.folder.as_deref(), Some("Any%"));
+
+        assert_eq!(
+            rename_folder(&ctx, "ds3", "any%", "Speedruns").unwrap(),
+            "Speedruns"
+        );
+        // Renaming onto an existing folder merges.
+        assert_eq!(
+            rename_folder(&ctx, "ds3", "Speedruns", "BOSSES").unwrap(),
+            "Bosses"
+        );
+        assert_eq!(
+            names(&ctx),
+            [("Bosses".to_string(), 2), ("Empty".to_string(), 0)]
+        );
+        assert_eq!(remove_folder(&ctx, "ds3", "Bosses").unwrap(), 2);
+        assert_eq!(names(&ctx), [("Empty".to_string(), 0)]);
+        assert_eq!(ids_of(&fixture).len(), 2);
+        assert!(show_snapshot(&ctx, &b).unwrap().snapshot.folder.is_none());
+        assert!(create_folder(&ctx, "ds3", "a/b").is_err());
+        assert!(remove_folder(&ctx, "ds3", "missing").is_err());
     }
 }

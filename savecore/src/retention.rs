@@ -1,8 +1,9 @@
 //! Pruning old automatic snapshots.
 //!
 //! Per game, the newest `[retention]` count of each automatic kind (quick,
-//! auto, safety) is kept and older ones are deleted. Never deleted: manual
-//! snapshots, the current quicksave (whatever its kind), and anything whose
+//! auto, safety) is kept and older ones are deleted. Never deleted, and not
+//! counted: manual snapshots, labeled snapshots, snapshots filed in a
+//! folder, the current quicksave (whatever its kind), and anything whose
 //! metadata can't be read (incomplete or from another version).
 
 use crate::{
@@ -29,9 +30,18 @@ pub(crate) fn prune(
     let mut seen = HashMap::<SnapshotKind, usize>::new();
     let mut removed = Vec::new();
     for (summary, metadata) in snapshot::list_with_metadata(backup_root, Some(game_slug))? {
-        let Some(kind) = metadata.as_ref().map(|metadata| metadata.kind) else {
+        let Some(metadata) = metadata else {
             continue;
         };
+        let user_label = metadata.label.as_deref().is_some_and(|label| {
+            // Older safety snapshots carried an automatic label.
+            !(metadata.kind == SnapshotKind::Safety
+                && label.starts_with(crate::restore::SAFETY_NOTE_PREFIX))
+        });
+        if user_label || metadata.folder.is_some() {
+            continue;
+        }
+        let kind = metadata.kind;
         let Some(keep) = retention.keep(kind).filter(|_| kinds.contains(&kind)) else {
             continue;
         };

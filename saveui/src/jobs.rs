@@ -6,9 +6,9 @@ use crate::Shared;
 use savecore::{
     Context, SettingsOverrides, api,
     types::{
-        BackupRequest, BackupResult, DetectGamesResult, EffectiveSettingsResult, QuickSelection,
-        QuickSlotsResult, RestorePlanResult, RestoreRequest, RestoreResult, ShowSnapshotResult,
-        SnapshotSummary,
+        BackupRequest, BackupResult, DetectGamesResult, EffectiveSettingsResult, ListFoldersResult,
+        QuickSelection, QuickSlotsResult, RestorePlanResult, RestoreRequest, RestoreResult,
+        ShowSnapshotResult, SnapshotSummary, TrashEntry,
     },
 };
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -46,7 +46,12 @@ pub enum Job {
     Backup {
         game: String,
         label: String,
+        folder: Option<String>,
         steam_id64: Option<String>,
+    },
+    Organize {
+        game: String,
+        action: Organize,
     },
     Plan(PlanKey),
     Restore(PlanKey),
@@ -60,6 +65,45 @@ pub enum Job {
     },
 }
 
+/// Changes to how a game's snapshots are filed, and the trash.
+#[derive(Debug, Clone)]
+pub enum Organize {
+    CreateFolder {
+        name: String,
+    },
+    RenameFolder {
+        from: String,
+        to: String,
+    },
+    RemoveFolder {
+        name: String,
+    },
+    Move {
+        id: String,
+        folder: Option<String>,
+    },
+    Delete {
+        id: String,
+    },
+    RestoreFromTrash {
+        id: String,
+    },
+    /// Permanently deletes these trashed snapshots, or (`None`) the game's
+    /// whole trash.
+    DeleteForever {
+        ids: Option<Vec<String>>,
+    },
+}
+
+/// Everything the snapshot browser shows for one game.
+#[derive(Debug)]
+pub struct GameSnapshots {
+    pub snapshots: Vec<SnapshotSummary>,
+    pub quick: QuickSlotsResult,
+    pub folders: ListFoldersResult,
+    pub trash: Vec<TrashEntry>,
+}
+
 pub type Outcome<T> = Result<T, String>;
 
 // Sent once per job over a channel; boxing the big results buys nothing.
@@ -69,7 +113,7 @@ pub enum Done {
     Refresh(Outcome<(DetectGamesResult, EffectiveSettingsResult)>),
     Snapshots {
         game: String,
-        result: Outcome<(Vec<SnapshotSummary>, QuickSlotsResult)>,
+        result: Outcome<GameSnapshots>,
     },
     Details {
         id: String,
@@ -78,6 +122,11 @@ pub enum Done {
     Backup {
         game: String,
         result: Outcome<BackupResult>,
+    },
+    /// A message for the status line.
+    Organize {
+        game: String,
+        result: Outcome<String>,
     },
     Plan {
         key: PlanKey,
@@ -149,7 +198,14 @@ fn run(job: Job) -> Done {
                     .map_err(text)?
                     .snapshots;
                 let quick = api::quick_slots(&ctx, &game).map_err(text)?;
-                Ok((snapshots, quick))
+                let folders = api::list_folders(&ctx, &game).map_err(text)?;
+                let trash = api::list_trash(&ctx, Some(&game)).map_err(text)?.entries;
+                Ok(GameSnapshots {
+                    snapshots,
+                    quick,
+                    folders,
+                    trash,
+                })
             }),
             game,
         },
@@ -160,6 +216,7 @@ fn run(job: Job) -> Done {
         Job::Backup {
             game,
             label,
+            folder,
             steam_id64,
         } => Done::Backup {
             result: ctx.and_then(|ctx| {
@@ -167,10 +224,15 @@ fn run(job: Job) -> Done {
                     game_slug: game.clone(),
                     steam_id64,
                     label: (!label.trim().is_empty()).then(|| label.trim().to_string()),
+                    folder,
                     ..Default::default()
                 };
                 api::backup_game(&ctx, &request).map_err(text)
             }),
+            game,
+        },
+        Job::Organize { game, action } => Done::Organize {
+            result: ctx.and_then(|ctx| organize(&ctx, &game, action).map_err(text)),
             game,
         },
         Job::Plan(key) => Done::Plan {
@@ -194,6 +256,44 @@ fn run(job: Job) -> Done {
             game,
         },
     }
+}
+
+fn organize(ctx: &Context, game: &str, action: Organize) -> anyhow::Result<String> {
+    Ok(match action {
+        Organize::CreateFolder { name } => {
+            format!(
+                "Folder \"{}\" is ready",
+                api::create_folder(ctx, game, &name)?
+            )
+        }
+        Organize::RenameFolder { from, to } => {
+            let name = api::rename_folder(ctx, game, &from, &to)?;
+            format!("Renamed folder \"{from}\" to \"{name}\"")
+        }
+        Organize::RemoveFolder { name } => {
+            let unfiled = api::remove_folder(ctx, game, &name)?;
+            format!("Removed folder \"{name}\"; {unfiled} snapshot(s) are now unfiled")
+        }
+        Organize::Move { id, folder } => {
+            let summary = api::move_snapshot(ctx, &id, folder.as_deref())?;
+            match summary.folder {
+                Some(folder) => format!("Moved {id} to \"{folder}\""),
+                None => format!("{id} is no longer in a folder"),
+            }
+        }
+        Organize::Delete { id } => {
+            api::delete_snapshot(ctx, &id)?;
+            format!("Moved {id} to the trash")
+        }
+        Organize::RestoreFromTrash { id } => {
+            api::restore_from_trash(ctx, &id)?;
+            format!("Restored {id} from the trash")
+        }
+        Organize::DeleteForever { ids } => {
+            let deleted = api::empty_trash(ctx, Some(game), ids.as_deref())?;
+            format!("Deleted {} snapshot(s) for good", deleted.len())
+        }
+    })
 }
 
 fn text(error: anyhow::Error) -> String {

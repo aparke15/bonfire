@@ -161,6 +161,7 @@ impl ConfigFile {
                 quick: count("quick", defaults.quick),
                 auto: count("auto", defaults.auto),
                 safety: count("safety", defaults.safety),
+                trash_days: count("trash_days", defaults.trash_days),
             },
             app: self.app_settings(),
         }
@@ -192,6 +193,11 @@ impl ConfigFile {
         set(retention, "quick", i64::from(config.retention.quick));
         set(retention, "auto", i64::from(config.retention.auto));
         set(retention, "safety", i64::from(config.retention.safety));
+        set(
+            retention,
+            "trash_days",
+            i64::from(config.retention.trash_days),
+        );
 
         let app = table(&mut self.doc, "app");
         let settings = &config.app;

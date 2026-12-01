@@ -7,10 +7,16 @@ All notable changes to Soft Souls Saver are recorded here. The format follows [K
 Fixes from beta testing on Windows.
 
 ### Added
+- Folders: one level of folders per game to organize snapshots (`savectl folder`, `move`, `backup --folder`, `list-snapshots --folder`; a folder bar in the app). Filing a snapshot never moves its files.
+- Trash: deleting a snapshot (`savectl delete`, **Delete** in the app) moves it to the game's trash, from which it can be restored. Trash older than `[retention] trash_days` (default 30; 0 keeps it) is emptied automatically; `savectl trash empty --yes` or the app's **Empty trash** does it now.
 - Dark Souls II (the original release, `ds2`). It shares its save folder and executable name with Scholar of the First Sin; save file patterns and the install folder keep them apart.
 - A sound after each quicksave and quickload (setting: `sounds`), since Windows holds notifications back during fullscreen games.
 - The activity log is saved to `saveui.log` in the data folder, can be selected and copied, and has **Copy** and **Show log file** buttons.
 - Running games are marked in the game list (a green name and a RUNNING tag), checked every 2 seconds instead of only on Refresh.
+
+### Changed
+- Retention no longer removes labeled snapshots or snapshots in a folder, and doesn't count them toward the limits.
+- Safety snapshots record "before restoring …" in their notes instead of their label, so they still rotate.
 
 ### Fixed
 - Hotkeys didn't fire while Dark Souls III or Sekiro had focus on Windows. A low-level keyboard hook now catches them alongside the registered hotkeys.

@@ -67,7 +67,24 @@ Every quickload first keeps the save it replaces as a *safety* snapshot, unless 
 
 Only the save files are restored. Anything else in the save folder, such as Steam's `steam_autocloud.vdf` or graphics settings, is left as it is.
 
-How many quick, auto and safety snapshots to keep is in **Settings** (0 keeps all of them).
+How many quick, auto and safety snapshots to keep is in **Settings** (0 keeps all of them). Older ones are deleted as new ones arrive, except snapshots you've labeled or filed in a folder: those are kept until you delete them.
+
+## Folders
+
+Folders group a game's snapshots, for example "Bosses", "Any%" or "Co-op". They sit above the snapshot list:
+
+- Type a name next to **Add folder** to make one.
+- Click a folder to see only its snapshots. **Back up now** while viewing a folder puts the backup into it. **Unfiled** shows snapshots in no folder, and **All** shows everything.
+- To move a snapshot, select it and pick a folder under **Folder** in its details.
+- While viewing a folder you can rename or remove it. Removing a folder keeps its snapshots; they become unfiled. Renaming a folder onto the name of another merges the two.
+
+Filed snapshots are never rotated out, so a quicksave you move into a folder stays.
+
+## Deleting and the trash
+
+**Delete** in a snapshot's details moves it to the game's **Trash**. From there, select it and choose **Restore from trash** to put it back exactly as it was. Snapshots stay in the trash for 30 days (change this under **Settings → Trash**; 0 keeps them until you empty the trash) and are then deleted for good. **Delete for good** and **Empty trash** do it sooner, after you tick that you understand it can't be undone.
+
+Deleting the snapshot quickload would restore makes quickload use the newest quicksave instead.
 
 ## Hotkeys
 
@@ -135,8 +152,13 @@ savectl detect                          # installed games and save folders
 savectl quicksave elden-ring
 savectl quickload elden-ring
 savectl quick elden-ring --older        # step the quickload slot back
-savectl backup elden-ring --label "before Margit"
-savectl list-snapshots elden-ring
+savectl backup elden-ring --label "before Margit" --folder Bosses
+savectl list-snapshots elden-ring --folder Bosses
+savectl move elden-ring/<timestamp> Bosses   # file a snapshot (omit the folder to unfile it)
+savectl folder list elden-ring
+savectl delete elden-ring/<timestamp>        # to the trash
+savectl trash list
+savectl trash restore elden-ring/<timestamp>
 savectl restore elden-ring elden-ring/<timestamp>
 savectl watch elden-ring                # auto-backup in the foreground
 savectl --help

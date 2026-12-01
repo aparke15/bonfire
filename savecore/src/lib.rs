@@ -5,6 +5,7 @@ pub mod archive;
 mod backup;
 pub mod config;
 pub mod context;
+pub mod folders;
 pub mod lock;
 pub mod manifest;
 pub mod process;
@@ -15,6 +16,7 @@ mod retention;
 pub mod snapshot;
 pub mod stable;
 pub mod steam;
+mod trash;
 pub mod types;
 pub mod watch;
 

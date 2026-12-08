@@ -115,7 +115,7 @@ pub fn quicksave(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quicks
         .snapshot_id
         .as_deref()
         .context("quicksave was not written to the backup root")?;
-    quick::set_current(&ctx.settings().backup_root, &SnapshotId::parse(id)?)?;
+    quick::set_current(&ctx.snapshots(), &SnapshotId::parse(id)?)?;
     let pruned = prune_after_write(ctx, &request.game_slug, SnapshotKind::Quick)?;
     Ok(QuicksaveResult { backup, pruned })
 }
@@ -128,14 +128,14 @@ pub fn quicksave(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quicks
 pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<QuickloadResult> {
     ctx.game(&request.game_slug)?;
     let _lock = ctx.lock_backup_root()?;
-    let backup_root = &ctx.settings().backup_root;
-    let snapshot_id = quick::current(backup_root, &request.game_slug)?.with_context(|| {
+    let store = ctx.snapshots();
+    let snapshot_id = quick::current(&store, &request.game_slug)?.with_context(|| {
         format!(
             "no quicksave for {} yet; quicksave first",
             request.game_slug
         )
     })?;
-    let loaded = ctx.snapshots().load(&snapshot_id).with_context(|| {
+    let loaded = store.load(&snapshot_id).with_context(|| {
         format!("the current quicksave {snapshot_id} can't be used; quicksave or select another")
     })?;
     let snapshot_id = snapshot_id.to_string();
@@ -158,11 +158,11 @@ pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quickl
 /// The game's quicksaves and which one quickload restores.
 pub fn quick_slots(ctx: &Context, game_slug: &str) -> anyhow::Result<QuickSlotsResult> {
     ctx.game(game_slug)?;
-    let backup_root = &ctx.settings().backup_root;
+    let store = ctx.snapshots();
     Ok(QuickSlotsResult {
         game_slug: game_slug.to_string(),
-        current: quick::current(backup_root, game_slug)?.map(|id| id.to_string()),
-        quicksaves: quick::quicksaves(backup_root, game_slug)?
+        current: quick::current(&store, game_slug)?.map(|id| id.to_string()),
+        quicksaves: quick::quicksaves(&store, game_slug)?
             .into_iter()
             .map(|entry| entry.summary)
             .collect(),
@@ -178,9 +178,9 @@ pub fn select_quick(
 ) -> anyhow::Result<QuickSlotsResult> {
     ctx.game(game_slug)?;
     let _lock = ctx.lock_backup_root()?;
-    let backup_root = &ctx.settings().backup_root;
-    let id = quick::resolve_selection(backup_root, game_slug, selection)?;
-    quick::set_current(backup_root, &id)?;
+    let store = ctx.snapshots();
+    let id = quick::resolve_selection(&store, game_slug, selection)?;
+    quick::set_current(&store, &id)?;
     quick_slots(ctx, game_slug)
 }
 
@@ -312,8 +312,7 @@ pub fn empty_trash(
 /// A game's folders with their snapshot counts.
 pub fn list_folders(ctx: &Context, game_slug: &str) -> anyhow::Result<ListFoldersResult> {
     let slug = ctx.game(game_slug)?.manifest.slug.clone();
-    let backup_root = &ctx.settings().backup_root;
-    let folders = folders::list(backup_root, &slug)?
+    let folders = folders::list(&ctx.snapshots(), &slug)?
         .into_iter()
         .map(|(name, snapshot_count)| FolderInfo {
             name,
@@ -337,7 +336,7 @@ pub fn list_folders(ctx: &Context, game_slug: &str) -> anyhow::Result<ListFolder
 pub fn create_folder(ctx: &Context, game_slug: &str, name: &str) -> anyhow::Result<String> {
     let slug = ctx.game(game_slug)?.manifest.slug.clone();
     let _lock = ctx.lock_backup_root()?;
-    folders::ensure(&ctx.settings().backup_root, &slug, name)
+    folders::ensure(&ctx.snapshots(), &slug, name)
 }
 
 /// Renames a folder, refiling its snapshots; renaming onto an existing
@@ -350,14 +349,14 @@ pub fn rename_folder(
 ) -> anyhow::Result<String> {
     let slug = ctx.game(game_slug)?.manifest.slug.clone();
     let _lock = ctx.lock_backup_root()?;
-    folders::rename(&ctx.settings().backup_root, &slug, from, to)
+    folders::rename(&ctx.snapshots(), &slug, from, to)
 }
 
 /// Removes a folder; its snapshots stay, unfiled. Returns how many.
 pub fn remove_folder(ctx: &Context, game_slug: &str, name: &str) -> anyhow::Result<usize> {
     let slug = ctx.game(game_slug)?.manifest.slug.clone();
     let _lock = ctx.lock_backup_root()?;
-    folders::remove(&ctx.settings().backup_root, &slug, name)
+    folders::remove(&ctx.snapshots(), &slug, name)
 }
 
 /// Files a snapshot in a folder (created if needed), or with `None` unfiles it.
@@ -368,7 +367,7 @@ pub fn move_snapshot(
 ) -> anyhow::Result<SnapshotSummary> {
     let id = SnapshotId::parse(id)?;
     let _lock = ctx.lock_backup_root()?;
-    folders::move_snapshot(&ctx.settings().backup_root, &id, folder)
+    folders::move_snapshot(&ctx.snapshots(), &id, folder)
 }
 
 /// Sets or (with `None` or an empty label) clears a snapshot's label.

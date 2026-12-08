@@ -27,10 +27,11 @@ pub(crate) fn prune(
     kinds: &[SnapshotKind],
     dry_run: bool,
 ) -> anyhow::Result<Vec<SnapshotSummary>> {
-    let protected = quick::current(backup_root, game_slug)?;
+    let store = SnapshotStore::new(backup_root);
+    let protected = quick::current(&store, game_slug)?;
     let mut seen = HashMap::<SnapshotKind, usize>::new();
     let mut removed = Vec::new();
-    for entry in SnapshotStore::new(backup_root).list(Some(game_slug), Location::Live)? {
+    for entry in store.list(Some(game_slug), Location::Live)? {
         let (summary, Some(metadata)) = (entry.summary, entry.metadata) else {
             continue;
         };

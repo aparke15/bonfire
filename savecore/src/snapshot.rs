@@ -8,12 +8,12 @@
 
 use crate::{
     archive,
-    store::SnapshotId,
+    stable::FileContents,
+    store::{SnapshotId, sidecar},
     types::{SnapshotIntegrity, SnapshotSummary, SnapshotWarning},
 };
-use anyhow::{Context as _, bail};
+use anyhow::bail;
 use camino::{Utf8Path, Utf8PathBuf};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::{fs, io};
 
@@ -75,39 +75,24 @@ pub(crate) struct LoadedSnapshot {
     pub archive_path: Utf8PathBuf,
 }
 
-/// Creates a fresh, uniquely named snapshot directory for `game_slug`.
-pub(crate) fn create_snapshot_dir(
-    backup_root: &Utf8Path,
-    game_slug: &str,
-    now: DateTime<Utc>,
-) -> anyhow::Result<Utf8PathBuf> {
-    let game_dir = backup_root.join(game_slug);
-    fs::create_dir_all(&game_dir).with_context(|| format!("failed to create {game_dir}"))?;
-    let base = now.format("%Y%m%dT%H%M%S%.3fZ").to_string();
-    for attempt in 0..100 {
-        let name = if attempt == 0 {
-            base.clone()
-        } else {
-            // Zero-padded so names sort in creation order as strings.
-            format!("{base}-{attempt:02}")
-        };
-        let dir = game_dir.join(name);
-        match fs::create_dir(&dir) {
-            Ok(()) => return Ok(dir),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error).with_context(|| format!("failed to create {dir}")),
-        }
-    }
-    bail!("could not find a free snapshot directory name under {game_dir}")
+/// Writes a complete snapshot into the empty directory `dir`: the payload
+/// first, then `metadata.json` last, with the payload's checksum filled in.
+/// Returns the metadata as written.
+pub(crate) fn write(
+    dir: &Utf8Path,
+    contents: &FileContents,
+    mut metadata: SnapshotMetadata,
+) -> anyhow::Result<SnapshotMetadata> {
+    let archive_path = dir.join(PAYLOAD_FILE);
+    archive::write(&archive_path, contents)?;
+    metadata.archive_sha256 = archive::sha256_file(&archive_path)?;
+    write_metadata(dir, &metadata)?;
+    Ok(metadata)
 }
 
+/// Replaces the snapshot's `metadata.json` atomically.
 pub(crate) fn write_metadata(dir: &Utf8Path, metadata: &SnapshotMetadata) -> anyhow::Result<()> {
-    let path = dir.join(METADATA_FILE);
-    let partial = dir.join(format!("{METADATA_FILE}.partial"));
-    fs::write(&partial, serde_json::to_vec_pretty(metadata)?)
-        .with_context(|| format!("failed to write {partial}"))?;
-    fs::rename(&partial, &path).with_context(|| format!("failed to move {partial} into place"))?;
-    Ok(())
+    sidecar::write_json(&dir.join(METADATA_FILE), metadata)
 }
 
 fn read_metadata(dir: &Utf8Path) -> Result<SnapshotMetadata, SnapshotWarning> {
@@ -238,24 +223,6 @@ pub(crate) fn loose_dir(path: &Utf8Path) -> Option<Utf8PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn snapshot_dirs_are_unique_within_the_same_millisecond() {
-        let root = crate::test_support::temp_dir();
-        let now = Utc::now();
-        let first = create_snapshot_dir(&root, "ds3", now).unwrap();
-        let mut dirs = vec![first];
-        for _ in 0..11 {
-            dirs.push(create_snapshot_dir(&root, "ds3", now).unwrap());
-        }
-        assert!(dirs[1].as_str().ends_with("-01"));
-        // String order (which listing and quicksave stepping use) is
-        // creation order, past the tenth same-millisecond snapshot too.
-        let mut sorted = dirs.clone();
-        sorted.sort();
-        sorted.dedup();
-        assert_eq!(sorted, dirs);
-    }
 
     #[test]
     fn unversioned_metadata_is_reported_not_parsed() {

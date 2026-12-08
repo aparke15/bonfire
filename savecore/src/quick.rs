@@ -16,69 +16,64 @@
 
 use crate::{
     snapshot::SnapshotKind,
-    store::{Location, SnapshotId, SnapshotRef, SnapshotStore, StoredSnapshot},
+    store::{Location, Sidecar, SnapshotId, SnapshotRef, SnapshotStore, StoredSnapshot},
     types::QuickSelection,
 };
 use anyhow::{Context as _, bail};
-use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
-use std::{fs, io};
 
-pub const POINTER_FILE: &str = "quick.json";
-const POINTER_VERSION: u32 = 1;
-
+/// `quick.json`.
 #[derive(Debug, Serialize, Deserialize)]
 struct Pointer {
-    format_version: u32,
+    /// The current snapshot's name; its game is the pointer's.
     current: String,
 }
 
-fn pointer_path(backup_root: &Utf8Path, game_slug: &str) -> Utf8PathBuf {
-    backup_root.join(game_slug).join(POINTER_FILE)
+impl Sidecar for Pointer {
+    const FILE_NAME: &'static str = "quick.json";
+    const FORMAT_VERSION: u32 = 1;
 }
 
+const REPLACE_HINT: &str = "quicksave or select a quicksave to replace it";
+
 /// The snapshot ID the pointer file names, if there is one.
-fn read_pointer(backup_root: &Utf8Path, game_slug: &str) -> anyhow::Result<Option<SnapshotId>> {
-    let path = pointer_path(backup_root, game_slug);
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).with_context(|| format!("failed to read {path}")),
+fn read_pointer(store: &SnapshotStore<'_>, game_slug: &str) -> anyhow::Result<Option<SnapshotId>> {
+    let Some(pointer) = store
+        .read_sidecar::<Pointer>(game_slug)
+        .context(REPLACE_HINT)?
+    else {
+        return Ok(None);
     };
-    let pointer: Pointer = serde_json::from_slice(&bytes).with_context(|| {
-        format!("{path} is unreadable; quicksave or select a quicksave to replace it")
-    })?;
-    match SnapshotId::new(game_slug, &pointer.current) {
-        Ok(id) if pointer.format_version == POINTER_VERSION => Ok(Some(id)),
-        _ => bail!(
-            "{path} is not a valid quicksave pointer; quicksave or select a quicksave to replace it"
-        ),
-    }
+    SnapshotId::new(game_slug, &pointer.current)
+        .map(Some)
+        .with_context(|| {
+            format!(
+                "{} is not a valid quicksave pointer; {REPLACE_HINT}",
+                Pointer::FILE_NAME
+            )
+        })
 }
 
 /// Points the quick slot of the snapshot's game at it.
-pub(crate) fn set_current(backup_root: &Utf8Path, id: &SnapshotId) -> anyhow::Result<()> {
-    let path = pointer_path(backup_root, id.game());
-    let partial = path.with_extension("json.partial");
-    let pointer = Pointer {
-        format_version: POINTER_VERSION,
-        current: id.name().to_string(),
-    };
-    fs::write(&partial, serde_json::to_vec_pretty(&pointer)?)
-        .with_context(|| format!("failed to write {partial}"))?;
-    fs::rename(&partial, &path).with_context(|| format!("failed to move {partial} into place"))
+pub(crate) fn set_current(store: &SnapshotStore<'_>, id: &SnapshotId) -> anyhow::Result<()> {
+    store.write_sidecar(
+        id.game(),
+        &Pointer {
+            current: id.name().to_string(),
+        },
+    )
 }
 
 /// The snapshot quickload restores: the pointer's target (which may no
 /// longer exist), otherwise the newest quicksave.
 pub(crate) fn current(
-    backup_root: &Utf8Path,
+    store: &SnapshotStore<'_>,
     game_slug: &str,
 ) -> anyhow::Result<Option<SnapshotId>> {
-    if let Some(id) = read_pointer(backup_root, game_slug)? {
+    if let Some(id) = read_pointer(store, game_slug)? {
         return Ok(Some(id));
     }
-    Ok(quicksaves(backup_root, game_slug)?
+    Ok(quicksaves(store, game_slug)?
         .into_iter()
         .next()
         .map(|entry| entry.id))
@@ -86,20 +81,19 @@ pub(crate) fn current(
 
 /// Forgets the quickload slot if it is `id` (which is going away), so
 /// quickload falls back to the newest quicksave.
-pub(crate) fn clear_if_current(backup_root: &Utf8Path, id: &SnapshotId) -> anyhow::Result<()> {
-    if read_pointer(backup_root, id.game()).ok().flatten().as_ref() == Some(id) {
-        let path = pointer_path(backup_root, id.game());
-        fs::remove_file(&path).with_context(|| format!("failed to remove {path}"))?;
+pub(crate) fn clear_if_current(store: &SnapshotStore<'_>, id: &SnapshotId) -> anyhow::Result<()> {
+    if read_pointer(store, id.game()).ok().flatten().as_ref() == Some(id) {
+        store.remove_sidecar::<Pointer>(id.game())?;
     }
     Ok(())
 }
 
 /// The game's complete quicksaves, newest first.
 pub(crate) fn quicksaves(
-    backup_root: &Utf8Path,
+    store: &SnapshotStore<'_>,
     game_slug: &str,
 ) -> anyhow::Result<Vec<StoredSnapshot>> {
-    Ok(SnapshotStore::new(backup_root)
+    Ok(store
         .list(Some(game_slug), Location::Live)?
         .into_iter()
         .filter(|entry| {
@@ -110,23 +104,22 @@ pub(crate) fn quicksaves(
 
 /// Resolves a selection to the snapshot ID it names.
 pub(crate) fn resolve_selection(
-    backup_root: &Utf8Path,
+    store: &SnapshotStore<'_>,
     game_slug: &str,
     selection: &QuickSelection,
 ) -> anyhow::Result<SnapshotId> {
-    let quicksaves = quicksaves(backup_root, game_slug)?;
+    let quicksaves = quicksaves(store, game_slug)?;
     let newest = || {
         quicksaves
             .first()
             .map(|entry| entry.id.clone())
             .with_context(|| format!("no quicksaves for {game_slug} yet"))
     };
-    let current = current(backup_root, game_slug)?;
+    let current = current(store, game_slug)?;
     // The store keeps IDs in creation order, so they order quicksaves by age
     // even when the current snapshot isn't a quicksave itself.
     match (selection, current) {
         (QuickSelection::Snapshot(reference), _) => {
-            let store = SnapshotStore::new(backup_root);
             let id = match store.resolve(reference)? {
                 SnapshotRef::Id(id) if id.game() == game_slug => id,
                 _ => bail!("{reference} is not a snapshot of {game_slug} in the backup root"),

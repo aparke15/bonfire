@@ -1,10 +1,9 @@
 use crate::{
-    archive,
     context::{Context, Game},
     process, resolve,
     snapshot::{self, FORMAT_VERSION, PAYLOAD_FILE, SnapshotMetadata},
     stable::{self, StableFiles},
-    store::SnapshotId,
+    store::Location,
     types::{BackupRequest, BackupResult, ResolvedSaveCandidate},
 };
 use anyhow::{Context as _, bail};
@@ -83,7 +82,6 @@ pub(crate) fn write_snapshot(
     let source = Utf8PathBuf::from(&selected.path);
     let StableFiles { contents, files } = current;
     let activity_warnings = process::activity_warnings(manifest, ctx.processes())?;
-    let backup_root = &ctx.settings().backup_root;
     let now = Utc::now();
 
     let mut result = BackupResult {
@@ -99,32 +97,24 @@ pub(crate) fn write_snapshot(
         activity_warnings,
     };
 
+    let store = ctx.snapshots();
     if request.dry_run {
-        let dir = match &request.out_dir {
-            Some(out) => Utf8PathBuf::from(out),
-            None => backup_root
-                .join(&manifest.slug)
-                .join(now.format("%Y%m%dT%H%M%S%.3fZ").to_string()),
-        };
-        result.snapshot_id = request
-            .out_dir
-            .is_none()
-            .then(|| format!("{}/{}", manifest.slug, dir.file_name().unwrap_or_default()));
-        result.snapshot_dir = dir.to_string();
+        match &request.out_dir {
+            Some(out) => result.snapshot_dir = out.clone(),
+            None => {
+                let id = store.preview_id(&manifest.slug, now)?;
+                result.snapshot_dir = store.dir(&id, Location::Live).to_string();
+                result.snapshot_id = Some(id.to_string());
+            }
+        }
         return Ok(result);
     }
 
-    let dir = match &request.out_dir {
-        Some(out) => prepare_out_dir(Utf8Path::new(out))?,
-        None => snapshot::create_snapshot_dir(backup_root, &manifest.slug, now)?,
-    };
     let folder = match (&request.folder, &request.out_dir) {
-        (Some(folder), None) => Some(crate::folders::ensure(backup_root, &manifest.slug, folder)?),
+        (Some(folder), None) => Some(crate::folders::ensure(&store, &manifest.slug, folder)?),
         (Some(folder), Some(_)) => Some(crate::folders::normalize_name(folder)?),
         (None, _) => None,
     };
-    let archive_path = dir.join(PAYLOAD_FILE);
-    archive::write(&archive_path, &contents)?;
     let metadata = SnapshotMetadata {
         format_version: FORMAT_VERSION,
         game_slug: manifest.slug.clone(),
@@ -143,15 +133,21 @@ pub(crate) fn write_snapshot(
         steam_id64: selected.steam_id64.clone(),
         source_path: source.to_string(),
         files: result.files.clone(),
-        archive_sha256: archive::sha256_file(&archive_path)?,
+        // Filled in once the payload is written.
+        archive_sha256: String::new(),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
     };
-    snapshot::write_metadata(&dir, &metadata)?;
-
-    result.snapshot_id = match &request.out_dir {
-        Some(_) => None,
+    let (dir, metadata) = match &request.out_dir {
+        // A loose snapshot: same format, outside the store.
+        Some(out) => {
+            let dir = prepare_out_dir(Utf8Path::new(out))?;
+            let metadata = snapshot::write(&dir, &contents, metadata)?;
+            (dir, metadata)
+        }
         None => {
-            Some(SnapshotId::new(&manifest.slug, dir.file_name().unwrap_or_default())?.to_string())
+            let (id, dir, metadata) = store.create(&manifest.slug, now, &contents, metadata)?;
+            result.snapshot_id = Some(id.to_string());
+            (dir, metadata)
         }
     };
     result.snapshot_dir = dir.to_string();

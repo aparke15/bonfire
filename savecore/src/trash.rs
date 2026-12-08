@@ -60,7 +60,7 @@ pub(crate) fn move_to_trash(
     .with_context(|| format!("failed to mark {dir} as trashed"))?;
     fs::rename(&dir, &target)
         .with_context(|| format!("failed to move {} to the trash", summary.id))?;
-    quick::clear_if_current(backup_root, id)?;
+    quick::clear_if_current(&store, id)?;
     Ok(summary)
 }
 

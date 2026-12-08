@@ -11,16 +11,23 @@
 //! the store, in their own modules.
 
 mod id;
+pub(crate) mod sidecar;
 
 pub(crate) use id::SnapshotId;
+pub(crate) use sidecar::Sidecar;
 
 use crate::{
     snapshot::{self, LoadedSnapshot, SnapshotFile, SnapshotMetadata},
+    stable::FileContents,
     types::SnapshotSummary,
 };
 use anyhow::{Context as _, bail};
 use camino::{Utf8Path, Utf8PathBuf};
+use chrono::{DateTime, Utc};
 use std::{fs, io};
+
+/// How many snapshots of one game can be created in the same millisecond.
+const MAX_SAME_MILLISECOND: u32 = 100;
 
 /// Where the trashed snapshots of a game live, inside the game's directory.
 /// The dot keeps it out of live listings and out of snapshot IDs.
@@ -206,6 +213,71 @@ impl<'a> SnapshotStore<'a> {
             .map(|entry| entry.id))
     }
 
+    /// The ID [`Self::create`] would give a snapshot of `game` made at `now`,
+    /// without creating anything. It ignores clashes within the same
+    /// millisecond.
+    pub fn preview_id(&self, game: &str, now: DateTime<Utc>) -> anyhow::Result<SnapshotId> {
+        SnapshotId::new(game, &name_for(now, 0))
+    }
+
+    /// Creates a snapshot of `game` made at `now`, with a new ID: the
+    /// payload is written from `contents`, then `metadata` (with the
+    /// payload's checksum filled in) last.
+    pub fn create(
+        &self,
+        game: &str,
+        now: DateTime<Utc>,
+        contents: &FileContents,
+        metadata: SnapshotMetadata,
+    ) -> anyhow::Result<(SnapshotId, Utf8PathBuf, SnapshotMetadata)> {
+        let (id, dir) = self.reserve(game, now)?;
+        let metadata = snapshot::write(&dir, contents, metadata)?;
+        Ok((id, dir, metadata))
+    }
+
+    /// Creates the empty directory of a new snapshot. Its name is `now` as a
+    /// zero-padded timestamp, with a `-NN` suffix when another snapshot of
+    /// the game, live or in the trash, already has that name. That keeps
+    /// IDs unique and in creation order.
+    fn reserve(&self, game: &str, now: DateTime<Utc>) -> anyhow::Result<(SnapshotId, Utf8PathBuf)> {
+        let game_dir = self.game_dir(game);
+        fs::create_dir_all(&game_dir).with_context(|| format!("failed to create {game_dir}"))?;
+        for attempt in 0..MAX_SAME_MILLISECOND {
+            let id = SnapshotId::new(game, &name_for(now, attempt))?;
+            if self.contains(&id, Location::Trash) {
+                continue;
+            }
+            let dir = self.dir(&id, Location::Live);
+            match fs::create_dir(&dir) {
+                Ok(()) => return Ok((id, dir)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error).with_context(|| format!("failed to create {dir}")),
+            }
+        }
+        bail!("could not find a free snapshot name under {game_dir}")
+    }
+
+    fn sidecar_path<S: Sidecar>(&self, game: &str) -> Utf8PathBuf {
+        self.game_dir(game).join(S::FILE_NAME)
+    }
+
+    /// Reads the game's sidecar `S`; `None` if it has none.
+    pub fn read_sidecar<S: Sidecar>(&self, game: &str) -> anyhow::Result<Option<S>> {
+        sidecar::read(&self.sidecar_path::<S>(game))
+    }
+
+    /// Replaces the game's sidecar `S` atomically.
+    pub fn write_sidecar<S: Sidecar>(&self, game: &str, value: &S) -> anyhow::Result<()> {
+        let game_dir = self.game_dir(game);
+        fs::create_dir_all(&game_dir).with_context(|| format!("failed to create {game_dir}"))?;
+        sidecar::write(&self.sidecar_path::<S>(game), value)
+    }
+
+    /// Removes the game's sidecar `S`, if it has one.
+    pub fn remove_sidecar<S: Sidecar>(&self, game: &str) -> anyhow::Result<()> {
+        sidecar::remove(&self.sidecar_path::<S>(game))
+    }
+
     /// Loads a live snapshot's metadata, applies `change` and writes it back.
     pub fn update_metadata(
         &self,
@@ -216,6 +288,17 @@ impl<'a> SnapshotStore<'a> {
         change(&mut loaded.metadata);
         snapshot::write_metadata(&loaded.dir, &loaded.metadata)?;
         Ok(self.read(id.clone(), &loaded.dir))
+    }
+}
+
+/// A snapshot name: `now` as a zero-padded timestamp, plus `-NN` for the
+/// `attempt`th clash. Zero-padding makes string order creation order.
+fn name_for(now: DateTime<Utc>, attempt: u32) -> String {
+    let base = now.format("%Y%m%dT%H%M%S%.3fZ");
+    if attempt == 0 {
+        base.to_string()
+    } else {
+        format!("{base}-{attempt:02}")
     }
 }
 
@@ -265,6 +348,86 @@ mod tests {
         assert_eq!(
             store.dir(&listed[0].id, Location::Trash),
             root.join("ds3/.trash/20000101T000000.000Z")
+        );
+    }
+
+    fn metadata(game: &str) -> SnapshotMetadata {
+        SnapshotMetadata {
+            format_version: snapshot::FORMAT_VERSION,
+            game_slug: game.into(),
+            game_name: game.into(),
+            created_at: "2000-01-01T00:00:00.000Z".into(),
+            kind: snapshot::SnapshotKind::Manual,
+            label: None,
+            notes: None,
+            folder: None,
+            steam_id64: None,
+            source_path: "/saves".into(),
+            files: Vec::new(),
+            archive_sha256: String::new(),
+            app_version: "test".into(),
+        }
+    }
+
+    fn create(store: &SnapshotStore<'_>, now: DateTime<Utc>) -> SnapshotId {
+        let contents = vec![("DS30000.sl2".to_string(), b"save".to_vec())];
+        store
+            .create("ds3", now, &contents, metadata("ds3"))
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn names_are_unique_within_the_same_millisecond() {
+        let root = crate::test_support::temp_dir();
+        let store = SnapshotStore::new(&root);
+        let now = Utc::now();
+        let ids = (0..12).map(|_| create(&store, now)).collect::<Vec<_>>();
+        assert!(ids[1].name().ends_with("-01"));
+        let mut unique = ids.clone();
+        unique.dedup();
+        assert_eq!(unique.len(), 12);
+    }
+
+    #[test]
+    fn id_order_is_creation_order() {
+        let root = crate::test_support::temp_dir();
+        let store = SnapshotStore::new(&root);
+        let start = Utc::now();
+        // Past the tenth same-millisecond snapshot, and across seconds.
+        let mut ids = (0..12).map(|_| create(&store, start)).collect::<Vec<_>>();
+        ids.push(create(&store, start + chrono::Duration::milliseconds(1)));
+        ids.push(create(&store, start + chrono::Duration::seconds(10)));
+
+        let mut sorted = ids.clone();
+        sorted.sort();
+        assert_eq!(sorted, ids);
+        let listed = store.list(Some("ds3"), Location::Live).unwrap();
+        assert_eq!(
+            listed.into_iter().map(|entry| entry.id).collect::<Vec<_>>(),
+            ids.into_iter().rev().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn preview_id_agrees_with_create() {
+        let root = crate::test_support::temp_dir();
+        let store = SnapshotStore::new(&root);
+        let now = Utc::now();
+        let preview = store.preview_id("ds3", now).unwrap();
+        assert!(!root.join("ds3").exists(), "preview creates nothing");
+        assert_eq!(create(&store, now), preview);
+    }
+
+    #[test]
+    fn created_snapshots_are_complete() {
+        let root = crate::test_support::temp_dir();
+        let store = SnapshotStore::new(&root);
+        let id = create(&store, Utc::now());
+        let loaded = store.load(&id).unwrap();
+        assert_eq!(
+            snapshot::verify(&loaded.dir, &loaded.metadata).unwrap(),
+            crate::types::SnapshotIntegrity::Verified
         );
     }
 

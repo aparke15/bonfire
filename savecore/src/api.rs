@@ -96,7 +96,7 @@ fn prune_after_write(
         &settings.backup_root,
         Some(game_slug),
         settings.retention.trash_days,
-        chrono::Utc::now(),
+        ctx.now(),
     );
     Ok(removed.into_iter().map(|summary| summary.id).collect())
 }
@@ -249,7 +249,7 @@ pub fn prune(ctx: &Context, game_slug: Option<&str>, dry_run: bool) -> anyhow::R
             &settings.backup_root,
             game_slug,
             settings.retention.trash_days,
-            chrono::Utc::now(),
+            ctx.now(),
         )?
     };
     Ok(PruneResult {
@@ -265,7 +265,7 @@ pub fn prune(ctx: &Context, game_slug: Option<&str>, dry_run: bool) -> anyhow::R
 /// quicksave.
 pub fn delete_snapshot(ctx: &Context, reference: &str) -> anyhow::Result<SnapshotSummary> {
     let _lock = ctx.lock_backup_root()?;
-    trash::move_to_trash(&ctx.settings().backup_root, reference, chrono::Utc::now())
+    trash::move_to_trash(&ctx.settings().backup_root, reference, ctx.now())
 }
 
 /// Lists the trash of one game or all, most recently deleted first.
@@ -1357,22 +1357,20 @@ mod tests {
                 .purged_trash
                 .is_empty()
         );
-        let root = fixture.backup_root.clone();
-        let purged = crate::trash::purge_expired(
-            &root,
-            None,
-            30,
-            chrono::Utc::now() + chrono::Duration::days(31),
-        )
-        .unwrap();
-        assert_eq!(purged, [id]);
+        fixture.clock.advance(chrono::Duration::days(31));
+        assert_eq!(
+            prune(&fixture.ctx(), None, false).unwrap().purged_trash,
+            [id]
+        );
         // 0 days keeps trash forever.
+        fixture.write_config("[retention]\ntrash_days = 0\n");
         let id = backup(&fixture).snapshot_id.unwrap();
         delete_snapshot(&fixture.ctx(), &id).unwrap();
-        let far = chrono::Utc::now() + chrono::Duration::days(10_000);
+        fixture.clock.advance(chrono::Duration::days(10_000));
         assert!(
-            crate::trash::purge_expired(&root, None, 0, far)
+            prune(&fixture.ctx(), None, false)
                 .unwrap()
+                .purged_trash
                 .is_empty()
         );
     }

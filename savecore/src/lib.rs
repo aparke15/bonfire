@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 pub mod api;
 pub mod archive;
 mod backup;
+pub mod clock;
 pub mod config;
 pub mod context;
 pub mod folders;

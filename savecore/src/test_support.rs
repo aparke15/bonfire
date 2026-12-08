@@ -6,6 +6,7 @@
 
 use crate::{
     GameIds, GameManifest, SaveLocations,
+    clock::TestClock,
     config::{Environment, SettingsOverrides},
     context::Context,
     process::{ProcessInfo, ProcessProvider},
@@ -97,6 +98,8 @@ pub struct Fixture {
     pub steam_root: Utf8PathBuf,
     pub save_dir: Utf8PathBuf,
     pub backup_root: Utf8PathBuf,
+    /// The clock of every context the fixture builds.
+    pub clock: TestClock,
 }
 
 impl Fixture {
@@ -119,6 +122,7 @@ impl Fixture {
             steam_root,
             save_dir,
             backup_root,
+            clock: test_clock(),
         }
     }
 
@@ -152,6 +156,7 @@ impl Fixture {
             steam_root,
             save_dir,
             backup_root,
+            clock: test_clock(),
         }
     }
 
@@ -191,6 +196,7 @@ impl Fixture {
         Context::load_with(SettingsOverrides::default(), &self.env())
             .unwrap()
             .with_process_provider(FakeProcesses(processes))
+            .with_clock(self.clock.clone())
             .with_stable_read(crate::stable::FAST)
     }
 
@@ -212,6 +218,15 @@ impl Fixture {
             .into();
         fs::write(path, serde_json::to_vec(&metadata).unwrap()).unwrap();
     }
+}
+
+/// A [`TestClock`] at a fixed start time.
+pub fn test_clock() -> TestClock {
+    TestClock::at(
+        chrono::DateTime::parse_from_rfc3339("2026-01-01T12:00:00Z")
+            .unwrap()
+            .to_utc(),
+    )
 }
 
 pub fn manifest(slug: &str) -> GameManifest {

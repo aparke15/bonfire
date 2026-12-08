@@ -1,10 +1,11 @@
 //! Everything an API call needs that comes from outside the request:
-//! host facts, settings, game manifests, the Steam install and the
-//! process table.
+//! host facts, settings, game manifests, the Steam install, the process
+//! table and the clock.
 //! Build one per command (CLI) or per refresh (desktop app).
 
 use crate::{
     GameManifest,
+    clock::{Clock, SystemClock},
     config::{self, Environment, Settings, SettingsOverrides},
     load_manifests,
     lock::BackupRootLock,
@@ -14,6 +15,7 @@ use crate::{
     steam::{self, SteamApp, SteamInstall},
 };
 use anyhow::bail;
+use chrono::{DateTime, Utc};
 use std::{fmt, sync::Arc, time::Duration};
 
 const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -28,6 +30,7 @@ pub struct Context {
     manifests_overridden: bool,
     steam: SteamInstall,
     processes: Arc<dyn ProcessProvider>,
+    clock: Arc<dyn Clock>,
     stable_read: StableReadPolicy,
 }
 
@@ -72,12 +75,19 @@ impl Context {
             manifests,
             steam,
             processes: Arc::new(PlatformProcessProvider),
+            clock: Arc::new(SystemClock),
             stable_read: StableReadPolicy::default(),
         })
     }
 
     pub fn with_process_provider(mut self, provider: impl ProcessProvider + 'static) -> Self {
         self.processes = Arc::new(provider);
+        self
+    }
+
+    /// Where [`Context::now`] reads the time.
+    pub fn with_clock(mut self, clock: impl Clock + 'static) -> Self {
+        self.clock = Arc::new(clock);
         self
     }
 
@@ -116,6 +126,11 @@ impl Context {
 
     pub fn processes(&self) -> &dyn ProcessProvider {
         self.processes.as_ref()
+    }
+
+    /// The current time, from the context's clock.
+    pub fn now(&self) -> DateTime<Utc> {
+        self.clock.now()
     }
 
     pub fn game(&self, slug: &str) -> anyhow::Result<Game<'_>> {

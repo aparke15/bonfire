@@ -8,7 +8,7 @@ use crate::{
 };
 use anyhow::{Context as _, bail};
 use camino::{Utf8Path, Utf8PathBuf};
-use chrono::{SecondsFormat, Utc};
+use chrono::SecondsFormat;
 use glob::Pattern;
 use std::fs;
 use walkdir::WalkDir;
@@ -85,7 +85,7 @@ pub(crate) fn write_snapshot(
     let StableFiles { contents, files } = current;
     let activity_warnings = process::activity_warnings(manifest, ctx.processes())?;
     let backup_root = &ctx.settings().backup_root;
-    let now = Utc::now();
+    let now = ctx.now();
 
     let mut result = BackupResult {
         game_slug: manifest.slug.clone(),

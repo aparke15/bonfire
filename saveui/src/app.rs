@@ -692,7 +692,7 @@ impl SaveUiApp {
             .map(|candidate| candidate.path.clone());
         ui.label(
             RichText::new(match &save_dir {
-                Some(dir) => format!("Saves: {}", display_path(dir)),
+                Some(dir) => format!("Saves: {dir}"),
                 None => "No save folder found yet; play until the game saves once.".into(),
             })
             .weak(),
@@ -1506,30 +1506,6 @@ fn kind_name(snapshot: &SnapshotSummary) -> &'static str {
     }
 }
 
-/// A path the way the platform writes it: on Windows, backslashes only
-/// (paths are built from templates with `/`, which Windows accepts but
-/// looks broken), with doubled separators collapsed.
-fn display_path(path: &str) -> String {
-    if cfg!(windows) {
-        windows_path(path)
-    } else {
-        path.to_string()
-    }
-}
-
-fn windows_path(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    for c in path.chars() {
-        let c = if c == '/' { '\\' } else { c };
-        // Keep a leading `\\` (a network path); collapse any other double.
-        if c == '\\' && out.ends_with('\\') && out.len() > 1 {
-            continue;
-        }
-        out.push(c);
-    }
-    out
-}
-
 fn log_text(log: &[LogEntry]) -> String {
     log.iter()
         .map(|entry| format!("{}  {}", entry.time, entry.text))
@@ -1555,22 +1531,6 @@ fn reveal(path: &camino::Utf8Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn windows_paths_use_backslashes_only() {
-        assert_eq!(
-            windows_path(r"G://SteamLibrary\steamapps/common\Lies of P/LiesofP"),
-            r"G:\SteamLibrary\steamapps\common\Lies of P\LiesofP"
-        );
-        assert_eq!(
-            windows_path(r"C:\Users\aaron/Documents/NBGI"),
-            r"C:\Users\aaron\Documents\NBGI"
-        );
-        assert_eq!(
-            windows_path(r"\\server\share/saves"),
-            r"\\server\share\saves"
-        );
-    }
 
     fn summary(kind: Option<SnapshotKind>) -> SnapshotSummary {
         SnapshotSummary {

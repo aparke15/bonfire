@@ -77,6 +77,12 @@ impl PartialEq<str> for SnapshotId {
     }
 }
 
+impl PartialEq<String> for SnapshotId {
+    fn eq(&self, other: &String) -> bool {
+        self == other.as_str()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

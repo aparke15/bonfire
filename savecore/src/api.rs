@@ -78,18 +78,13 @@ fn prune_after_write(
     kind: SnapshotKind,
 ) -> anyhow::Result<Vec<String>> {
     let settings = ctx.settings();
-    let removed = retention::prune(
-        &settings.backup_root,
-        game_slug,
-        &settings.retention,
-        &[kind],
-        false,
-    )
-    .context("the snapshot was written, but pruning old snapshots failed")?;
+    let store = ctx.snapshots();
+    let removed = retention::prune(&store, game_slug, &settings.retention, &[kind], false)
+        .context("the snapshot was written, but pruning old snapshots failed")?;
     // Best effort: an old trash entry that can't be deleted now will be
     // tried again next time.
     let _ = trash::purge_expired(
-        &settings.backup_root,
+        &store,
         Some(game_slug),
         settings.retention.trash_days,
         chrono::Utc::now(),
@@ -234,10 +229,11 @@ pub fn prune(ctx: &Context, game_slug: Option<&str>, dry_run: bool) -> anyhow::R
     };
     let _lock = (!dry_run).then(|| ctx.lock_backup_root()).transpose()?;
     let settings = ctx.settings();
+    let store = ctx.snapshots();
     let mut removed = Vec::new();
     for slug in slugs {
         removed.extend(retention::prune(
-            &settings.backup_root,
+            &store,
             &slug,
             &settings.retention,
             &retention::AUTOMATIC_KINDS,
@@ -248,11 +244,14 @@ pub fn prune(ctx: &Context, game_slug: Option<&str>, dry_run: bool) -> anyhow::R
         Vec::new()
     } else {
         trash::purge_expired(
-            &settings.backup_root,
+            &store,
             game_slug,
             settings.retention.trash_days,
             chrono::Utc::now(),
         )?
+        .iter()
+        .map(ToString::to_string)
+        .collect()
     };
     Ok(PruneResult {
         dry_run,
@@ -268,7 +267,7 @@ pub fn prune(ctx: &Context, game_slug: Option<&str>, dry_run: bool) -> anyhow::R
 pub fn delete_snapshot(ctx: &Context, id: &str) -> anyhow::Result<SnapshotSummary> {
     let id = SnapshotId::parse(id)?;
     let _lock = ctx.lock_backup_root()?;
-    trash::move_to_trash(&ctx.settings().backup_root, &id, chrono::Utc::now())
+    trash::move_to_trash(&ctx.snapshots(), &id, chrono::Utc::now())
 }
 
 /// Lists the trash of one game or all, most recently deleted first.
@@ -280,11 +279,7 @@ pub fn list_trash(ctx: &Context, game_slug: Option<&str>) -> anyhow::Result<List
     Ok(ListTrashResult {
         backup_root: settings.backup_root.to_string(),
         trash_days: settings.retention.trash_days,
-        entries: trash::list(
-            &settings.backup_root,
-            game_slug,
-            settings.retention.trash_days,
-        )?,
+        entries: trash::list(&ctx.snapshots(), game_slug, settings.retention.trash_days)?,
     })
 }
 
@@ -292,7 +287,7 @@ pub fn list_trash(ctx: &Context, game_slug: Option<&str>) -> anyhow::Result<List
 pub fn restore_from_trash(ctx: &Context, id: &str) -> anyhow::Result<SnapshotSummary> {
     let id = SnapshotId::parse(id)?;
     let _lock = ctx.lock_backup_root()?;
-    trash::restore(&ctx.settings().backup_root, &id)
+    ctx.snapshots().untrash(&id)
 }
 
 /// Deletes trashed snapshots for good: `ids`, or the whole trash of one game
@@ -305,8 +300,20 @@ pub fn empty_trash(
     if let Some(slug) = game_slug {
         ctx.game(slug)?;
     }
+    let ids = ids
+        .map(|ids| {
+            ids.iter()
+                .map(|id| SnapshotId::parse(id))
+                .collect::<anyhow::Result<Vec<_>>>()
+        })
+        .transpose()?;
     let _lock = ctx.lock_backup_root()?;
-    trash::delete_forever(&ctx.settings().backup_root, game_slug, ids)
+    Ok(
+        trash::delete_forever(&ctx.snapshots(), game_slug, ids.as_deref())?
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+    )
 }
 
 /// A game's folders with their snapshot counts.
@@ -1370,7 +1377,8 @@ mod tests {
                 .purged_trash
                 .is_empty()
         );
-        let root = fixture.backup_root.clone();
+        let ctx = fixture.ctx();
+        let root = ctx.snapshots();
         let purged = crate::trash::purge_expired(
             &root,
             None,

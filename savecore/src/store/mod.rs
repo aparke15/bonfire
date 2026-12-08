@@ -23,7 +23,8 @@ use crate::{
 };
 use anyhow::{Context as _, bail};
 use camino::{Utf8Path, Utf8PathBuf};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
 use std::{fs, io};
 
 /// How many snapshots of one game can be created in the same millisecond.
@@ -56,6 +57,31 @@ pub(crate) struct StoredSnapshot {
     /// `None` when the metadata is missing or unreadable (see the summary's
     /// warnings).
     pub metadata: Option<SnapshotMetadata>,
+    /// When a snapshot in the trash was put there, if that is readable.
+    pub trashed_at: Option<DateTime<Utc>>,
+}
+
+/// `trashed.json`, inside a snapshot in the trash.
+#[derive(Debug, Serialize, Deserialize)]
+struct Trashed {
+    /// RFC 3339, UTC.
+    trashed_at: String,
+}
+
+impl Sidecar for Trashed {
+    const FILE_NAME: &'static str = "trashed.json";
+    const FORMAT_VERSION: u32 = 1;
+}
+
+impl Trashed {
+    /// When the snapshot in `dir` was trashed; `None` when it wasn't or the
+    /// record is unreadable.
+    fn read(dir: &Utf8Path) -> Option<DateTime<Utc>> {
+        let trashed = sidecar::read::<Self>(&dir.join(Self::FILE_NAME)).ok()??;
+        DateTime::parse_from_rfc3339(&trashed.trashed_at)
+            .ok()
+            .map(|at| at.with_timezone(&Utc))
+    }
 }
 
 /// Read access to the backup root.
@@ -112,7 +138,7 @@ impl<'a> SnapshotStore<'a> {
                 else {
                     continue;
                 };
-                let entry = self.read(id, &dir);
+                let entry = self.read(id, &dir, location);
                 if game.is_none_or(|slug| entry.summary.game_slug == slug) {
                     snapshots.push(entry);
                 }
@@ -124,12 +150,16 @@ impl<'a> SnapshotStore<'a> {
         Ok(snapshots)
     }
 
-    fn read(&self, id: SnapshotId, dir: &Utf8Path) -> StoredSnapshot {
+    fn read(&self, id: SnapshotId, dir: &Utf8Path, location: Location) -> StoredSnapshot {
         let (summary, metadata) = snapshot::summarize(Some(&id), dir);
         StoredSnapshot {
             id,
             summary,
             metadata,
+            trashed_at: match location {
+                Location::Live => None,
+                Location::Trash => Trashed::read(dir),
+            },
         }
     }
 
@@ -142,7 +172,7 @@ impl<'a> SnapshotStore<'a> {
                 Location::Trash => bail!("{id} is not in the trash"),
             }
         }
-        Ok(self.read(id.clone(), &dir))
+        Ok(self.read(id.clone(), &dir, location))
     }
 
     /// Loads a live snapshot for restoring; fails unless it is complete.
@@ -278,6 +308,63 @@ impl<'a> SnapshotStore<'a> {
         sidecar::remove(&self.sidecar_path::<S>(game))
     }
 
+    /// Moves a live snapshot to the trash, recording `now` as when. Returns
+    /// its summary from before the move.
+    pub fn trash(&self, id: &SnapshotId, now: DateTime<Utc>) -> anyhow::Result<SnapshotSummary> {
+        let summary = self.get(id, Location::Live)?.summary;
+        let source = self.dir(id, Location::Live);
+        let target = self.dir(id, Location::Trash);
+        // Unreachable while the store picks the names, but a hand-made
+        // directory could clash.
+        if target.exists() {
+            bail!("the trash already holds a snapshot named {}", id.name());
+        }
+        let trash = self.location_dir(id.game(), Location::Trash);
+        fs::create_dir_all(&trash).with_context(|| format!("failed to create {trash}"))?;
+        sidecar::write(
+            &source.join(Trashed::FILE_NAME),
+            &Trashed {
+                trashed_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
+            },
+        )
+        .with_context(|| format!("failed to mark {id} as trashed"))?;
+        fs::rename(&source, &target)
+            .with_context(|| format!("failed to move {id} to the trash"))?;
+        Ok(summary)
+    }
+
+    /// Moves a snapshot from the trash back to the live location, unchanged.
+    pub fn untrash(&self, id: &SnapshotId) -> anyhow::Result<SnapshotSummary> {
+        self.get(id, Location::Trash)?;
+        let source = self.dir(id, Location::Trash);
+        let target = self.dir(id, Location::Live);
+        if target.exists() {
+            bail!("{id} already exists outside the trash");
+        }
+        fs::rename(&source, &target)
+            .with_context(|| format!("failed to restore {id} from the trash"))?;
+        sidecar::remove(&target.join(Trashed::FILE_NAME))?;
+        Ok(self.read(id.clone(), &target, Location::Live).summary)
+    }
+
+    /// Deletes a snapshot in `location` for good.
+    pub fn remove_permanently(&self, id: &SnapshotId, location: Location) -> anyhow::Result<()> {
+        let dir = self.dir(id, location);
+        // A snapshot ID can only name `<root>/<game>[/.trash]/<name>`; still,
+        // check that it is a real directory before a recursive delete.
+        let is_dir = fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir());
+        if !is_dir {
+            bail!(
+                "refusing to delete {dir}: not a snapshot directory of {}",
+                id.game()
+            );
+        }
+        fs::remove_dir_all(&dir).with_context(|| match location {
+            Location::Live => format!("failed to delete snapshot {id}"),
+            Location::Trash => format!("failed to delete {id} from the trash"),
+        })
+    }
+
     /// Loads a live snapshot's metadata, applies `change` and writes it back.
     pub fn update_metadata(
         &self,
@@ -287,7 +374,7 @@ impl<'a> SnapshotStore<'a> {
         let mut loaded = self.load(id)?;
         change(&mut loaded.metadata);
         snapshot::write_metadata(&loaded.dir, &loaded.metadata)?;
-        Ok(self.read(id.clone(), &loaded.dir))
+        Ok(self.read(id.clone(), &loaded.dir, Location::Live))
     }
 }
 
@@ -429,6 +516,58 @@ mod tests {
             snapshot::verify(&loaded.dir, &loaded.metadata).unwrap(),
             crate::types::SnapshotIntegrity::Verified
         );
+    }
+
+    #[test]
+    fn ids_are_unique_across_live_and_trash() {
+        let root = crate::test_support::temp_dir();
+        let store = SnapshotStore::new(&root);
+        let now = Utc::now();
+        let first = create(&store, now);
+        store.trash(&first, now).unwrap();
+
+        let second = create(&store, now);
+        assert_ne!(second, first);
+        assert!(second.name().ends_with("-01"));
+        // So untrashing can't clash.
+        store.untrash(&first).unwrap();
+        assert!(store.contains(&first, Location::Live));
+        assert!(store.contains(&second, Location::Live));
+    }
+
+    #[test]
+    fn trashed_snapshots_keep_their_id_and_record_when() {
+        let root = crate::test_support::temp_dir();
+        let store = SnapshotStore::new(&root);
+        let now = Utc::now();
+        let id = create(&store, now);
+        store.trash(&id, now).unwrap();
+
+        assert!(store.list(None, Location::Live).unwrap().is_empty());
+        let trashed = store.list(None, Location::Trash).unwrap();
+        assert_eq!(trashed.len(), 1);
+        assert_eq!(trashed[0].id, id);
+        assert_eq!(trashed[0].summary.id, id.to_string());
+        assert_eq!(
+            trashed[0].trashed_at.map(|at| at.timestamp_millis()),
+            Some(now.timestamp_millis())
+        );
+        assert!(store.load(&id).is_err());
+
+        let restored = store.untrash(&id).unwrap();
+        assert_eq!(restored.id, id.to_string());
+        assert!(store.list(None, Location::Trash).unwrap().is_empty());
+        assert!(
+            !store
+                .dir(&id, Location::Live)
+                .join(Trashed::FILE_NAME)
+                .exists()
+        );
+        store.load(&id).unwrap();
+
+        store.remove_permanently(&id, Location::Live).unwrap();
+        assert!(store.list(None, Location::Live).unwrap().is_empty());
+        assert!(store.remove_permanently(&id, Location::Live).is_err());
     }
 
     #[test]

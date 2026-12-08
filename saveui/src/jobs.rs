@@ -6,7 +6,8 @@ use crate::Shared;
 use savecore::{
     Context, SettingsOverrides, api,
     types::{
-        BackupRequest, BackupResult, DetectGamesResult, EffectiveSettingsResult, ListFoldersResult,
+        BackupRequest, BackupResult, CharactersRequest, CharactersResult, CopyCharacterRequest,
+        CopyCharacterResult, DetectGamesResult, EffectiveSettingsResult, ListFoldersResult,
         QuickSelection, QuickSlotsResult, RestorePlanResult, RestoreRequest, RestoreResult,
         ShowSnapshotResult, SnapshotSummary, TrashEntry,
     },
@@ -53,6 +54,16 @@ pub enum Job {
         game: String,
         action: Organize,
     },
+    /// Reads character slots; `live` says which side of the Characters tab
+    /// asked (the live save, or the source picker).
+    Characters {
+        live: bool,
+        game: String,
+        snapshot: Option<String>,
+        file: Option<String>,
+        steam_id64: Option<String>,
+    },
+    CopyCharacter(CopyCharacterRequest),
     Plan(PlanKey),
     Restore(PlanKey),
     Label {
@@ -127,6 +138,16 @@ pub enum Done {
     Organize {
         game: String,
         result: Outcome<String>,
+    },
+    Characters {
+        live: bool,
+        game: String,
+        snapshot: Option<String>,
+        result: Outcome<CharactersResult>,
+    },
+    CopyCharacter {
+        game: String,
+        result: Outcome<CopyCharacterResult>,
     },
     Plan {
         key: PlanKey,
@@ -234,6 +255,33 @@ fn run(job: Job) -> Done {
         Job::Organize { game, action } => Done::Organize {
             result: ctx.and_then(|ctx| organize(&ctx, &game, action).map_err(text)),
             game,
+        },
+        Job::Characters {
+            live,
+            game,
+            snapshot,
+            file,
+            steam_id64,
+        } => Done::Characters {
+            result: ctx.and_then(|ctx| {
+                api::list_characters(
+                    &ctx,
+                    &CharactersRequest {
+                        game_slug: game.clone(),
+                        snapshot: snapshot.clone(),
+                        file,
+                        steam_id64,
+                    },
+                )
+                .map_err(text)
+            }),
+            live,
+            game,
+            snapshot,
+        },
+        Job::CopyCharacter(request) => Done::CopyCharacter {
+            game: request.game_slug.clone(),
+            result: ctx.and_then(|ctx| api::copy_character(&ctx, &request).map_err(text)),
         },
         Job::Plan(key) => Done::Plan {
             result: ctx.and_then(|ctx| api::plan_restore(&ctx, &key.request()).map_err(text)),

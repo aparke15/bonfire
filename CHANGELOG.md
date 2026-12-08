@@ -7,6 +7,7 @@ All notable changes to Soft Souls Saver are recorded here. The format follows [K
 Fixes from beta testing on Windows.
 
 ### Added
+- Moving characters (Elden Ring): copy a character from the live save or any snapshot into a slot of the live save, including between Steam accounts (the copy gets the live save's SteamID) and Seamless Co-op `.co2` files. Refused while the game runs; the live save is kept as a safety snapshot first. `savectl characters` / `copy-character`, and a Characters tab in the app.
 - Folders: one level of folders per game to organize snapshots (`savectl folder`, `move`, `backup --folder`, `list-snapshots --folder`; a folder bar in the app). Filing a snapshot never moves its files.
 - Trash: deleting a snapshot (`savectl delete`, **Delete** in the app) moves it to the game's trash, from which it can be restored. Trash older than `[retention] trash_days` (default 30; 0 keeps it) is emptied automatically; `savectl trash empty --yes` or the app's **Empty trash** does it now.
 - Dark Souls II (the original release, `ds2`). It shares its save folder and executable name with Scholar of the First Sin; save file patterns and the install folder keep them apart.

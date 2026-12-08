@@ -12,9 +12,10 @@ use eframe::egui::{self, Color32, RichText};
 use savecore::{
     snapshot::SnapshotKind,
     types::{
-        ActivityWarning, DetectGame, EffectiveSettingsResult, ListFoldersResult, QuickSelection,
-        QuickSlotsResult, RestorePlanResult, RestorePlanWarning, ShowSnapshotResult,
-        SnapshotIntegrity, SnapshotSummary, TrashEntry,
+        ActivityWarning, CharactersResult, CopyCharacterRequest, DetectGame,
+        EffectiveSettingsResult, ListFoldersResult, QuickSelection, QuickSlotsResult,
+        RestorePlanResult, RestorePlanWarning, ShowSnapshotResult, SnapshotIntegrity,
+        SnapshotSummary, TrashEntry,
     },
 };
 use std::{
@@ -76,6 +77,27 @@ impl KindFilter {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum GameTab {
+    #[default]
+    Snapshots,
+    Characters,
+}
+
+/// The Characters tab: copy a character from the live save or a snapshot
+/// into a slot of the live save.
+#[derive(Default)]
+struct CharactersTab {
+    /// Snapshot to copy from; `None` is the live save.
+    source: Option<String>,
+    source_file: Option<String>,
+    source_slots: Option<Result<CharactersResult, String>>,
+    live_slots: Option<Result<CharactersResult, String>>,
+    from: Option<usize>,
+    to: Option<usize>,
+    replace: bool,
+}
+
 /// Which part of a game's snapshots the browser lists.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum FolderView {
@@ -114,6 +136,8 @@ pub struct SaveUiApp {
     deps: AppDeps,
     jobs: Jobs,
     view: View,
+    tab: GameTab,
+    characters: CharactersTab,
     games: Vec<DetectGame>,
     core_settings: Option<EffectiveSettingsResult>,
     selected_game: Option<String>,
@@ -158,6 +182,8 @@ impl SaveUiApp {
             jobs: Jobs::new(deps.shared.clone()),
             deps,
             view: View::Game,
+            tab: GameTab::Snapshots,
+            characters: CharactersTab::default(),
             games: Vec::new(),
             core_settings: None,
             selected_game: active_game,
@@ -213,6 +239,11 @@ impl SaveUiApp {
         self.selected_trash = None;
         self.folder_rename = None;
         self.confirm_forever = false;
+        self.characters = CharactersTab::default();
+        if self.tab == GameTab::Characters {
+            self.load_characters(true);
+            self.load_characters(false);
+        }
         self.select_snapshot(None);
         self.jobs.spawn(Job::Snapshots { game: slug });
     }
@@ -228,6 +259,35 @@ impl SaveUiApp {
         if let Some(id) = id {
             self.jobs.spawn(Job::Details { id });
         }
+    }
+
+    /// Reads the live save's slots (`live`) or the chosen source's.
+    fn load_characters(&mut self, live: bool) {
+        let Some(game) = self.selected_game.clone() else {
+            return;
+        };
+        let steam_id64 = self.steam_id_for(&game);
+        let (snapshot, file) = if live {
+            (None, None)
+        } else {
+            (
+                self.characters.source.clone(),
+                self.characters.source_file.clone(),
+            )
+        };
+        if live {
+            self.characters.live_slots = None;
+        } else {
+            self.characters.source_slots = None;
+            self.characters.from = None;
+        }
+        self.jobs.spawn(Job::Characters {
+            live,
+            game,
+            snapshot,
+            file,
+            steam_id64,
+        });
     }
 
     fn reload_snapshots(&mut self) {
@@ -390,6 +450,45 @@ impl SaveUiApp {
                         self.reload_snapshots();
                     }
                     Err(error) => self.error = Some(error),
+                },
+                Done::Characters {
+                    live,
+                    game,
+                    snapshot,
+                    result,
+                } => {
+                    if self.selected_game.as_deref() != Some(&game) {
+                        continue;
+                    }
+                    if live {
+                        self.characters.live_slots = Some(result);
+                    } else if snapshot == self.characters.source {
+                        self.characters.source_slots = Some(result);
+                    }
+                }
+                Done::CopyCharacter { game, result } => match result {
+                    Ok(result) => {
+                        let name = result.name.as_deref().unwrap_or("the character");
+                        let mut message =
+                            format!("{game}: copied {name} into slot {}", result.to_slot);
+                        if let Some(replaced) = &result.replaced {
+                            message.push_str(&format!(", replacing {replaced}"));
+                        }
+                        if let Some(id) = &result.safety_backup {
+                            message.push_str(&format!("; previous save kept as {id}"));
+                        }
+                        self.status = message.clone();
+                        self.deps.hub.log(LogLevel::Info, message);
+                        self.characters.replace = false;
+                        self.load_characters(true);
+                        if self.characters.source.is_none() {
+                            self.load_characters(false);
+                        }
+                        self.reload_snapshots();
+                    }
+                    Err(error) => {
+                        self.error = Some(format!("copying the character failed: {error}"))
+                    }
                 },
                 Done::Plan { key, result } => {
                     if self.selected_snapshot.as_deref() != Some(&key.snapshot) {
@@ -685,6 +784,9 @@ impl SaveUiApp {
                         }
                     });
                     self.reload_snapshots();
+                    if self.tab == GameTab::Characters {
+                        self.load_characters(true);
+                    }
                 }
             });
         }
@@ -706,7 +808,237 @@ impl SaveUiApp {
 
         self.practice_controls(ui, &game, &settings);
         ui.separator();
-        self.snapshot_browser(ui, &game);
+        if game.characters {
+            ui.horizontal(|ui| {
+                let before = self.tab;
+                ui.selectable_value(
+                    &mut self.tab,
+                    GameTab::Snapshots,
+                    RichText::new("Snapshots").strong(),
+                );
+                ui.selectable_value(
+                    &mut self.tab,
+                    GameTab::Characters,
+                    RichText::new("Characters").strong(),
+                );
+                if before != self.tab && self.tab == GameTab::Characters {
+                    self.load_characters(true);
+                    self.load_characters(false);
+                }
+            });
+        } else {
+            self.tab = GameTab::Snapshots;
+        }
+        match self.tab {
+            GameTab::Snapshots => self.snapshot_browser(ui, &game),
+            GameTab::Characters => self.characters_view(ui, &game),
+        }
+    }
+
+    fn characters_view(&mut self, ui: &mut egui::Ui, game: &DetectGame) {
+        ui.label(
+            RichText::new(
+                "Copy a character from your save or any snapshot into a slot of your save. \
+                 Close the game first; your save is kept as a safety snapshot before anything changes.",
+            )
+            .weak(),
+        );
+        let running = self
+            .deps
+            .hub
+            .state
+            .lock()
+            .unwrap()
+            .running
+            .contains(&game.slug);
+        let snapshots = self.snapshots.clone();
+        let mut source = self.characters.source.clone();
+        let mut source_file = self.characters.source_file.clone();
+        let source_name = |id: &Option<String>| match id {
+            None => "Your save (live)".to_string(),
+            Some(id) => snapshots
+                .iter()
+                .find(|snapshot| &snapshot.id == id)
+                .map(|snapshot| {
+                    let mut text = format!("{}  {}", when(snapshot), kind_name(snapshot));
+                    if let Some(label) = &snapshot.label {
+                        text.push_str(&format!("  “{label}”"));
+                    }
+                    text
+                })
+                .unwrap_or_else(|| id.clone()),
+        };
+        let mut from = self.characters.from;
+        let mut to = self.characters.to;
+        ui.columns(2, |columns| {
+            let ui = &mut columns[0];
+            ui.strong("Copy from");
+            egui::ComboBox::from_id_salt("character_source")
+                .width(320.0)
+                .selected_text(source_name(&source))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut source, None, source_name(&None));
+                    for snapshot in &snapshots {
+                        let id = Some(snapshot.id.clone());
+                        let text = source_name(&id);
+                        ui.selectable_value(&mut source, id, text);
+                    }
+                });
+            match &self.characters.source_slots {
+                None => {
+                    ui.label("Loading…");
+                }
+                Some(Err(error)) => {
+                    ui.colored_label(AMBER, error);
+                }
+                Some(Ok(result)) => {
+                    if result.files.len() > 1 {
+                        let mut file = Some(result.file.clone());
+                        egui::ComboBox::from_id_salt("character_source_file")
+                            .selected_text(result.file.clone())
+                            .show_ui(ui, |ui| {
+                                for name in &result.files {
+                                    ui.selectable_value(&mut file, Some(name.clone()), name);
+                                }
+                            });
+                        if file.as_deref() != Some(result.file.as_str()) {
+                            source_file = file;
+                        }
+                    }
+                    for slot in &result.slots {
+                        if !slot.active {
+                            continue;
+                        }
+                        let mut text = format!(
+                            "{}. {}  (level {})",
+                            slot.slot,
+                            slot.name.as_deref().unwrap_or("(unnamed)"),
+                            slot.level
+                        );
+                        if !slot.checksum_ok {
+                            text.push_str("  damaged");
+                        }
+                        let response = ui.add_enabled(
+                            slot.checksum_ok,
+                            egui::Button::selectable(from == Some(slot.slot), text),
+                        );
+                        if response.clicked() {
+                            from = Some(slot.slot);
+                        }
+                    }
+                    if !result.slots.iter().any(|slot| slot.active) {
+                        ui.label("No characters here.");
+                    }
+                }
+            }
+
+            let ui = &mut columns[1];
+            ui.strong("Into your save");
+            match &self.characters.live_slots {
+                None => {
+                    ui.label("Loading…");
+                }
+                Some(Err(error)) => {
+                    ui.colored_label(AMBER, error);
+                }
+                Some(Ok(result)) => {
+                    ui.label(RichText::new(&result.file).weak());
+                    for slot in &result.slots {
+                        let text = if slot.active {
+                            format!(
+                                "{}. {}  (level {})",
+                                slot.slot,
+                                slot.name.as_deref().unwrap_or("(unnamed)"),
+                                slot.level
+                            )
+                        } else {
+                            format!("{}. empty", slot.slot)
+                        };
+                        let rich = if slot.active {
+                            RichText::new(text)
+                        } else {
+                            RichText::new(text).weak()
+                        };
+                        if ui.selectable_label(to == Some(slot.slot), rich).clicked() {
+                            to = Some(slot.slot);
+                        }
+                    }
+                }
+            }
+        });
+        if to != self.characters.to {
+            self.characters.replace = false;
+        }
+        self.characters.from = from;
+        self.characters.to = to;
+        if source != self.characters.source {
+            self.characters.source = source;
+            self.characters.source_file = None;
+            self.load_characters(false);
+        } else if source_file != self.characters.source_file {
+            self.characters.source_file = source_file;
+            self.load_characters(false);
+        }
+
+        ui.separator();
+        let (Some(Ok(source)), Some(Ok(live))) =
+            (&self.characters.source_slots, &self.characters.live_slots)
+        else {
+            return;
+        };
+        let (Some(from), Some(to)) = (self.characters.from, self.characters.to) else {
+            ui.label("Pick a character on the left and a slot on the right.");
+            return;
+        };
+        let name = source.slots[from - 1]
+            .name
+            .clone()
+            .unwrap_or_else(|| "the character".into());
+        let occupant = live.slots[to - 1].active.then(|| {
+            live.slots[to - 1]
+                .name
+                .clone()
+                .unwrap_or_else(|| "a character".into())
+        });
+        ui.label(format!("Copy {name} into slot {to} of your save."));
+        if source.steam_id64 != live.steam_id64 {
+            ui.label(
+                RichText::new(format!(
+                    "This character belongs to another Steam account ({}); it will be moved to yours ({}).",
+                    source.steam_id64, live.steam_id64
+                ))
+                .color(AMBER),
+            );
+        }
+        if source.file != live.file && !live.files.contains(&source.file) {
+            ui.colored_label(AMBER, format!("Your save has no {}.", source.file));
+        }
+        if let Some(occupant) = &occupant {
+            ui.checkbox(
+                &mut self.characters.replace,
+                format!("Replace {occupant} (kept in the safety snapshot)"),
+            );
+        }
+        if running {
+            ui.colored_label(AMBER, "Close the game first.");
+        }
+        let ready =
+            !running && (occupant.is_none() || self.characters.replace) && !self.jobs.busy();
+        if ui
+            .add_enabled(ready, egui::Button::new("Copy character"))
+            .clicked()
+        {
+            self.jobs.spawn(Job::CopyCharacter(CopyCharacterRequest {
+                game_slug: game.slug.clone(),
+                from_snapshot: self.characters.source.clone(),
+                from_file: Some(source.file.clone()),
+                from_slot: from,
+                to_file: None,
+                to_slot: to,
+                steam_id64: self.steam_id_for(&game.slug),
+                replace: occupant.is_some() && self.characters.replace,
+            }));
+        }
     }
 
     fn practice_controls(&mut self, ui: &mut egui::Ui, game: &DetectGame, settings: &AppSettings) {

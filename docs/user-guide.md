@@ -86,6 +86,23 @@ Filed snapshots are never rotated out, so a quicksave you move into a folder sta
 
 Deleting the snapshot quickload would restore makes quickload use the newest quicksave instead.
 
+## Moving characters (Elden Ring)
+
+Elden Ring keeps up to 10 characters in one save. The **Characters** tab (next to **Snapshots**) copies a character from your save, or from any snapshot, into a slot of your save:
+
+1. Close the game.
+2. Under **Copy from**, pick **Your save (live)** or a snapshot, then the character. If the snapshot has Seamless Co-op saves too, pick the file.
+3. Under **Into your save**, pick a slot. An empty slot is simplest; to overwrite a character, tick **Replace**.
+4. Choose **Copy character**.
+
+Your save is kept as a safety snapshot first, so a copy can be undone by restoring that snapshot. Uses:
+
+- Duplicate a character to practice with, leaving the original alone.
+- Bring back a character from an old backup without losing the others.
+- Import a friend's character, or one from another Steam account: the app gives the copy your account's ID, which the game requires. Only import characters you trust; a character with impossible items can get flagged online.
+
+From the command line: `savectl characters elden-ring` lists the slots, and `savectl copy-character elden-ring --from-slot 1 --to-slot 2` copies (add `--from-snapshot <id>` to copy from a snapshot, `--replace` to overwrite).
+
 ## Hotkeys
 
 The defaults are **F5** for quicksave and **F9** for quickload. Change them in **Settings** using names like `F6`, `Ctrl+F9` or `Alt+Shift+KeyQ`.

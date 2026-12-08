@@ -4,8 +4,9 @@ use clap::{Parser, Subcommand};
 use savecore::{
     Context, SettingsOverrides, api,
     types::{
-        ActivityWarning, AutoBackupResult, BackupRequest, QuickRequest, QuickSelection,
-        RestorePlanWarning, RestoreRequest, RestoreResult, SnapshotSummary,
+        ActivityWarning, AutoBackupResult, BackupRequest, CharactersRequest, CopyCharacterRequest,
+        QuickRequest, QuickSelection, RestorePlanWarning, RestoreRequest, RestoreResult,
+        SnapshotSummary,
     },
     watch::{AutoBackup, AutoBackupEvent, AutoBackupOptions, AutoTrigger},
 };
@@ -146,6 +147,43 @@ enum Cmd {
         /// Only snapshots in no folder.
         #[arg(long)]
         unfiled: bool,
+    },
+    /// List the character slots of the live save or a snapshot (Elden Ring).
+    Characters {
+        game_slug: String,
+        /// Read this snapshot instead of the live save.
+        #[arg(long)]
+        snapshot: Option<String>,
+        /// Save file, e.g. ER0000.co2 for Seamless Co-op (default: the main one).
+        #[arg(long)]
+        file: Option<String>,
+        #[arg(long)]
+        steam_id64: Option<String>,
+    },
+    /// Copy a character into a slot of the live save, from the live save
+    /// itself or from a snapshot. The game must be closed; the live save is
+    /// kept as a safety snapshot first.
+    CopyCharacter {
+        game_slug: String,
+        /// Source slot (1 to 10).
+        #[arg(long)]
+        from_slot: usize,
+        /// Destination slot in the live save (1 to 10).
+        #[arg(long)]
+        to_slot: usize,
+        /// Copy from this snapshot instead of the live save.
+        #[arg(long)]
+        from_snapshot: Option<String>,
+        #[arg(long)]
+        from_file: Option<String>,
+        /// Live save file to write (default: the source file's name).
+        #[arg(long)]
+        to_file: Option<String>,
+        /// Replace the character in the destination slot.
+        #[arg(long)]
+        replace: bool,
+        #[arg(long)]
+        steam_id64: Option<String>,
     },
     /// Move a snapshot to the trash (restore it with `trash restore`).
     Delete {
@@ -505,6 +543,90 @@ fn run(cli: Cli) -> Result<()> {
             }
             for snapshot in &result.snapshots {
                 print_snapshot_line(snapshot);
+            }
+        }
+        Cmd::Characters {
+            game_slug,
+            snapshot,
+            file,
+            steam_id64,
+        } => {
+            let result = api::list_characters(
+                &ctx,
+                &CharactersRequest {
+                    game_slug,
+                    snapshot,
+                    file,
+                    steam_id64,
+                },
+            )?;
+            if json {
+                return print_json(&result);
+            }
+            println!(
+                "{} in {} (account {})",
+                result.file,
+                result.snapshot.as_deref().unwrap_or(&result.location),
+                result.steam_id64
+            );
+            if result.files.len() > 1 {
+                println!("other files: {}", result.files.join(", "));
+            }
+            for slot in &result.slots {
+                let what = match (&slot.name, slot.active) {
+                    (Some(name), true) => format!("{name}, level {}", slot.level),
+                    (None, true) => format!("(unnamed), level {}", slot.level),
+                    (_, false) => "empty".to_string(),
+                };
+                let damaged = if slot.active && !slot.checksum_ok {
+                    "  (fails its checksum)"
+                } else {
+                    ""
+                };
+                println!("  {:>2}. {what}{damaged}", slot.slot);
+            }
+        }
+        Cmd::CopyCharacter {
+            game_slug,
+            from_slot,
+            to_slot,
+            from_snapshot,
+            from_file,
+            to_file,
+            replace,
+            steam_id64,
+        } => {
+            let result = api::copy_character(
+                &ctx,
+                &CopyCharacterRequest {
+                    game_slug,
+                    from_snapshot,
+                    from_file,
+                    from_slot,
+                    to_file,
+                    to_slot,
+                    steam_id64,
+                    replace,
+                },
+            )?;
+            if json {
+                return print_json(&result);
+            }
+            let name = result.name.as_deref().unwrap_or("the character");
+            println!(
+                "copied {name} into slot {} of {} ({})",
+                result.to_slot, result.file, result.save_dir
+            );
+            if let Some(replaced) = &result.replaced {
+                println!("replaced: {replaced}");
+            }
+            if let Some((from, to)) = &result.steam_id_changed {
+                println!("moved from account {from} to {to}");
+            }
+            match (&result.safety_backup, &result.current_save_matches) {
+                (Some(id), _) => println!("previous save kept as {id}"),
+                (None, Some(id)) => println!("previous save was already stored as {id}"),
+                (None, None) => {}
             }
         }
         Cmd::Delete { snapshot } => {

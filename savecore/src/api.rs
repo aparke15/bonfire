@@ -29,6 +29,7 @@ pub fn detect_games(ctx: &Context) -> anyhow::Result<DetectGamesResult> {
             install_dir: Some(app.install_dir.to_string()),
             save_candidates: resolve::resolve_save_candidates(manifest, Some(app), None)?,
             activity_warnings: process::game_activity_from_processes(manifest, &processes).warnings,
+            characters: manifest.characters.is_some(),
         });
     }
     Ok(DetectGamesResult { games })
@@ -253,6 +254,30 @@ pub fn prune(ctx: &Context, game_slug: Option<&str>, dry_run: bool) -> anyhow::R
         removed,
         purged_trash,
     })
+}
+
+/// The character slots in a game's live save or in a snapshot (games
+/// whose manifest names a character format: Elden Ring).
+pub fn list_characters(
+    ctx: &Context,
+    request: &CharactersRequest,
+) -> anyhow::Result<CharactersResult> {
+    crate::characters::list(ctx, request)
+}
+
+/// Copies a character from the live save or a snapshot into a slot of the
+/// live save. Refused while the game runs; the live save is kept as a
+/// safety snapshot first.
+pub fn copy_character(
+    ctx: &Context,
+    request: &CopyCharacterRequest,
+) -> anyhow::Result<CopyCharacterResult> {
+    let _lock = ctx.lock_backup_root()?;
+    let mut result = crate::characters::copy(ctx, request)?;
+    if result.safety_backup.is_some() {
+        result.pruned = prune_after_write(ctx, &request.game_slug, SnapshotKind::Safety)?;
+    }
+    Ok(result)
 }
 
 /// Moves a snapshot to its game's trash, where it stays for `[retention]

@@ -284,7 +284,7 @@ struct Replaced {
 }
 
 /// Writes `files` (relative path, contents) into `dir`, all or nothing.
-fn apply(dir: &Utf8Path, files: &[(String, Vec<u8>)]) -> anyhow::Result<()> {
+pub(crate) fn apply(dir: &Utf8Path, files: &[(String, Vec<u8>)]) -> anyhow::Result<()> {
     fs::create_dir_all(dir).with_context(|| format!("failed to create {dir}"))?;
     let mut replaced = Vec::new();
     let outcome = files.iter().try_for_each(|(relative, bytes)| {

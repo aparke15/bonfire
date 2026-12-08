@@ -143,6 +143,7 @@
       "ER*.co2",
       "ER*.co2.bak"
     ],
+    "characters": "elden_ring",
     "notes": "Seamless Co-op saves use .co2. Restores take effect at the title screen until the 'updating save data' toast."
   },
   {

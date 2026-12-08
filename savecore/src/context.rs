@@ -1,9 +1,11 @@
 //! Everything an API call needs that comes from outside the request:
-//! settings, game manifests, the Steam install and the process table.
+//! host facts, settings, game manifests, the Steam install, the process
+//! table and the clock.
 //! Build one per command (CLI) or per refresh (desktop app).
 
 use crate::{
     GameManifest,
+    clock::{Clock, SystemClock},
     config::{self, Environment, Settings, SettingsOverrides},
     load_manifests, manifest,
     process::{PlatformProcessProvider, ProcessProvider},
@@ -12,18 +14,22 @@ use crate::{
     store::{LockedSnapshotStore, SnapshotStore},
 };
 use anyhow::bail;
+use chrono::{DateTime, Utc};
 use std::{fmt, sync::Arc, time::Duration};
 
 const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 pub struct Context {
+    /// Host facts: OS, environment variables, known folders, Steam roots.
+    environment: Environment,
     settings: Settings,
     manifests: Vec<GameManifest>,
     /// Whether the user's manifest override file was found and applied.
     manifests_overridden: bool,
     steam: SteamInstall,
     processes: Arc<dyn ProcessProvider>,
+    clock: Arc<dyn Clock>,
     stable_read: StableReadPolicy,
 }
 
@@ -57,19 +63,30 @@ impl Context {
         if let Some(path) = override_path {
             manifests = manifest::merge(manifests, manifest::load_override(path)?);
         }
-        let steam = steam::discover(settings.steam_root_override.as_deref())?;
+        let steam = match &settings.steam_root_override {
+            Some(root) => steam::discover(std::slice::from_ref(root))?,
+            None => steam::discover(&env.steam_roots)?,
+        };
         Ok(Self {
+            environment: env.clone(),
             manifests_overridden: override_path.is_some(),
             settings,
             manifests,
             steam,
             processes: Arc::new(PlatformProcessProvider),
+            clock: Arc::new(SystemClock),
             stable_read: StableReadPolicy::default(),
         })
     }
 
     pub fn with_process_provider(mut self, provider: impl ProcessProvider + 'static) -> Self {
         self.processes = Arc::new(provider);
+        self
+    }
+
+    /// Where [`Context::now`] reads the time.
+    pub fn with_clock(mut self, clock: impl Clock + 'static) -> Self {
+        self.clock = Arc::new(clock);
         self
     }
 
@@ -81,6 +98,11 @@ impl Context {
 
     pub fn stable_read(&self) -> StableReadPolicy {
         self.stable_read
+    }
+
+    /// The host facts this context was loaded with.
+    pub fn environment(&self) -> &Environment {
+        &self.environment
     }
 
     pub fn settings(&self) -> &Settings {
@@ -103,6 +125,11 @@ impl Context {
 
     pub fn processes(&self) -> &dyn ProcessProvider {
         self.processes.as_ref()
+    }
+
+    /// The current time, from the context's clock.
+    pub fn now(&self) -> DateTime<Utc> {
+        self.clock.now()
     }
 
     pub fn game(&self, slug: &str) -> anyhow::Result<Game<'_>> {
@@ -151,7 +178,7 @@ mod tests {
     use std::fs;
 
     fn load(fixture: &Fixture) -> anyhow::Result<Context> {
-        Context::load_with(SettingsOverrides::default(), &fixture.env())
+        Context::load_with(SettingsOverrides::default(), &fixture.environment())
     }
 
     fn write_override(fixture: &Fixture, json: &str) {

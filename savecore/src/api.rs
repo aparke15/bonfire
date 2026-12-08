@@ -28,7 +28,12 @@ pub fn detect_games(ctx: &Context) -> anyhow::Result<DetectGamesResult> {
             steam_appid: Some(app.appid),
             installed_name: Some(app.name.clone()),
             install_dir: Some(app.install_dir.to_string()),
-            save_candidates: resolve::resolve_save_candidates(manifest, Some(app), None)?,
+            save_candidates: resolve::resolve_save_candidates(
+                manifest,
+                Some(app),
+                None,
+                ctx.environment(),
+            )?,
             activity_warnings: process::game_activity_from_processes(manifest, &processes).warnings,
         });
     }
@@ -90,7 +95,7 @@ fn prune_after_write(
         store,
         Some(game_slug),
         settings.retention.trash_days,
-        chrono::Utc::now(),
+        ctx.now(),
     );
     Ok(removed.into_iter().map(|summary| summary.id).collect())
 }
@@ -188,7 +193,7 @@ pub fn select_quick(
 pub fn auto_backup(ctx: &Context, request: &AutoBackupRequest) -> anyhow::Result<AutoBackupResult> {
     let game = ctx.game(&request.game_slug)?;
     let store = ctx.lock_backup_root()?;
-    let (source, candidates) = backup::resolve_source(&game, request.steam_id64.as_deref())?;
+    let (source, candidates) = backup::resolve_source(ctx, &game, request.steam_id64.as_deref())?;
     let current = backup::read_current(ctx, &game, &source)?;
     if let Some(id) = store.find_matching(&request.game_slug, &current.files)? {
         return Ok(AutoBackupResult {
@@ -252,15 +257,11 @@ pub fn prune(ctx: &Context, game_slug: Option<&str>, dry_run: bool) -> anyhow::R
                 &retention::AUTOMATIC_KINDS,
             )?);
         }
-        purged_trash = trash::purge_expired(
-            &store,
-            game_slug,
-            settings.retention.trash_days,
-            chrono::Utc::now(),
-        )?
-        .iter()
-        .map(ToString::to_string)
-        .collect();
+        purged_trash =
+            trash::purge_expired(&store, game_slug, settings.retention.trash_days, ctx.now())?
+                .iter()
+                .map(ToString::to_string)
+                .collect();
     }
     Ok(PruneResult {
         dry_run,
@@ -275,7 +276,7 @@ pub fn prune(ctx: &Context, game_slug: Option<&str>, dry_run: bool) -> anyhow::R
 /// quicksave.
 pub fn delete_snapshot(ctx: &Context, id: &str) -> anyhow::Result<SnapshotSummary> {
     let id = SnapshotId::parse(id)?;
-    trash::move_to_trash(&ctx.lock_backup_root()?, &id, chrono::Utc::now())
+    trash::move_to_trash(&ctx.lock_backup_root()?, &id, ctx.now())
 }
 
 /// Lists the trash of one game or all, most recently deleted first.
@@ -456,11 +457,7 @@ pub fn check_game_activity(
     process::check_game_activity(ctx.manifests(), game_slug, ctx.processes())
 }
 
-// The fixture lays saves out the way Proton does. On Windows the manifests
-// resolve through the real %APPDATA% instead, which these tests must never
-// read or write, so they run on Linux (and other Unix) only until the
-// platform environment can be injected through `Context`.
-#[cfg(all(test, not(windows)))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
@@ -508,9 +505,10 @@ mod tests {
 
         let dir = camino::Utf8PathBuf::from(&result.snapshot_dir);
         assert!(dir.starts_with(&fixture.backup_root));
+        // Snapshot IDs are `<game>/<name>` on every OS.
         assert_eq!(
-            result.snapshot_id.as_deref(),
-            Some(dir.strip_prefix(&fixture.backup_root).unwrap().as_str())
+            result.snapshot_id,
+            Some(format!("ds3/{}", dir.file_name().unwrap()))
         );
         let metadata: serde_json::Value =
             serde_json::from_slice(&fs::read(dir.join(METADATA_FILE)).unwrap()).unwrap();
@@ -561,11 +559,7 @@ mod tests {
     fn backup_uses_secondary_steam_library() {
         let fixture = Fixture::ds3_in_secondary_library();
         let result = backup(&fixture);
-        assert!(
-            result
-                .source_save_path
-                .starts_with(fixture.save_dir.as_str())
-        );
+        assert!(camino::Utf8Path::new(&result.source_save_path).starts_with(&fixture.save_dir));
     }
 
     #[test]
@@ -642,8 +636,10 @@ mod tests {
             }]
         );
         assert_eq!(
-            plan.restore_destination_path.as_deref(),
-            Some(fixture.save_dir.as_str())
+            plan.restore_destination_path
+                .as_deref()
+                .map(camino::Utf8Path::new),
+            Some(fixture.save_dir.as_path())
         );
         assert!(plan.safety_backup_planned);
     }
@@ -668,8 +664,10 @@ mod tests {
 
         let plan = plan_restore(&fixture.ctx(), &request).unwrap();
         assert_eq!(
-            plan.restore_destination_path.as_deref(),
-            Some(other.as_str())
+            plan.restore_destination_path
+                .as_deref()
+                .map(camino::Utf8Path::new),
+            Some(other.as_path())
         );
         assert_eq!(plan.warnings, vec![RestorePlanWarning::SteamIdMismatch]);
         assert!(plan.blocking_warnings.is_empty());
@@ -725,11 +723,24 @@ mod tests {
             plan.warnings
                 .contains(&RestorePlanWarning::GameNotCurrentlyDetected)
         );
-        assert!(
-            plan.warnings
-                .contains(&RestorePlanWarning::NoRestoreTargetResolved)
-        );
-        assert!(plan.restore_destination_path.is_none());
+        match crate::Os::host() {
+            // The Proton prefix lives in the Steam library, so without the
+            // game there is nowhere to restore to.
+            crate::Os::Linux => {
+                assert!(
+                    plan.warnings
+                        .contains(&RestorePlanWarning::NoRestoreTargetResolved)
+                );
+                assert!(plan.restore_destination_path.is_none());
+            }
+            // `%APPDATA%` doesn't depend on the install.
+            crate::Os::Windows => assert_eq!(
+                plan.restore_destination_path
+                    .as_deref()
+                    .map(camino::Utf8Path::new),
+                Some(fixture.save_dir.as_path())
+            ),
+        }
     }
 
     #[test]
@@ -1036,11 +1047,12 @@ mod tests {
     fn settings_reflect_the_fixture_environment() {
         let fixture = Fixture::ds3();
         let settings = effective_settings(&fixture.ctx());
-        assert_eq!(settings.backup_root, fixture.backup_root.to_string());
         assert_eq!(
-            settings.steam_root_override.as_deref(),
-            Some(fixture.steam_root.as_str())
+            camino::Utf8Path::new(&settings.backup_root),
+            fixture.backup_root
         );
+        // The fixture's Steam root is a default root, not an override.
+        assert_eq!(settings.steam_root_override, None);
         assert!(!settings.config_loaded);
         assert_eq!(settings.retention, crate::config::Retention::default());
     }
@@ -1378,22 +1390,20 @@ mod tests {
                 .purged_trash
                 .is_empty()
         );
-        let ctx = fixture.ctx();
-        let purged = crate::trash::purge_expired(
-            &ctx.lock_backup_root().unwrap(),
-            None,
-            30,
-            chrono::Utc::now() + chrono::Duration::days(31),
-        )
-        .unwrap();
-        assert_eq!(purged, [id]);
+        fixture.clock.advance(chrono::Duration::days(31));
+        assert_eq!(
+            prune(&fixture.ctx(), None, false).unwrap().purged_trash,
+            [id]
+        );
         // 0 days keeps trash forever.
+        fixture.write_config("[retention]\ntrash_days = 0\n");
         let id = backup(&fixture).snapshot_id.unwrap();
         delete_snapshot(&fixture.ctx(), &id).unwrap();
-        let far = chrono::Utc::now() + chrono::Duration::days(10_000);
+        fixture.clock.advance(chrono::Duration::days(10_000));
         assert!(
-            crate::trash::purge_expired(&ctx.lock_backup_root().unwrap(), None, 0, far)
+            prune(&fixture.ctx(), None, false)
                 .unwrap()
+                .purged_trash
                 .is_empty()
         );
     }

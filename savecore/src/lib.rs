@@ -4,6 +4,7 @@ pub mod api;
 pub mod archive;
 pub mod atomic;
 mod backup;
+pub mod clock;
 pub mod config;
 pub mod context;
 pub mod folders;
@@ -24,7 +25,7 @@ pub mod watch;
 #[cfg(test)]
 mod test_support;
 
-pub use config::{Environment, Settings, SettingsOverrides};
+pub use config::{Environment, Os, Settings, SettingsOverrides};
 pub use context::Context;
 /// The `toml_edit` that [`config::ConfigDocument`] uses, for frontends that
 /// edit their own tables of `config.toml`.

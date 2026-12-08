@@ -8,7 +8,7 @@ use crate::{
 };
 use anyhow::{Context as _, bail};
 use camino::{Utf8Path, Utf8PathBuf};
-use chrono::{SecondsFormat, Utc};
+use chrono::SecondsFormat;
 use glob::Pattern;
 use std::fs;
 use walkdir::WalkDir;
@@ -24,7 +24,7 @@ pub(crate) fn backup(
     request: &BackupRequest,
 ) -> anyhow::Result<BackupResult> {
     let game = ctx.game(&request.game_slug)?;
-    let (selected, candidates) = resolve_source(&game, request.steam_id64.as_deref())?;
+    let (selected, candidates) = resolve_source(ctx, &game, request.steam_id64.as_deref())?;
     let current = read_current(ctx, &game, &selected)?;
     write_snapshot(ctx, store, &game, &selected, &candidates, request, current)
 }
@@ -32,12 +32,14 @@ pub(crate) fn backup(
 /// Picks the save directory to back up from: the existing candidate with
 /// the most save files. Returns it and all candidates.
 pub(crate) fn resolve_source(
+    ctx: &Context,
     game: &Game<'_>,
     steam_id64: Option<&str>,
 ) -> anyhow::Result<(ResolvedSaveCandidate, Vec<ResolvedSaveCandidate>)> {
     let manifest = game.manifest;
     ensure_installed(game)?;
-    let candidates = resolve::resolve_save_candidates(manifest, game.steam_app, steam_id64)?;
+    let candidates =
+        resolve::resolve_save_candidates(manifest, game.steam_app, steam_id64, ctx.environment())?;
     let Some(selected) = resolve::select_best_candidate(&candidates) else {
         let attempted = candidates
             .iter()
@@ -88,7 +90,7 @@ pub(crate) fn write_snapshot(
     let source = Utf8PathBuf::from(&selected.path);
     let StableFiles { contents, files } = current;
     let activity_warnings = process::activity_warnings(manifest, ctx.processes())?;
-    let now = Utc::now();
+    let now = ctx.now();
 
     let mut result = BackupResult {
         game_slug: manifest.slug.clone(),

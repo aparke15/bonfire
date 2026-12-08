@@ -1,4 +1,5 @@
-use camino::{Utf8Path, Utf8PathBuf};
+use crate::config::Environment;
+use camino::Utf8PathBuf;
 use std::{collections::HashMap, fs};
 
 #[derive(Debug, Clone)]
@@ -15,18 +16,12 @@ pub struct SteamApp {
     pub install_dir: Utf8PathBuf,
 }
 
-/// Finds Steam libraries and installed apps. With an override, only that
-/// root is searched; otherwise the platform's usual install locations are.
-pub fn discover(steam_root_override: Option<&Utf8Path>) -> anyhow::Result<SteamInstall> {
-    match steam_root_override {
-        Some(root) => find_from_roots(vec![root.to_path_buf()]),
-        None => find_from_roots(default_steam_roots()),
-    }
-}
-
-pub(crate) fn find_from_roots(roots: Vec<Utf8PathBuf>) -> anyhow::Result<SteamInstall> {
+/// Finds Steam libraries and installed apps from `roots`: the Steam root
+/// override if one is set, otherwise [`Environment::steam_roots`]. Roots
+/// without a `libraryfolders.vdf` are skipped.
+pub fn discover(roots: &[Utf8PathBuf]) -> anyhow::Result<SteamInstall> {
     let mut libraries = vec![];
-    for root in &roots {
+    for root in roots {
         let libvdf = root.join("steamapps/libraryfolders.vdf");
         if !libvdf.exists() {
             continue;
@@ -81,45 +76,38 @@ pub(crate) fn find_from_roots(roots: Vec<Utf8PathBuf>) -> anyhow::Result<SteamIn
     Ok(SteamInstall { libraries, apps })
 }
 
-fn default_steam_roots() -> Vec<Utf8PathBuf> {
-    platform_steam_roots()
-        .into_iter()
-        .filter(|path| path.exists())
-        .collect()
-}
-
-#[cfg(target_os = "windows")]
-fn platform_steam_roots() -> Vec<Utf8PathBuf> {
-    let mut roots = windows_registry_steam_roots();
-
-    for path in [
-        std::env::var("ProgramFiles(x86)")
-            .ok()
-            .map(|root| Utf8PathBuf::from(root).join("Steam")),
-        std::env::var("ProgramFiles")
-            .ok()
-            .map(|root| Utf8PathBuf::from(root).join("Steam")),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        roots.push(path);
-    }
-
+/// Where Steam is usually installed on this host. Called once, while
+/// [`Environment::from_process`] captures the host.
+pub(crate) fn default_roots(env: &Environment) -> Vec<Utf8PathBuf> {
+    let mut roots = platform_roots(env);
     roots.sort();
     roots.dedup();
     roots
 }
 
+#[cfg(target_os = "windows")]
+fn platform_roots(env: &Environment) -> Vec<Utf8PathBuf> {
+    let mut roots = windows_registry_steam_roots();
+    for var in ["ProgramFiles(x86)", "ProgramFiles"] {
+        if let Some(root) = env.var(var) {
+            roots.push(Utf8PathBuf::from(root).join("Steam"));
+        }
+    }
+    roots
+}
+
 #[cfg(not(target_os = "windows"))]
-fn platform_steam_roots() -> Vec<Utf8PathBuf> {
+fn platform_roots(env: &Environment) -> Vec<Utf8PathBuf> {
+    let Some(home) = &env.home_dir else {
+        return Vec::new();
+    };
     [
-        "~/.local/share/Steam",
-        "~/.steam/steam",
-        "~/.var/app/com.valvesoftware.Steam/.local/share/Steam",
+        ".local/share/Steam",
+        ".steam/steam",
+        ".var/app/com.valvesoftware.Steam/.local/share/Steam",
     ]
     .into_iter()
-    .map(|path| Utf8PathBuf::from(shellexpand::tilde(path).to_string()))
+    .map(|path| home.join(path))
     .collect()
 }
 
@@ -193,7 +181,7 @@ mod tests {
         )
         .unwrap();
 
-        let install = discover(Some(&root)).unwrap();
+        let install = discover(std::slice::from_ref(&root)).unwrap();
         let app = install.apps.get(&374320).unwrap();
 
         assert_eq!(app.steamapps_dir, steamapps);
@@ -225,7 +213,7 @@ mod tests {
         )
         .unwrap();
 
-        let install = discover(Some(&root)).unwrap();
+        let install = discover(std::slice::from_ref(&root)).unwrap();
         let app = install.apps.get(&374320).unwrap();
 
         assert!(install.libraries.contains(&primary_steamapps));
@@ -263,7 +251,7 @@ mod tests {
         )
         .unwrap();
 
-        let install = find_from_roots(vec![root.clone()]).unwrap();
+        let install = discover(std::slice::from_ref(&root)).unwrap();
         let app = install.apps.get(&1245620).unwrap();
 
         assert_eq!(app.steamapps_dir, secondary_steamapps);

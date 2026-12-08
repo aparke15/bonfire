@@ -10,7 +10,10 @@ use crate::{atomic::atomic_write, snapshot::SnapshotKind};
 use anyhow::{Context as _, anyhow, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, fs};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+};
 use toml_edit::{DocumentMut, Item, Table, TableLike};
 
 pub const STEAM_ROOT_ENV: &str = "soft_souls_steam_root";
@@ -151,6 +154,9 @@ pub struct Settings {
     /// it exists (a configured path must exist).
     pub manifests_path: Option<Utf8PathBuf>,
     pub retention: Retention,
+    /// The Steam account to use per game (`[steam_ids]`): game slug to
+    /// SteamID64. Applied when a request names no account.
+    pub steam_ids: BTreeMap<String, String>,
 }
 
 /// How many snapshots of each automatic kind to keep per game (config
@@ -192,18 +198,32 @@ impl Retention {
 }
 
 /// The typed view of the sections of `config.toml` that the core owns:
-/// `[paths]` and `[retention]`. Other top-level tables (such as the desktop
-/// app's `[app]`) are allowed and left to their owners; read them through
-/// [`ConfigDocument::table`].
+/// `[paths]`, `[retention]` and `[steam_ids]`. Other top-level tables (such
+/// as the desktop app's `[app]`) are allowed and left to their owners; read
+/// them through [`ConfigDocument::table`].
 ///
-/// To add a core section: add a field here and write it in
-/// [`ConfigDocument::set_core`].
+/// To add a core section: add a field here, write it in
+/// [`ConfigDocument::set_core`] and list it in [`CORE_SECTIONS`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct CoreConfig {
     pub paths: ConfigPaths,
     pub retention: Retention,
+    /// `[steam_ids]`: which Steam account's save is the user's, per game
+    /// that has several (game slug to SteamID64). A request without a
+    /// `steam_id64` uses the game's entry.
+    ///
+    /// Older configs kept this as `[app].steam_ids`; it is read from there
+    /// while `[steam_ids]` is missing, and moved by the next
+    /// [`ConfigDocument::set_core`].
+    pub steam_ids: BTreeMap<String, String>,
 }
+
+/// The top-level tables the core owns.
+const CORE_SECTIONS: [&str; 3] = ["paths", "retention", "steam_ids"];
+/// Where older configs kept `[steam_ids]`: a key of this table.
+const LEGACY_STEAM_IDS_TABLE: &str = "app";
+const STEAM_IDS: &str = "steam_ids";
 
 /// `[paths]`, as written in the file (unresolved: `~` and relative paths are
 /// expanded by [`resolve_settings`]).
@@ -263,16 +283,53 @@ impl ConfigDocument {
     /// The core sections, typed. A wrong value or an unknown key under
     /// `[retention]` is an error that names the key, such as
     /// `retention.quick: invalid type: string "ten", expected u32`.
+    ///
+    /// Without a `[steam_ids]` table, the Steam accounts come from the older
+    /// `[app].steam_ids`. Every account must be a SteamID64.
     pub fn core(&self) -> anyhow::Result<CoreConfig> {
-        toml_edit::de::from_document(self.doc.clone())
-            .map_err(|error| anyhow!(describe_de_error(&error)))
+        self.read_core()
             .with_context(|| format!("failed to parse config {}", self.path))
+    }
+
+    fn read_core(&self) -> anyhow::Result<CoreConfig> {
+        let mut core: CoreConfig = toml_edit::de::from_document(self.doc.clone())
+            .map_err(|error| anyhow!(describe_de_error(&error)))?;
+        let mut key = STEAM_IDS.to_string();
+        if self.doc.get(STEAM_IDS).is_none()
+            && let Some(legacy) = self.legacy_steam_ids()
+        {
+            key = format!("{LEGACY_STEAM_IDS_TABLE}.{STEAM_IDS}");
+            let table = legacy
+                .as_table_like()
+                .ok_or_else(|| anyhow!("{key}: expected a table"))?;
+            core.steam_ids = table
+                .iter()
+                .map(|(game, id)| match id.as_str() {
+                    Some(id) => Ok((game.to_string(), id.to_string())),
+                    None => bail!("{key}.{game}: expected a string"),
+                })
+                .collect::<anyhow::Result<_>>()?;
+        }
+        for (game, id) in &core.steam_ids {
+            crate::resolve::parse_steam_id64(id)
+                .map_err(|error| anyhow!("{key}.{game}: {error}"))?;
+        }
+        Ok(core)
+    }
+
+    /// `[app].steam_ids`, where older configs kept `[steam_ids]`.
+    fn legacy_steam_ids(&self) -> Option<&Item> {
+        self.doc
+            .get(LEGACY_STEAM_IDS_TABLE)
+            .and_then(Item::as_table_like)
+            .and_then(|app| app.get(STEAM_IDS))
     }
 
     /// Writes `config` into the core sections. Only keys whose value
     /// changes are written, and an existing value keeps its comments and
     /// spacing. An empty (or `None`) path removes its key, so the core falls
-    /// back to its default.
+    /// back to its default. The Steam accounts are always written to
+    /// `[steam_ids]`, and the older `[app].steam_ids` is removed.
     pub fn set_core(&mut self, config: &CoreConfig) {
         let current = self.core().ok();
         let current_paths = current.as_ref().map(|current| &current.paths);
@@ -333,6 +390,35 @@ impl ConfigDocument {
                 set_value(self.section_mut("retention"), key, i64::from(new));
             }
         }
+
+        self.set_steam_ids(&config.steam_ids);
+    }
+
+    /// Writes `[steam_ids]` and removes `[app].steam_ids`. No table is added
+    /// when there are no accounts to write.
+    fn set_steam_ids(&mut self, ids: &BTreeMap<String, String>) {
+        if let Some(app) = self
+            .doc
+            .get_mut(LEGACY_STEAM_IDS_TABLE)
+            .and_then(Item::as_table_like_mut)
+        {
+            app.remove(STEAM_IDS);
+        }
+        if ids.is_empty() && self.doc.get(STEAM_IDS).is_none() {
+            return;
+        }
+        let table = self.section_mut(STEAM_IDS);
+        let stale = table
+            .iter()
+            .map(|(game, _)| game.to_string())
+            .filter(|game| !ids.contains_key(game))
+            .collect::<Vec<_>>();
+        for game in stale {
+            table.remove(&game);
+        }
+        for (game, id) in ids {
+            set_value(table, game, id.trim());
+        }
     }
 
     /// A table that isn't a core section, such as `[app]`; `None` if the
@@ -375,11 +461,14 @@ impl ConfigDocument {
         atomic_write(&self.path, self.doc.to_string().as_bytes())
     }
 
-    /// The core sections as written, to tell whether they changed.
+    /// The core sections as written (and `[app].steam_ids`, which the core
+    /// reads too), to tell whether they changed.
     fn core_text(&self) -> String {
-        ["paths", "retention"]
+        CORE_SECTIONS
             .iter()
-            .map(|name| self.doc.get(name).map(Item::to_string).unwrap_or_default())
+            .map(|name| self.doc.get(name))
+            .chain([self.legacy_steam_ids()])
+            .map(|item| item.map(Item::to_string).unwrap_or_default())
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -483,6 +572,7 @@ pub fn resolve_settings(
         retention: config
             .as_ref()
             .map_or_else(Retention::default, |config| config.retention),
+        steam_ids: config.map(|config| config.steam_ids).unwrap_or_default(),
     })
 }
 
@@ -814,9 +904,120 @@ mod tests {
             assert_eq!(fs::read_to_string(&path).unwrap(), original);
         }
 
+        const ID_A: &str = "76561198000000000";
+        const ID_B: &str = "76561198000000001";
+
+        #[test]
+        fn steam_ids_are_read() {
+            let (_temp, _path, doc) = doc_with(&format!(
+                "[steam_ids]\nds3 = \"{ID_A}\"\nelden-ring = '{ID_B}'\n"
+            ));
+            assert_eq!(
+                doc.core().unwrap().steam_ids,
+                BTreeMap::from([
+                    ("ds3".into(), ID_A.into()),
+                    ("elden-ring".into(), ID_B.into()),
+                ])
+            );
+        }
+
+        #[test]
+        fn app_steam_ids_are_read_only_while_steam_ids_is_missing() {
+            let legacy = format!("[app]\nsounds = false\n[app.steam_ids]\nds3 = \"{ID_A}\"\n");
+            let (_temp, _path, doc) = doc_with(&legacy);
+            assert_eq!(
+                doc.core().unwrap().steam_ids,
+                BTreeMap::from([("ds3".into(), ID_A.into())])
+            );
+
+            let (_temp, _path, doc) =
+                doc_with(&format!("[steam_ids]\nsekiro = \"{ID_B}\"\n\n{legacy}"));
+            assert_eq!(
+                doc.core().unwrap().steam_ids,
+                BTreeMap::from([("sekiro".into(), ID_B.into())])
+            );
+
+            // An empty table still counts: nothing falls back.
+            let (_temp, _path, doc) = doc_with(&format!("[steam_ids]\n\n{legacy}"));
+            assert!(doc.core().unwrap().steam_ids.is_empty());
+        }
+
+        #[test]
+        fn loading_settings_never_writes_the_file() {
+            let temp = crate::test_support::temp_dir();
+            let legacy = format!("[app]\nsounds = false\n[app.steam_ids]\nds3 = \"{ID_A}\"\n");
+            let path = write_config(&temp, &legacy);
+            let settings = resolve_settings(SettingsOverrides::default(), &env_in(&temp)).unwrap();
+            assert_eq!(settings.steam_ids["ds3"], ID_A);
+            assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
+        }
+
+        #[test]
+        fn invalid_steam_ids_name_their_key() {
+            for (text, key) in [
+                ("[steam_ids]\nds3 = \"7656\"\n", "steam_ids.ds3: "),
+                ("[steam_ids]\nds3 = 7656\n", "steam_ids.ds3: "),
+                ("[app.steam_ids]\nds3 = \"x\"\n", "app.steam_ids.ds3: "),
+                ("[app.steam_ids]\nds3 = 1\n", "app.steam_ids.ds3: "),
+                ("[app]\nsteam_ids = 1\n", "app.steam_ids: "),
+            ] {
+                let (_temp, _path, doc) = doc_with(text);
+                let err = format!("{:#}", doc.core().unwrap_err());
+                assert!(err.contains(key), "{text}: {err}");
+            }
+        }
+
+        #[test]
+        fn set_core_moves_app_steam_ids_and_keeps_the_rest_of_app() {
+            let (_temp, path, mut doc) = doc_with(&format!(
+                "[app]\nsounds = false # quiet\n\n[app.steam_ids]\nds3 = \"{ID_A}\"\n"
+            ));
+            let core = doc.core().unwrap();
+            doc.set_core(&core);
+            doc.save().unwrap();
+
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(!text.contains("app.steam_ids"), "{text}");
+            assert!(text.contains("[app]\nsounds = false # quiet\n"), "{text}");
+            assert!(
+                text.contains(&format!("[steam_ids]\nds3 = \"{ID_A}\"\n")),
+                "{text}"
+            );
+            assert_eq!(ConfigDocument::load(&path).unwrap().core().unwrap(), core);
+        }
+
+        #[test]
+        fn set_core_edits_steam_ids_in_place() {
+            let (_temp, path, mut doc) = doc_with(&format!(
+                "[steam_ids]\n# mine\nds3 = \"{ID_A}\" # main\nsekiro = \"{ID_A}\"\n"
+            ));
+            let mut core = doc.core().unwrap();
+            core.steam_ids.insert("ds3".into(), ID_B.into());
+            core.steam_ids.remove("sekiro");
+            core.steam_ids.insert("elden-ring".into(), ID_A.into());
+            doc.set_core(&core);
+            doc.save().unwrap();
+
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                format!("[steam_ids]\n# mine\nds3 = \"{ID_B}\" # main\nelden-ring = \"{ID_A}\"\n")
+            );
+        }
+
+        #[test]
+        fn save_refuses_an_invalid_steam_id() {
+            let (_temp, path, mut doc) = doc_with("");
+            let mut core = doc.core().unwrap();
+            core.steam_ids.insert("ds3".into(), "me".into());
+            doc.set_core(&core);
+            let err = format!("{:#}", doc.save().unwrap_err());
+            assert!(err.contains("steam_ids.ds3"), "{err}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), "");
+        }
+
         #[test]
         fn other_tables_survive_set_core_and_save() {
-            let original = "[app]\nsounds = false # quiet\n[app.steam_ids]\nds3 = \"7656\"\n\n[backup]\ncompression = \"deflate\"\n";
+            let original = "[app]\nsounds = false # quiet\n[app.window]\nwidth = 800\n\n[backup]\ncompression = \"deflate\"\n";
             let (_temp, path, mut doc) = doc_with(original);
             let mut core = doc.core().unwrap();
             core.retention.auto = 4;
@@ -825,7 +1026,7 @@ mod tests {
             doc.save().unwrap();
 
             let text = fs::read_to_string(&path).unwrap();
-            assert!(text.contains("[app.steam_ids]\nds3 = \"7656\"\n"), "{text}");
+            assert!(text.contains("[app.window]\nwidth = 800\n"), "{text}");
             assert!(
                 text.contains("[backup]\ncompression = \"deflate\"\n"),
                 "{text}"

@@ -201,7 +201,12 @@ quick = 10                               # defaults shown
 auto = 20
 safety = 10
 trash_days = 30                          # deleted snapshots stay in the trash this long; 0 = until emptied
+
+[steam_ids]                              # which Steam account's save is yours, per game with several
+ds3 = "76561198000000000"                # game slug = SteamID64
 ```
+
+`[steam_ids]` applies to every command and to the app: a backup, restore, quicksave, quickload or watch that names no account (`--steam-id64`) uses the game's entry, and an explicit `--steam-id64` always wins. The app sets it from the account picker in a game's header. Configs from before this setting kept it as `[app].steam_ids`; that is still read while `[steam_ids]` is missing, and moved to `[steam_ids]` the next time the app saves its settings. Loading the config never rewrites the file.
 
 Retention runs after every quicksave (quick), auto-backup (auto) and restore that took a safety snapshot (safety), and on `savectl prune` (all three). The newest snapshots of each kind are kept. Manual snapshots are never pruned, and neither are labeled snapshots, snapshots in a folder, or the current quicksave, whatever its kind or age; those don't count toward the limits either. Pruned snapshots are deleted outright; deleting by hand (`savectl delete`, or **Delete** in the app) goes through the trash.
 

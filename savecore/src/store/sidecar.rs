@@ -48,13 +48,10 @@ pub(crate) fn write<S: Sidecar>(path: &Utf8Path, sidecar: &S) -> anyhow::Result<
     write_json(path, &value)
 }
 
-/// Writes `value` as pretty JSON to `path` atomically: to a `.partial` file
-/// next to it, then renamed into place.
+/// Writes `value` as pretty JSON to `path` atomically (see
+/// [`crate::atomic::atomic_write`]).
 pub(crate) fn write_json(path: &Utf8Path, value: &impl Serialize) -> anyhow::Result<()> {
-    let partial = path.with_file_name(format!("{}.partial", path.file_name().unwrap_or("sidecar")));
-    fs::write(&partial, serde_json::to_vec_pretty(value)?)
-        .with_context(|| format!("failed to write {partial}"))?;
-    fs::rename(&partial, path).with_context(|| format!("failed to move {partial} into place"))
+    crate::atomic::atomic_write(path, &serde_json::to_vec_pretty(value)?)
 }
 
 /// Removes the sidecar at `path`, if there is one.

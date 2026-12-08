@@ -45,6 +45,8 @@ pub struct BackupRequest {
     pub kind: SnapshotKind,
     pub label: Option<String>,
     pub notes: Option<String>,
+    /// File the snapshot in this folder (created if needed).
+    pub folder: Option<String>,
     /// Write the snapshot into this directory instead of the backup root.
     pub out_dir: Option<String>,
     pub dry_run: bool,
@@ -246,6 +248,9 @@ pub struct SnapshotSummary {
     pub created_at: Option<String>,
     pub kind: Option<SnapshotKind>,
     pub label: Option<String>,
+    /// The folder the snapshot is filed in.
+    #[serde(default)]
+    pub folder: Option<String>,
     pub steam_id64: Option<String>,
     pub file_count: Option<usize>,
     pub archive_size: Option<u64>,
@@ -374,4 +379,40 @@ pub struct PruneResult {
     pub retention: Retention,
     /// Snapshots removed (or, for a dry run, that would be).
     pub removed: Vec<SnapshotSummary>,
+    /// Trashed snapshots deleted for good because they were older than
+    /// `trash_days` (never on a dry run).
+    #[serde(default)]
+    pub purged_trash: Vec<String>,
+}
+
+/// A deleted snapshot waiting in the trash.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrashEntry {
+    /// `id` is `<game>/<timestamp>`, as before it was deleted.
+    pub summary: SnapshotSummary,
+    /// RFC 3339; missing if the trash record is unreadable.
+    pub trashed_at: Option<String>,
+    /// When it will be deleted for good; `None` if never.
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListTrashResult {
+    pub backup_root: String,
+    pub trash_days: u32,
+    pub entries: Vec<TrashEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FolderInfo {
+    pub name: String,
+    pub snapshot_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListFoldersResult {
+    pub game_slug: String,
+    /// In the game's order (`folders.json`), then any only snapshots name.
+    pub folders: Vec<FolderInfo>,
+    pub unfiled_count: usize,
 }

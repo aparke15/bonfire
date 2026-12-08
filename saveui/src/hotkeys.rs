@@ -8,7 +8,10 @@
 //!   exists (KDE, GNOME, Hyprland). Some desktops ask the user to confirm or
 //!   bind the keys themselves; Hyprland ignores the suggested keys.
 //!
-//! Both deliver to the hub, which drops the duplicate when both fire.
+//! - On Windows, a low-level keyboard hook as well ([`crate::keyhook`]), for
+//!   games that switch `RegisterHotKey` hotkeys off while focused.
+//!
+//! All deliver to the hub, which drops the duplicate when several fire.
 //! `GlobalHotKeyManager` must live on the main thread (Windows needs the
 //! thread's message loop), so this type is not `Send`.
 
@@ -29,7 +32,7 @@ pub struct Hotkeys {
     status: String,
     #[cfg(target_os = "linux")]
     portal: Option<portal::Portal>,
-    #[cfg(target_os = "linux")]
+    #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
     hub: Sender<HubCommand>,
 }
 
@@ -59,7 +62,6 @@ impl Hotkeys {
             status,
             #[cfg(target_os = "linux")]
             portal: None,
-            #[cfg(target_os = "linux")]
             hub,
         }
     }
@@ -72,6 +74,8 @@ impl Hotkeys {
         self.registered.clear();
         self.actions.lock().unwrap().clear();
         if !settings.hotkeys_enabled {
+            #[cfg(windows)]
+            crate::keyhook::set_bindings(self.hub.clone(), &[]);
             self.status = "Hotkeys are turned off".into();
             return;
         }
@@ -92,6 +96,16 @@ impl Hotkeys {
                         Err(error) => problems.push(format!("{key}: {error}")),
                     },
                     Err(error) => problems.push(format!("{key}: {error}")),
+                }
+            }
+            #[cfg(windows)]
+            {
+                let parsed = bindings
+                    .iter()
+                    .filter_map(|(action, key)| Some((key.parse::<HotKey>().ok()?, *action)))
+                    .collect::<Vec<_>>();
+                for key in crate::keyhook::set_bindings(self.hub.clone(), &parsed) {
+                    eprintln!("keyboard hook can't watch {key}; it works outside games only");
                 }
             }
             self.status = if problems.is_empty() {

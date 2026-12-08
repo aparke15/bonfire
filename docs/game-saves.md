@@ -30,15 +30,25 @@ Under Proton every Windows path maps into the game's prefix: `%AppData%` is `{st
 - Sources: PCGamingWiki *Dark Souls Remastered* (Windows path, Steam app ID); SteamDB's cloud-save page for 570940 (the folder is the Steam3 account ID); Hapfel1/er-save-manager `game_profiles.py` (`steam32_dec` folder, process name); a user's dotfiles on GitHub with the Proton path and an 8-digit account folder.
 - Confidence: high for the folder format and paths. Medium for the `.bak` and `.co2` patterns: DS1R isn't known to write `.bak` files, and there are listed only because they don't hurt.
 
+### Dark Souls II (`ds2`)
+
+- Steam app ID: 236430 (the original release, sold alongside Scholar of the First Sin)
+- Windows: `%AppData%\DarkSoulsII\{steamId64Hex}\`, the same folder as SotFS
+- Proton: `{steamLibrary}/compatdata/236430/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsII/{steamId64Hex}/`
+- Files: `DARKSII0000.sl2`; patterns `DARKSII*.sl2` and its `.bak`. The patterns keep it apart from SotFS's `DS2SOFS*` files in the shared folder, so a backup or restore of one never touches the other.
+- Process: `DarkSoulsII.exe`, the same name as SotFS. The manifest hint includes the install folder (`Dark Souls II/Game/DarkSoulsII.exe`), matched against the end of the process's full path, so the two aren't mistaken for each other.
+- Sources: PCGamingWiki *Dark Souls II* (path and file name); SteamDB install folders (`Dark Souls II`, `Dark Souls II Scholar of the First Sin`).
+- Confidence: medium-high; not yet tried on a real install.
+
 ### Dark Souls II: Scholar of the First Sin (`ds2-sotfs`)
 
 - Steam app ID: 335300
 - Windows: `%AppData%\DarkSoulsII\{steamId64Hex}\`
 - Proton: `{steamLibrary}/compatdata/335300/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsII/{steamId64Hex}/`
 - Files: `DS2SOFS0000.sl2`; patterns `DS2SOFS*.sl2`, `DS2SOFS*.co2` and their `.bak`
-- Process: `DarkSoulsII.exe`
+- Process: `DarkSoulsII.exe`, matched with its install folder (`Dark Souls II Scholar of the First Sin/Game/DarkSoulsII.exe`) to tell it apart from the original release
 - Sources: PCGamingWiki *Dark Souls II: Scholar of the First Sin* (path, file name, no Steam Cloud); Hapfel1/er-save-manager (`ds2_dsr_steamid.py`: the save stores the owner as 16 lowercase hex digits, "the same string as the save folder name"; `steam64_hex` folder); Nexus Mods and Steam discussion examples such as `01100001018e7410`; Nexus Mod Manager's DS2 game mode (process name).
-- Confidence: high. The base game (app 236430, `DARKSII0000.sl2`) isn't covered.
+- Confidence: high; confirmed on Windows in beta testing.
 
 ### Dark Souls III (`ds3`)
 
@@ -96,9 +106,9 @@ Under Proton every Windows path maps into the game's prefix: `%AppData%` is `{st
 - Steam app ID: 1627720
 - Windows and Proton: `{installDir}/LiesofP/Saved/SaveGames/{steamAccountId}/`, i.e. inside the install folder (`steamapps/common/Lies of P/...`), not in `%LocalAppData%`. The Linux path is the same, because the install folder is native; nothing lives in the Proton prefix.
 - Files: `*.sav` (`SaveData-<n>_Character_<slot>.sav`, `Account_<n>.sav`, `OptionSlot.sav`); the folder also has `steam_autocloud.vdf`.
-- Process: `LiesofP-Win64-Shipping.exe` (the Unreal shipping binary under `LiesofP/Binaries/Win64`). `comm` is truncated to `LiesofP-Win64-S`.
+- Process: `LOP-Win64-Shipping.exe` (the Unreal shipping binary under `LiesofP/Binaries/Win64`; `comm` is `LOP-Win64-Shipp`). Beta testing on Windows showed the game isn't detected under the old guess `LiesofP-Win64-Shipping.exe`, which the manifest still lists as a fallback.
 - Sources: PCGamingWiki *Lies of P* (Steam saves under `{game}\LiesofP\Saved\SaveGames\<user-id>`; `%LocalAppData%` is the Microsoft Store config); SteamDB via a Steam discussion (macOS path uses `{Steam3AccountID}`); GitHub examples of real folders: `.../common/Lies of P/LiesofP/Saved/SaveGames/76943598`, `.../SaveGames/255732468`, `.../SaveGames/855023306`; a Steam guide on moving Game Pass saves (file names); ReversedC/Cloudredirect (process name).
-- Confidence: high for the location and folder format. Medium for the process name: one Steam post calls it `LOP-Win64-Shipping.exe`, which looks like a paraphrase. The Phase 1 manifest pointed at `%LocalAppData%\LiesofP\Saved\SaveGames`, which only holds config on Steam.
+- Confidence: high for the location and folder format. Medium-high for the process name: several Steam posts give the path `Lies of P\LiesofP\Binaries\Win64\LOP-Win64-Shipping.exe`; still to confirm on a real install. The Phase 1 manifest pointed at `%LocalAppData%\LiesofP\Saved\SaveGames`, which only holds config on Steam.
 
 ## Steam Cloud
 

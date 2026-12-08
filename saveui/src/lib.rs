@@ -15,6 +15,8 @@ pub mod hotkeys;
 pub mod hub;
 pub mod instance;
 mod jobs;
+#[cfg(windows)]
+mod keyhook;
 pub mod notify;
 pub mod tray;
 
@@ -34,6 +36,9 @@ use std::{
 /// the `.desktop` file name, so shortcut bindings and notifications are
 /// attributed to the app.
 pub const APP_ID: &str = "io.github.aparke15.SoftSoulsSaver";
+
+/// The activity log file, in the data directory next to `backups/`.
+pub const LOG_FILE_NAME: &str = "saveui.log";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowCommand {
@@ -102,6 +107,18 @@ pub fn run() -> anyhow::Result<()> {
     let startup_error = config_path.err().or(settings_error);
 
     let hub = hub::Hub::start(settings.clone());
+    let log_path = savecore::Environment::from_process()
+        .data_dir
+        .map(|dir| dir.join(LOG_FILE_NAME));
+    if let Some(path) = &log_path {
+        match hub.set_log_file(path) {
+            Ok(()) => hub.log(
+                hub::LogLevel::Info,
+                format!("Soft Souls Saver {} started", env!("CARGO_PKG_VERSION")),
+            ),
+            Err(error) => eprintln!("can't write the log file {path}: {error}"),
+        }
+    }
     {
         let wake = shared.clone();
         hub.set_repaint(Some(Box::new(move || wake.wake())));

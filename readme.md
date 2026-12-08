@@ -15,6 +15,7 @@ All on Steam, on Windows and on Linux through Proton:
 | Game | Slug | Steam app ID |
 | --- | --- | --- |
 | Dark Souls Remastered | `ds1r` | 570940 |
+| Dark Souls II | `ds2` | 236430 |
 | Dark Souls II: Scholar of the First Sin | `ds2-sotfs` | 335300 |
 | Dark Souls III | `ds3` | 374320 |
 | Sekiro: Shadows Die Twice | `sekiro` | 814380 |
@@ -23,7 +24,7 @@ All on Steam, on Windows and on Linux through Proton:
 | Elden Ring Nightreign (including Seamless Co-op `.co2` saves) | `nightreign` | 2622380 |
 | Lies of P | `lies-of-p` | 1627720 |
 
-Save paths, file names, process names and how sure we are of each are in [docs/game-saves.md](docs/game-saves.md). Only Elden Ring has been tried on a real install so far. Other games can be added, or the built-in entries changed, with a [manifest override file](#game-manifest-override).
+Save paths, file names, process names and how sure we are of each are in [docs/game-saves.md](docs/game-saves.md). Beta testing on Windows covered Elden Ring, DS2 SotFS, DS3 and Sekiro; the others haven't been tried on a real install yet. Other games can be added, or the built-in entries changed, with a [manifest override file](#game-manifest-override).
 
 ## Workspace
 
@@ -118,7 +119,28 @@ cargo run -p savectl -- label elden-ring/<timestamp> "Margit, full flasks"
 cargo run -p savectl -- label elden-ring/<timestamp>
 ```
 
-Delete old automatic snapshots beyond the retention counts (all games, or one):
+Folders (one level per game) group snapshots; filed snapshots are never pruned:
+
+```sh
+cargo run -p savectl -- backup elden-ring --folder Bosses            # created if needed
+cargo run -p savectl -- move elden-ring/<timestamp> "Any%"           # omit the folder to unfile
+cargo run -p savectl -- list-snapshots elden-ring --folder Bosses    # or --unfiled
+cargo run -p savectl -- folder list elden-ring                       # also: create, rename, remove
+cargo run -p savectl -- folder rename elden-ring "Any%" Speedruns    # onto an existing name merges
+cargo run -p savectl -- folder remove elden-ring Speedruns           # its snapshots become unfiled
+```
+
+Delete a snapshot to the trash, and get it back (trash older than `[retention] trash_days` is emptied by retention):
+
+```sh
+cargo run -p savectl -- delete elden-ring/<timestamp>
+cargo run -p savectl -- trash list
+cargo run -p savectl -- trash restore elden-ring/<timestamp>
+cargo run -p savectl -- trash empty elden-ring          # lists what it would delete
+cargo run -p savectl -- trash empty elden-ring --yes    # deletes for good (also --id <snapshot>)
+```
+
+Delete old automatic snapshots beyond the retention counts, and expired trash (all games, or one):
 
 ```sh
 cargo run -p savectl -- prune --dry-run
@@ -178,9 +200,12 @@ manifests = "my-games.json"              # optional; defaults to games.json next
 quick = 10                               # defaults shown
 auto = 20
 safety = 10
+trash_days = 30                          # deleted snapshots stay in the trash this long; 0 = until emptied
 ```
 
-Retention runs after every quicksave (quick), auto-backup (auto) and restore that took a safety snapshot (safety), and on `savectl prune` (all three). The newest snapshots of each kind are kept. Manual snapshots are never pruned, and neither is the current quicksave, whatever its kind or age.
+Retention runs after every quicksave (quick), auto-backup (auto) and restore that took a safety snapshot (safety), and on `savectl prune` (all three). The newest snapshots of each kind are kept. Manual snapshots are never pruned, and neither are labeled snapshots, snapshots in a folder, or the current quicksave, whatever its kind or age; those don't count toward the limits either. Pruned snapshots are deleted outright; deleting by hand (`savectl delete`, or **Delete** in the app) goes through the trash.
+
+Snapshot layout in the backup root: `<game>/<timestamp>/` holds `payload.zip` and `metadata.json` (with the snapshot's `label` and `folder`), `<game>/folders.json` lists the game's folders in order, `<game>/quick.json` points at the quickload slot, and `<game>/.trash/<timestamp>/` holds deleted snapshots with a `trashed.json`.
 
 ### Game manifest override
 

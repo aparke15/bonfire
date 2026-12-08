@@ -20,6 +20,10 @@ use anyhow::{Context as _, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use std::{fs, io::Write};
 
+/// Starts the notes of a safety snapshot. Before 0.1.0-beta.2 this text was
+/// the label, which retention still treats as automatic.
+pub(crate) const SAFETY_NOTE_PREFIX: &str = "before restoring ";
+
 /// Steam Auto-Cloud writes this into every directory it syncs.
 const STEAM_AUTOCLOUD_FILE: &str = "steam_autocloud.vdf";
 
@@ -237,7 +241,9 @@ pub(crate) fn restore(
             let request = BackupRequest {
                 game_slug: game.manifest.slug.clone(),
                 kind: SnapshotKind::Safety,
-                label: Some(format!("before restoring {}", plan.snapshot.id)),
+                // Notes, not a label: labels are the user's, and labeled
+                // snapshots are kept forever.
+                notes: Some(format!("{SAFETY_NOTE_PREFIX}{}", plan.snapshot.id)),
                 ..Default::default()
             };
             safety_backup = Some(backup::write_snapshot(

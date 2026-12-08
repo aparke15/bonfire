@@ -25,12 +25,35 @@
     "notes": "The per-account folder is the 32-bit Steam account ID, not the SteamID64."
   },
   {
+    "name": "Dark Souls II",
+    "slug": "ds2",
+    "ids": {
+      "steam": 236430,
+      "proc": [
+        "Dark Souls II/Game/DarkSoulsII.exe"
+      ]
+    },
+    "save_locations": {
+      "windows": [
+        "%AppData%/DarkSoulsII/{steamId64Hex}"
+      ],
+      "linux": [
+        "{steamLibrary}/compatdata/236430/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsII/{steamId64Hex}"
+      ]
+    },
+    "patterns": [
+      "DARKSII*.sl2",
+      "DARKSII*.sl2.bak"
+    ],
+    "notes": "The original release. Shares its save folder and executable name with Scholar of the First Sin; the file names and install folder tell them apart."
+  },
+  {
     "name": "Dark Souls II: Scholar of the First Sin",
     "slug": "ds2-sotfs",
     "ids": {
       "steam": 335300,
       "proc": [
-        "DarkSoulsII.exe"
+        "Dark Souls II Scholar of the First Sin/Game/DarkSoulsII.exe"
       ]
     },
     "save_locations": {
@@ -178,6 +201,7 @@
     "ids": {
       "steam": 1627720,
       "proc": [
+        "LOP-Win64-Shipping.exe",
         "LiesofP-Win64-Shipping.exe"
       ]
     },

@@ -49,6 +49,9 @@ enum Cmd {
         label: Option<String>,
         #[arg(long)]
         notes: Option<String>,
+        /// File the snapshot in this folder (created if needed).
+        #[arg(long)]
+        folder: Option<String>,
         /// Write the snapshot into this directory instead of the backup root.
         #[arg(long, value_name = "DIR")]
         out: Option<Utf8PathBuf>,
@@ -110,7 +113,8 @@ enum Cmd {
         select: Option<String>,
     },
     /// Delete old quick, auto and safety snapshots beyond the `[retention]`
-    /// counts. Manual snapshots and the current quicksave are kept.
+    /// counts, and trash older than `trash_days`. Manual, labeled and filed
+    /// snapshots and the current quicksave are kept.
     Prune {
         game_slug: Option<String>,
         #[arg(long)]
@@ -134,13 +138,83 @@ enum Cmd {
         debounce: f64,
     },
     /// List snapshots, newest first.
-    ListSnapshots { game_slug: Option<String> },
+    ListSnapshots {
+        game_slug: Option<String>,
+        /// Only snapshots in this folder.
+        #[arg(long, conflicts_with = "unfiled")]
+        folder: Option<String>,
+        /// Only snapshots in no folder.
+        #[arg(long)]
+        unfiled: bool,
+    },
+    /// Move a snapshot to the trash (restore it with `trash restore`).
+    Delete {
+        /// Snapshot ID (`<game>/<timestamp>`).
+        snapshot: String,
+    },
+    /// Deleted snapshots: list, restore or delete them for good.
+    #[command(subcommand)]
+    Trash(TrashCmd),
+    /// A game's snapshot folders.
+    #[command(subcommand)]
+    Folder(FolderCmd),
+    /// File a snapshot in a folder (created if needed); omit the folder to
+    /// unfile it.
+    Move {
+        /// Snapshot ID (`<game>/<timestamp>`).
+        snapshot: String,
+        folder: Option<String>,
+    },
     /// Show one snapshot and verify its archive.
     ShowSnapshot { snapshot: String },
     /// Show the effective settings.
     ShowConfig,
     /// Report whether games are running.
     CheckRunning { game_slug: Option<String> },
+}
+
+#[derive(Subcommand)]
+enum TrashCmd {
+    /// List deleted snapshots, most recently deleted first.
+    List { game_slug: Option<String> },
+    /// Move a deleted snapshot back.
+    Restore {
+        /// Snapshot ID (`<game>/<timestamp>`), as `trash list` shows it.
+        snapshot: String,
+    },
+    /// Delete snapshots in the trash for good: all (of one game, or every
+    /// game), or the ones given with `--id`. Shows what it would delete
+    /// unless `--yes` is given.
+    Empty {
+        game_slug: Option<String>,
+        #[arg(long = "id", value_name = "SNAPSHOT")]
+        ids: Vec<String>,
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum FolderCmd {
+    /// List a game's folders and how many snapshots each holds.
+    List {
+        game_slug: String,
+    },
+    Create {
+        game_slug: String,
+        name: String,
+    },
+    /// Rename a folder; renaming onto an existing folder merges them.
+    Rename {
+        game_slug: String,
+        from: String,
+        to: String,
+    },
+    /// Remove a folder. Its snapshots stay, unfiled.
+    Remove {
+        game_slug: String,
+        name: String,
+    },
 }
 
 fn main() -> ExitCode {
@@ -192,6 +266,7 @@ fn run(cli: Cli) -> Result<()> {
             game_slug,
             label,
             notes,
+            folder,
             out,
             steam_id64,
             dry_run,
@@ -203,6 +278,7 @@ fn run(cli: Cli) -> Result<()> {
                     steam_id64,
                     label,
                     notes,
+                    folder,
                     out_dir: out.map(|path| path.to_string()),
                     dry_run,
                     ..Default::default()
@@ -376,12 +452,18 @@ fn run(cli: Cli) -> Result<()> {
                 "keeping {} quick, {} auto, {} safety snapshot(s) per game (0 = keep all)",
                 retention.quick, retention.auto, retention.safety
             );
-            if result.removed.is_empty() {
+            if result.removed.is_empty() && result.purged_trash.is_empty() {
                 println!("nothing to prune");
             }
             for snapshot in &result.removed {
                 print!("{verb} ");
                 print_snapshot_line(snapshot);
+            }
+            for id in &result.purged_trash {
+                println!(
+                    "emptied from the trash (older than {} days): {id}",
+                    retention.trash_days
+                );
             }
         }
         Cmd::Label { snapshot, label } => {
@@ -399,8 +481,22 @@ fn run(cli: Cli) -> Result<()> {
             steam_id64,
             debounce,
         } => return watch(ctx, &game_slug, steam_id64, debounce, json),
-        Cmd::ListSnapshots { game_slug } => {
-            let result = api::list_snapshots(&ctx, game_slug.as_deref())?;
+        Cmd::ListSnapshots {
+            game_slug,
+            folder,
+            unfiled,
+        } => {
+            let mut result = api::list_snapshots(&ctx, game_slug.as_deref())?;
+            if let Some(folder) = &folder {
+                let folder = folder.trim().to_lowercase();
+                result.snapshots.retain(|snapshot| {
+                    snapshot.folder.as_deref().map(str::to_lowercase) == Some(folder.clone())
+                });
+            } else if unfiled {
+                result
+                    .snapshots
+                    .retain(|snapshot| snapshot.folder.is_none());
+            }
             if json {
                 return print_json(&result);
             }
@@ -409,6 +505,134 @@ fn run(cli: Cli) -> Result<()> {
             }
             for snapshot in &result.snapshots {
                 print_snapshot_line(snapshot);
+            }
+        }
+        Cmd::Delete { snapshot } => {
+            let result = api::delete_snapshot(&ctx, &snapshot)?;
+            if json {
+                return print_json(&result);
+            }
+            let days = ctx.settings().retention.trash_days;
+            let kept = if days == 0 {
+                "until you empty the trash".to_string()
+            } else {
+                format!("for {days} days")
+            };
+            println!(
+                "moved {} to the trash; it stays there {kept} (savectl trash restore {})",
+                result.id, result.id
+            );
+        }
+        Cmd::Trash(TrashCmd::List { game_slug }) => {
+            let result = api::list_trash(&ctx, game_slug.as_deref())?;
+            if json {
+                return print_json(&result);
+            }
+            if result.entries.is_empty() {
+                println!("the trash is empty");
+            }
+            for entry in &result.entries {
+                let when = entry.trashed_at.as_deref().unwrap_or("?");
+                let expires = entry
+                    .expires_at
+                    .as_deref()
+                    .map(|at| format!(", deleted for good after {at}"))
+                    .unwrap_or_default();
+                print_snapshot_line(&entry.summary);
+                println!("  trashed {when}{expires}");
+            }
+        }
+        Cmd::Trash(TrashCmd::Restore { snapshot }) => {
+            let result = api::restore_from_trash(&ctx, &snapshot)?;
+            if json {
+                return print_json(&result);
+            }
+            println!("restored {} from the trash", result.id);
+        }
+        Cmd::Trash(TrashCmd::Empty {
+            game_slug,
+            ids,
+            yes,
+        }) => {
+            let ids = (!ids.is_empty()).then_some(ids);
+            if !yes {
+                let entries = api::list_trash(&ctx, game_slug.as_deref())?.entries;
+                let doomed = entries
+                    .iter()
+                    .filter(|entry| {
+                        ids.as_ref()
+                            .is_none_or(|ids| ids.contains(&entry.summary.id))
+                    })
+                    .map(|entry| entry.summary.id.clone())
+                    .collect::<Vec<_>>();
+                if json {
+                    return print_json(
+                        &serde_json::json!({ "dry_run": true, "would_delete": doomed }),
+                    );
+                }
+                if doomed.is_empty() {
+                    println!("nothing to delete");
+                }
+                for id in &doomed {
+                    println!("would delete for good: {id}");
+                }
+                println!("nothing was deleted; add --yes to delete these permanently");
+                return Ok(());
+            }
+            let deleted = api::empty_trash(&ctx, game_slug.as_deref(), ids.as_deref())?;
+            if json {
+                return print_json(&serde_json::json!({ "dry_run": false, "deleted": deleted }));
+            }
+            if deleted.is_empty() {
+                println!("the trash was already empty");
+            }
+            for id in &deleted {
+                println!("deleted for good: {id}");
+            }
+        }
+        Cmd::Folder(FolderCmd::List { game_slug }) => {
+            let result = api::list_folders(&ctx, &game_slug)?;
+            if json {
+                return print_json(&result);
+            }
+            for folder in &result.folders {
+                println!("{}  ({} snapshot(s))", folder.name, folder.snapshot_count);
+            }
+            println!("(unfiled: {} snapshot(s))", result.unfiled_count);
+        }
+        Cmd::Folder(FolderCmd::Create { game_slug, name }) => {
+            let name = api::create_folder(&ctx, &game_slug, &name)?;
+            if json {
+                return print_json(&serde_json::json!({ "folder": name }));
+            }
+            println!("folder \"{name}\" is ready");
+        }
+        Cmd::Folder(FolderCmd::Rename {
+            game_slug,
+            from,
+            to,
+        }) => {
+            let name = api::rename_folder(&ctx, &game_slug, &from, &to)?;
+            if json {
+                return print_json(&serde_json::json!({ "folder": name }));
+            }
+            println!("renamed \"{from}\" to \"{name}\"");
+        }
+        Cmd::Folder(FolderCmd::Remove { game_slug, name }) => {
+            let unfiled = api::remove_folder(&ctx, &game_slug, &name)?;
+            if json {
+                return print_json(&serde_json::json!({ "unfiled": unfiled }));
+            }
+            println!("removed \"{name}\"; {unfiled} snapshot(s) are now unfiled");
+        }
+        Cmd::Move { snapshot, folder } => {
+            let result = api::move_snapshot(&ctx, &snapshot, folder.as_deref())?;
+            if json {
+                return print_json(&result);
+            }
+            match &result.folder {
+                Some(folder) => println!("{}: filed in \"{folder}\"", result.id),
+                None => println!("{}: unfiled", result.id),
             }
         }
         Cmd::ShowSnapshot { snapshot } => {
@@ -426,6 +650,9 @@ fn run(cli: Cli) -> Result<()> {
                 println!("kind: {:?}", metadata.kind);
                 if let Some(label) = &metadata.label {
                     println!("label: {label}");
+                }
+                if let Some(folder) = &metadata.folder {
+                    println!("folder: {folder}");
                 }
                 if let Some(notes) = &metadata.notes {
                     println!("notes: {notes}");
@@ -676,7 +903,12 @@ fn print_snapshot_line(snapshot: &SnapshotSummary) {
         .as_deref()
         .map(|label| format!("  \"{label}\""))
         .unwrap_or_default();
-    println!("{}  {kind}{label}", snapshot.id);
+    let folder = snapshot
+        .folder
+        .as_deref()
+        .map(|folder| format!("  [{folder}]"))
+        .unwrap_or_default();
+    println!("{}  {kind}{label}{folder}", snapshot.id);
     if !snapshot.warnings.is_empty() {
         println!("  warnings: {:?}", snapshot.warnings);
     }

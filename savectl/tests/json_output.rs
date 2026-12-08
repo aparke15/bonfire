@@ -333,6 +333,55 @@ fn json_errors_are_structured_on_stderr() {
     );
 }
 
+#[test]
+fn folders_delete_and_trash_round_trip() {
+    let fixture = Fixture::new();
+    let backup = fixture.json(&["backup", "ds3", "--folder", "Bosses"]);
+    let id = backup["snapshot_id"].as_str().unwrap().to_string();
+    assert_eq!(backup["metadata"]["folder"], "Bosses");
+
+    let folders = fixture.json(&["folder", "list", "ds3"]);
+    assert_eq!(folders["folders"][0]["name"], "Bosses");
+    assert_eq!(folders["folders"][0]["snapshot_count"], 1);
+
+    let listed = fixture.json(&["list-snapshots", "ds3", "--folder", "bosses"]);
+    assert_eq!(listed["snapshots"].as_array().unwrap().len(), 1);
+    let unfiled = fixture.json(&["list-snapshots", "ds3", "--unfiled"]);
+    assert!(unfiled["snapshots"].as_array().unwrap().is_empty());
+
+    let moved = fixture.json(&["move", &id]);
+    assert!(moved["folder"].is_null());
+
+    fixture.json(&["delete", &id]);
+    assert!(
+        fixture.json(&["list-snapshots"])["snapshots"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let trash = fixture.json(&["trash", "list"]);
+    assert_eq!(trash["entries"][0]["summary"]["id"], id.as_str());
+
+    // Without --yes nothing is deleted.
+    let dry = fixture.json(&["trash", "empty"]);
+    assert_eq!(dry["would_delete"][0], id.as_str());
+    fixture.json(&["trash", "restore", &id]);
+    assert_eq!(
+        fixture.json(&["list-snapshots"])["snapshots"][0]["id"],
+        id.as_str()
+    );
+
+    fixture.json(&["delete", &id]);
+    let emptied = fixture.json(&["trash", "empty", "ds3", "--yes"]);
+    assert_eq!(emptied["deleted"][0], id.as_str());
+    assert!(
+        fixture.json(&["trash", "list"])["entries"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
 struct Fixture {
     root: tempfile::TempDir,
 }

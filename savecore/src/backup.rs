@@ -117,6 +117,11 @@ pub(crate) fn write_snapshot(
         Some(out) => prepare_out_dir(Utf8Path::new(out))?,
         None => snapshot::create_snapshot_dir(backup_root, &manifest.slug, now)?,
     };
+    let folder = match (&request.folder, &request.out_dir) {
+        (Some(folder), None) => Some(crate::folders::ensure(backup_root, &manifest.slug, folder)?),
+        (Some(folder), Some(_)) => Some(crate::folders::normalize_name(folder)?),
+        (None, _) => None,
+    };
     let archive_path = dir.join(PAYLOAD_FILE);
     archive::write(&archive_path, &contents)?;
     let metadata = SnapshotMetadata {
@@ -133,6 +138,7 @@ pub(crate) fn write_snapshot(
             .notes
             .clone()
             .filter(|notes| !notes.trim().is_empty()),
+        folder,
         steam_id64: selected.steam_id64.clone(),
         source_path: source.to_string(),
         files: result.files.clone(),

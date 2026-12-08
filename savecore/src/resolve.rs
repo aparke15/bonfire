@@ -281,7 +281,18 @@ fn candidate_from_template_for_platform(
 }
 
 fn platform_env_vars() -> HashMap<String, String> {
-    std::env::vars().collect()
+    let mut vars: HashMap<String, String> = std::env::vars().collect();
+    // `%Documents%` is not a real variable. Ask the OS for the folder (the
+    // Known Folder on Windows), which follows OneDrive and other
+    // redirection; `%USERPROFILE%/Documents` is only the fallback.
+    if let Some(documents) = directories::UserDirs::new().and_then(|dirs| {
+        dirs.document_dir()
+            .and_then(|dir| dir.to_str())
+            .map(str::to_owned)
+    }) {
+        vars.entry("Documents".into()).or_insert(documents);
+    }
+    vars
 }
 
 fn expand_windows_env_vars(template: &str, env_vars: &HashMap<String, String>) -> String {
@@ -693,11 +704,16 @@ mod tests {
     /// (account ID 39734272, hex 01100001025e4c00): Windows path relative to
     /// the user profile, path inside the Proton prefix's user folder, and a
     /// save file name.
-    const BUILT_IN_SAVES: [(&str, &str, &str); 8] = [
+    const BUILT_IN_SAVES: [(&str, &str, &str); 9] = [
         (
             "ds1r",
             "Documents/NBGI/DARK SOULS REMASTERED/39734272",
             "DRAKS0005.sl2",
+        ),
+        (
+            "ds2",
+            "AppData/Roaming/DarkSoulsII/01100001025e4c00",
+            "DARKSII0000.sl2",
         ),
         (
             "ds2-sotfs",

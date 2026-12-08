@@ -5,16 +5,16 @@ use crate::{
     app_config::{AppSettings, ConfigFile, EditableConfig},
     autostart,
     hotkeys::Hotkeys,
-    hub::{AutoStatus, Hub, HubCommand, LogLevel, QuickAction},
-    jobs::{Done, Job, Jobs, PlanKey},
+    hub::{AutoStatus, Hub, HubCommand, LogEntry, LogLevel, QuickAction},
+    jobs::{Done, Job, Jobs, Organize, PlanKey},
 };
 use eframe::egui::{self, Color32, RichText};
 use savecore::{
     snapshot::SnapshotKind,
     types::{
-        ActivityWarning, DetectGame, EffectiveSettingsResult, QuickSelection, QuickSlotsResult,
-        RestorePlanResult, RestorePlanWarning, ShowSnapshotResult, SnapshotIntegrity,
-        SnapshotSummary,
+        ActivityWarning, DetectGame, EffectiveSettingsResult, ListFoldersResult, QuickSelection,
+        QuickSlotsResult, RestorePlanResult, RestorePlanWarning, ShowSnapshotResult,
+        SnapshotIntegrity, SnapshotSummary, TrashEntry,
     },
 };
 use std::{
@@ -76,6 +76,27 @@ impl KindFilter {
     }
 }
 
+/// Which part of a game's snapshots the browser lists.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum FolderView {
+    #[default]
+    All,
+    Unfiled,
+    Folder(String),
+    Trash,
+}
+
+impl FolderView {
+    pub fn shows(&self, snapshot: &SnapshotSummary) -> bool {
+        match self {
+            Self::All => true,
+            Self::Unfiled => snapshot.folder.is_none(),
+            Self::Folder(name) => snapshot.folder.as_deref() == Some(name.as_str()),
+            Self::Trash => false,
+        }
+    }
+}
+
 /// The restore preview the user is looking at.
 struct Preview {
     key: PlanKey,
@@ -99,6 +120,16 @@ pub struct SaveUiApp {
     snapshots: Vec<SnapshotSummary>,
     quick: Option<QuickSlotsResult>,
     filter: KindFilter,
+    folder_view: FolderView,
+    folders: Option<ListFoldersResult>,
+    trash: Vec<TrashEntry>,
+    selected_trash: Option<String>,
+    new_folder: String,
+    /// The new name while renaming the folder being viewed.
+    folder_rename: Option<String>,
+    /// "Delete for good" was ticked for the selected trash entry, or for
+    /// emptying the trash.
+    confirm_forever: bool,
     selected_snapshot: Option<String>,
     details: Option<ShowSnapshotResult>,
     label_edit: String,
@@ -133,6 +164,13 @@ impl SaveUiApp {
             snapshots: Vec::new(),
             quick: None,
             filter: KindFilter::default(),
+            folder_view: FolderView::All,
+            folders: None,
+            trash: Vec::new(),
+            selected_trash: None,
+            new_folder: String::new(),
+            folder_rename: None,
+            confirm_forever: false,
             selected_snapshot: None,
             details: None,
             label_edit: String::new(),
@@ -169,6 +207,12 @@ impl SaveUiApp {
         self.selected_game = Some(slug.clone());
         self.snapshots.clear();
         self.quick = None;
+        self.folders = None;
+        self.trash.clear();
+        self.folder_view = FolderView::All;
+        self.selected_trash = None;
+        self.folder_rename = None;
+        self.confirm_forever = false;
         self.select_snapshot(None);
         self.jobs.spawn(Job::Snapshots { game: slug });
     }
@@ -279,9 +323,27 @@ impl SaveUiApp {
                         continue;
                     }
                     match result {
-                        Ok((snapshots, quick)) => {
-                            self.snapshots = snapshots;
-                            self.quick = Some(quick);
+                        Ok(loaded) => {
+                            self.snapshots = loaded.snapshots;
+                            self.quick = Some(loaded.quick);
+                            if let FolderView::Folder(name) = &self.folder_view
+                                && !loaded
+                                    .folders
+                                    .folders
+                                    .iter()
+                                    .any(|folder| &folder.name == name)
+                            {
+                                self.folder_view = FolderView::All;
+                                self.folder_rename = None;
+                            }
+                            self.folders = Some(loaded.folders);
+                            self.trash = loaded.trash;
+                            if self.selected_trash.as_ref().is_some_and(|id| {
+                                !self.trash.iter().any(|entry| &entry.summary.id == id)
+                            }) {
+                                self.selected_trash = None;
+                                self.confirm_forever = false;
+                            }
                             let still_there = self.selected_snapshot.as_ref().is_some_and(|id| {
                                 self.snapshots.iter().any(|snapshot| &snapshot.id == id)
                             });
@@ -318,6 +380,16 @@ impl SaveUiApp {
                         self.reload_snapshots();
                     }
                     Err(error) => self.error = Some(format!("backup failed: {error}")),
+                },
+                Done::Organize { game, result } => match result {
+                    Ok(message) => {
+                        self.status = message.clone();
+                        self.deps
+                            .hub
+                            .log(LogLevel::Info, format!("{game}: {message}"));
+                        self.reload_snapshots();
+                    }
+                    Err(error) => self.error = Some(error),
                 },
                 Done::Plan { key, result } => {
                     if self.selected_snapshot.as_deref() != Some(&key.snapshot) {
@@ -453,9 +525,30 @@ impl SaveUiApp {
     }
 
     fn log_panel(&mut self, ui: &mut egui::Ui) {
+        let log = self.deps.hub.state.lock().unwrap().log.clone();
         ui.horizontal(|ui| {
             ui.strong("Activity");
             ui.label(RichText::new(&self.status).weak());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let log_file = savecore::Environment::from_process()
+                    .data_dir
+                    .map(|dir| dir.join(crate::LOG_FILE_NAME));
+                if let Some(path) = log_file
+                    && ui
+                        .small_button("Show log file")
+                        .on_hover_text(path.as_str())
+                        .clicked()
+                {
+                    reveal(&path);
+                }
+                if ui
+                    .small_button("Copy")
+                    .on_hover_text("Copy the activity shown here")
+                    .clicked()
+                {
+                    ui.ctx().copy_text(log_text(&log));
+                }
+            });
         });
         if let Some(error) = self.error.clone() {
             ui.horizontal(|ui| {
@@ -465,20 +558,36 @@ impl SaveUiApp {
                 }
             });
         }
-        let log = self.deps.hub.state.lock().unwrap().log.clone();
         egui::ScrollArea::vertical()
             .id_salt("log")
             .stick_to_bottom(true)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for entry in &log {
+                // One label for the whole log, so a drag selects across
+                // lines and Ctrl+C copies them.
+                let mut job = egui::text::LayoutJob::default();
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                for (i, entry) in log.iter().enumerate() {
                     let color = match entry.level {
                         LogLevel::Info => ui.visuals().text_color(),
                         LogLevel::Warning => AMBER,
                         LogLevel::Error => RED,
                     };
-                    ui.label(RichText::new(format!("{}  {}", entry.time, entry.text)).color(color));
+                    let newline = if i + 1 < log.len() { "\n" } else { "" };
+                    job.append(
+                        &format!("{}  {}{newline}", entry.time, entry.text),
+                        0.0,
+                        egui::TextFormat::simple(font.clone(), color),
+                    );
                 }
+                job.wrap.max_width = ui.available_width();
+                ui.add(egui::Label::new(job).selectable(true))
+                    .context_menu(|ui| {
+                        if ui.button("Copy all").clicked() {
+                            ui.ctx().copy_text(log_text(&log));
+                            ui.close();
+                        }
+                    });
             });
     }
 
@@ -490,15 +599,30 @@ impl SaveUiApp {
             return;
         }
         let settings = self.settings();
-        let auto = self.deps.hub.state.lock().unwrap().auto.clone();
+        let (auto, running) = {
+            let state = self.deps.hub.state.lock().unwrap();
+            (state.auto.clone(), state.running.clone())
+        };
         let games = self.games.clone();
         for game in games {
             let selected = self.selected_game.as_deref() == Some(&game.slug);
-            let response = ui.selectable_label(selected, RichText::new(&game.name).strong());
+            let is_running = running.contains(&game.slug);
+            let mut name = RichText::new(&game.name).strong();
+            if is_running && !selected {
+                name = name.color(GREEN);
+            }
+            let response = ui.selectable_label(selected, name);
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
-                if !game.activity_warnings.is_empty() {
-                    ui.colored_label(GREEN, "running");
+                if is_running {
+                    ui.label(
+                        RichText::new("RUNNING")
+                            .small()
+                            .strong()
+                            .color(Color32::BLACK)
+                            .background_color(GREEN),
+                    )
+                    .on_hover_text("Hotkeys act on this game while it's the only one running.");
                 }
                 if settings.active_game.as_deref() == Some(&game.slug) {
                     ui.label(RichText::new("hotkey target").weak());
@@ -573,7 +697,7 @@ impl SaveUiApp {
             .map(|candidate| candidate.path.clone());
         ui.label(
             RichText::new(match &save_dir {
-                Some(dir) => format!("Saves: {dir}"),
+                Some(dir) => format!("Saves: {}", display_path(dir)),
                 None => "No save folder found yet; play until the game saves once.".into(),
             })
             .weak(),
@@ -675,11 +799,19 @@ impl SaveUiApp {
                     .desired_width(180.0),
             );
             if ui.add_enabled(!self.jobs.busy(), egui::Button::new("Back up now")).clicked() {
+                let folder = match &self.folder_view {
+                    FolderView::Folder(name) => Some(name.clone()),
+                    _ => None,
+                };
                 self.jobs.spawn(Job::Backup {
                     game: game.slug.clone(),
                     label: self.backup_label.clone(),
+                    folder,
                     steam_id64: settings.steam_ids.get(&game.slug).cloned(),
                 });
+            }
+            if let FolderView::Folder(name) = &self.folder_view {
+                ui.label(RichText::new(format!("into \"{name}\"")).weak());
             }
         });
     }
@@ -693,11 +825,17 @@ impl SaveUiApp {
             ui.checkbox(&mut self.filter.auto, "auto");
             ui.checkbox(&mut self.filter.safety, "safety");
         });
+        self.folder_bar(ui, game);
+        if self.folder_view == FolderView::Trash {
+            self.trash_browser(ui, game);
+            return;
+        }
         let current_quick = self.quick.as_ref().and_then(|quick| quick.current.clone());
+        let show_folder = self.folder_view == FolderView::All;
         let visible = self
             .snapshots
             .iter()
-            .filter(|snapshot| self.filter.shows(snapshot))
+            .filter(|snapshot| self.filter.shows(snapshot) && self.folder_view.shows(snapshot))
             .cloned()
             .collect::<Vec<_>>();
 
@@ -715,6 +853,9 @@ impl SaveUiApp {
                         if let Some(label) = &snapshot.label {
                             text.push_str(&format!("  “{label}”"));
                         }
+                        if show_folder && let Some(folder) = &snapshot.folder {
+                            text.push_str(&format!("  [{folder}]"));
+                        }
                         if current_quick.as_deref() == Some(&snapshot.id) {
                             text.push_str("  (quickload)");
                         }
@@ -731,6 +872,244 @@ impl SaveUiApp {
                 .id_salt("details")
                 .auto_shrink([false, false])
                 .show(&mut columns[1], |ui| self.details_pane(ui, game));
+        });
+    }
+
+    /// All / Unfiled / each folder / Trash, plus folder management.
+    fn folder_bar(&mut self, ui: &mut egui::Ui, game: &DetectGame) {
+        let folders = self
+            .folders
+            .as_ref()
+            .map(|folders| folders.folders.clone())
+            .unwrap_or_default();
+        let unfiled = self
+            .folders
+            .as_ref()
+            .map_or(0, |folders| folders.unfiled_count);
+        let mut choice = None;
+        ui.horizontal_wrapped(|ui| {
+            let mut tab = |ui: &mut egui::Ui, view: FolderView, text: String| {
+                if ui
+                    .selectable_label(self.folder_view == view, text)
+                    .clicked()
+                {
+                    choice = Some(view);
+                }
+            };
+            tab(
+                ui,
+                FolderView::All,
+                format!("All ({})", self.snapshots.len()),
+            );
+            tab(ui, FolderView::Unfiled, format!("Unfiled ({unfiled})"));
+            for folder in &folders {
+                tab(
+                    ui,
+                    FolderView::Folder(folder.name.clone()),
+                    format!("{} ({})", folder.name, folder.snapshot_count),
+                );
+            }
+            tab(
+                ui,
+                FolderView::Trash,
+                format!("Trash ({})", self.trash.len()),
+            );
+            ui.separator();
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.new_folder)
+                    .hint_text("new folder")
+                    .desired_width(110.0),
+            );
+            let entered =
+                response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            if (ui
+                .add_enabled(
+                    !self.new_folder.trim().is_empty(),
+                    egui::Button::new("Add folder"),
+                )
+                .clicked()
+                || entered)
+                && !self.new_folder.trim().is_empty()
+            {
+                self.jobs.spawn(Job::Organize {
+                    game: game.slug.clone(),
+                    action: Organize::CreateFolder {
+                        name: std::mem::take(&mut self.new_folder),
+                    },
+                });
+            }
+        });
+        if let Some(view) = choice
+            && view != self.folder_view
+        {
+            self.folder_view = view;
+            self.folder_rename = None;
+            self.confirm_forever = false;
+        }
+
+        let FolderView::Folder(name) = self.folder_view.clone() else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            match &mut self.folder_rename {
+                Some(new_name) => {
+                    ui.add(egui::TextEdit::singleline(new_name).desired_width(160.0));
+                    if ui.button("Save name").clicked() {
+                        let to = new_name.clone();
+                        self.folder_rename = None;
+                        if !to.trim().is_empty() && to.trim() != name {
+                            self.folder_view = FolderView::Folder(to.trim().to_string());
+                            self.jobs.spawn(Job::Organize {
+                                game: game.slug.clone(),
+                                action: Organize::RenameFolder { from: name.clone(), to },
+                            });
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.folder_rename = None;
+                    }
+                }
+                None => {
+                    if ui.small_button("Rename folder").clicked() {
+                        self.folder_rename = Some(name.clone());
+                    }
+                    if ui
+                        .small_button("Remove folder")
+                        .on_hover_text("Its snapshots stay, unfiled.")
+                        .clicked()
+                    {
+                        self.folder_view = FolderView::All;
+                        self.jobs.spawn(Job::Organize {
+                            game: game.slug.clone(),
+                            action: Organize::RemoveFolder { name: name.clone() },
+                        });
+                    }
+                    ui.label(
+                        RichText::new("Backups made here go into this folder. Filed snapshots are never rotated out.")
+                            .weak(),
+                    );
+                }
+            }
+        });
+    }
+
+    fn trash_browser(&mut self, ui: &mut egui::Ui, game: &DetectGame) {
+        let days = self
+            .core_settings
+            .as_ref()
+            .map(|settings| settings.retention.trash_days);
+        ui.label(
+            RichText::new(match days {
+                Some(0) => {
+                    "Deleted snapshots stay here until you delete them for good.".to_string()
+                }
+                Some(days) => format!(
+                    "Deleted snapshots stay here for {days} days, then are deleted for good."
+                ),
+                None => String::new(),
+            })
+            .weak(),
+        );
+        let entries = self.trash.clone();
+        ui.columns(2, |columns| {
+            egui::ScrollArea::vertical()
+                .id_salt("trash")
+                .auto_shrink([false, false])
+                .show(&mut columns[0], |ui| {
+                    if entries.is_empty() {
+                        ui.label("The trash is empty.");
+                    }
+                    for entry in &entries {
+                        let summary = &entry.summary;
+                        let mut text = format!("{}  {}", when(summary), kind_name(summary));
+                        if let Some(label) = &summary.label {
+                            text.push_str(&format!("  “{label}”"));
+                        }
+                        let selected = self.selected_trash.as_deref() == Some(&summary.id);
+                        if ui.selectable_label(selected, text).clicked() {
+                            self.selected_trash = Some(summary.id.clone());
+                            self.confirm_forever = false;
+                        }
+                    }
+                });
+            let ui = &mut columns[1];
+            let selected = self
+                .selected_trash
+                .as_ref()
+                .and_then(|id| entries.iter().find(|entry| &entry.summary.id == id));
+            match selected {
+                Some(entry) => {
+                    let summary = &entry.summary;
+                    ui.strong(when(summary));
+                    ui.label(RichText::new(&summary.id).weak());
+                    ui.label(format!("Kind: {}", kind_name(summary)));
+                    if let Some(folder) = &summary.folder {
+                        ui.label(format!("Folder: {folder}"));
+                    }
+                    if let Some(at) = &entry.trashed_at {
+                        ui.label(format!("Deleted {}", local_time(at)));
+                    }
+                    if let Some(at) = &entry.expires_at {
+                        ui.label(
+                            RichText::new(format!("Deleted for good after {}", local_time(at)))
+                                .weak(),
+                        );
+                    }
+                    if ui.button("Restore from trash").clicked() {
+                        self.jobs.spawn(Job::Organize {
+                            game: game.slug.clone(),
+                            action: Organize::RestoreFromTrash {
+                                id: summary.id.clone(),
+                            },
+                        });
+                    }
+                    ui.separator();
+                    ui.checkbox(
+                        &mut self.confirm_forever,
+                        "I understand this can't be undone",
+                    );
+                    if ui
+                        .add_enabled(
+                            self.confirm_forever,
+                            egui::Button::new(RichText::new("Delete for good").color(RED)),
+                        )
+                        .clicked()
+                    {
+                        self.confirm_forever = false;
+                        self.jobs.spawn(Job::Organize {
+                            game: game.slug.clone(),
+                            action: Organize::DeleteForever {
+                                ids: Some(vec![summary.id.clone()]),
+                            },
+                        });
+                    }
+                }
+                None if !entries.is_empty() => {
+                    ui.label("Select a deleted snapshot to restore it.");
+                    ui.add_space(8.0);
+                    ui.checkbox(
+                        &mut self.confirm_forever,
+                        "I understand this can't be undone",
+                    );
+                    if ui
+                        .add_enabled(
+                            self.confirm_forever,
+                            egui::Button::new(
+                                RichText::new(format!("Empty trash ({})", entries.len()))
+                                    .color(RED),
+                            ),
+                        )
+                        .clicked()
+                    {
+                        self.confirm_forever = false;
+                        self.jobs.spawn(Job::Organize {
+                            game: game.slug.clone(),
+                            action: Organize::DeleteForever { ids: None },
+                        });
+                    }
+                }
+                None => {}
+            }
         });
     }
 
@@ -787,6 +1166,46 @@ impl SaveUiApp {
                 });
             }
         });
+        if details.metadata.is_some() {
+            let folders = self
+                .folders
+                .as_ref()
+                .map(|folders| folders.folders.clone())
+                .unwrap_or_default();
+            let mut target = summary.folder.clone();
+            ui.horizontal(|ui| {
+                ui.label("Folder");
+                egui::ComboBox::from_id_salt("move_to_folder")
+                    .selected_text(target.clone().unwrap_or_else(|| "(none)".into()))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut target, None, "(none)");
+                        for folder in &folders {
+                            ui.selectable_value(
+                                &mut target,
+                                Some(folder.name.clone()),
+                                &folder.name,
+                            );
+                        }
+                    });
+                if folders.is_empty() {
+                    ui.label(RichText::new("add folders above the list").weak());
+                }
+            });
+            if target != summary.folder {
+                // Shown right away; otherwise this frame's stale details
+                // would ask again every frame until they reload.
+                if let Some(details) = &mut self.details {
+                    details.snapshot.folder = target.clone();
+                }
+                self.jobs.spawn(Job::Organize {
+                    game: game.slug.clone(),
+                    action: Organize::Move {
+                        id: summary.id.clone(),
+                        folder: target,
+                    },
+                });
+            }
+        }
         if details.metadata.is_some()
             && ui
                 .button("Use for quickload")
@@ -798,12 +1217,31 @@ impl SaveUiApp {
                 selection: QuickSelection::Snapshot(summary.id.clone()),
             });
         }
+        if ui
+            .button("Delete")
+            .on_hover_text("Moves it to the trash, where you can restore it.")
+            .clicked()
+        {
+            self.jobs.spawn(Job::Organize {
+                game: game.slug.clone(),
+                action: Organize::Delete {
+                    id: summary.id.clone(),
+                },
+            });
+        }
         ui.separator();
         self.restore_section(ui, game, summary);
     }
 
     fn restore_section(&mut self, ui: &mut egui::Ui, game: &DetectGame, summary: &SnapshotSummary) {
-        let running = !game.activity_warnings.is_empty();
+        let running = self
+            .deps
+            .hub
+            .state
+            .lock()
+            .unwrap()
+            .running
+            .contains(&game.slug);
         let key = PlanKey {
             game: game.slug.clone(),
             snapshot: summary.id.clone(),
@@ -950,7 +1388,13 @@ impl SaveUiApp {
                 ui.add(egui::DragValue::new(&mut config.retention.quick).range(0..=500).prefix("quick "));
                 ui.add(egui::DragValue::new(&mut config.retention.auto).range(0..=500).prefix("auto "));
                 ui.add(egui::DragValue::new(&mut config.retention.safety).range(0..=500).prefix("safety "));
-                ui.label(RichText::new("(0 keeps all; manual snapshots are never removed)").weak());
+                ui.label(RichText::new("(0 keeps all; manual, labeled and filed snapshots are never removed)").weak());
+            });
+            ui.end_row();
+            ui.label("Trash");
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(&mut config.retention.trash_days).range(0..=3650).prefix("keep deleted snapshots ").suffix(" days"));
+                ui.label(RichText::new("(0 keeps them until you empty the trash)").weak());
             });
             ui.end_row();
             ui.label("Hotkeys");
@@ -966,7 +1410,10 @@ impl SaveUiApp {
             ui.label(RichText::new("Examples: F5, Ctrl+F9, Alt+Shift+KeyQ. On Wayland desktops with a shortcut portal, you may also need to confirm or bind them in the desktop's settings.").weak());
             ui.end_row();
             ui.label("Notifications");
-            ui.checkbox(&mut config.app.notifications, "after quicksave and quickload");
+            ui.vertical(|ui| {
+                ui.checkbox(&mut config.app.notifications, "after quicksave and quickload");
+                ui.checkbox(&mut config.app.sounds, "play a sound too (fullscreen games hide notifications)");
+            });
             ui.end_row();
             ui.label("Window");
             ui.vertical(|ui| {
@@ -1039,6 +1486,17 @@ fn when(snapshot: &SnapshotSummary) -> String {
         .unwrap_or_else(|| short_id(&snapshot.id).to_string())
 }
 
+/// An RFC 3339 time in local time, for display.
+fn local_time(at: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(at)
+        .map(|at| {
+            at.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|_| at.to_string())
+}
+
 fn short_id(id: &str) -> &str {
     id.rsplit('/').next().unwrap_or(id)
 }
@@ -1053,9 +1511,71 @@ fn kind_name(snapshot: &SnapshotSummary) -> &'static str {
     }
 }
 
+/// A path the way the platform writes it: on Windows, backslashes only
+/// (paths are built from templates with `/`, which Windows accepts but
+/// looks broken), with doubled separators collapsed.
+fn display_path(path: &str) -> String {
+    if cfg!(windows) {
+        windows_path(path)
+    } else {
+        path.to_string()
+    }
+}
+
+fn windows_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        let c = if c == '/' { '\\' } else { c };
+        // Keep a leading `\\` (a network path); collapse any other double.
+        if c == '\\' && out.ends_with('\\') && out.len() > 1 {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn log_text(log: &[LogEntry]) -> String {
+    log.iter()
+        .map(|entry| format!("{}  {}", entry.time, entry.text))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Shows `path` in the system file manager.
+fn reveal(path: &camino::Utf8Path) {
+    #[cfg(windows)]
+    let result = std::process::Command::new("explorer")
+        .arg(format!("/select,{}", path.as_str().replace('/', "\\")))
+        .spawn();
+    #[cfg(not(windows))]
+    let result = std::process::Command::new("xdg-open")
+        .arg(path.parent().unwrap_or(path).as_str())
+        .spawn();
+    if let Err(error) = result {
+        eprintln!("can't open the file manager: {error}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_paths_use_backslashes_only() {
+        assert_eq!(
+            windows_path(r"G://SteamLibrary\steamapps/common\Lies of P/LiesofP"),
+            r"G:\SteamLibrary\steamapps\common\Lies of P\LiesofP"
+        );
+        assert_eq!(
+            windows_path(r"C:\Users\aaron/Documents/NBGI"),
+            r"C:\Users\aaron\Documents\NBGI"
+        );
+        assert_eq!(
+            windows_path(r"\\server\share/saves"),
+            r"\\server\share\saves"
+        );
+    }
 
     fn summary(kind: Option<SnapshotKind>) -> SnapshotSummary {
         SnapshotSummary {
@@ -1065,6 +1585,7 @@ mod tests {
             created_at: None,
             kind,
             label: None,
+            folder: None,
             steam_id64: None,
             file_count: None,
             archive_size: None,

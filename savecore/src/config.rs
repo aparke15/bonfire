@@ -72,13 +72,16 @@ pub struct Settings {
 
 /// How many snapshots of each automatic kind to keep per game (config
 /// section `[retention]`). `0` keeps all of that kind. Manual snapshots are
-/// never pruned, and neither is the current quicksave.
+/// never pruned, and neither are labeled or filed snapshots or the current
+/// quicksave. `trash_days`: how long deleted snapshots stay in the trash
+/// (`0` keeps them until the trash is emptied by hand).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Retention {
     pub quick: u32,
     pub auto: u32,
     pub safety: u32,
+    pub trash_days: u32,
 }
 
 impl Default for Retention {
@@ -87,6 +90,7 @@ impl Default for Retention {
             quick: 10,
             auto: 20,
             safety: 10,
+            trash_days: 30,
         }
     }
 }
@@ -338,7 +342,8 @@ mod tests {
             Retention {
                 quick: 10,
                 auto: 5,
-                safety: 0
+                safety: 0,
+                trash_days: 30,
             }
         );
         assert_eq!(settings.retention.keep(SnapshotKind::Safety), None);

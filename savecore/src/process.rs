@@ -19,6 +19,9 @@ pub struct ProcessInfo {
     pub exe_name: Option<String>,
     /// Linux `comm` (at most 15 bytes).
     pub comm: Option<String>,
+    /// Full path of the game: the executable image on Windows, `argv[0]` on
+    /// Linux (a Windows path under Proton).
+    pub path: Option<String>,
 }
 
 impl ProcessInfo {
@@ -31,7 +34,21 @@ impl ProcessInfo {
             .unwrap_or_else(|| format!("pid {}", self.pid))
     }
 
+    /// Whether this process is the one `hint` names. A bare file name
+    /// matches any of the process's names. A hint with folders, such as
+    /// `Dark Souls II/Game/DarkSoulsII.exe`, tells apart games that share an
+    /// executable name: it must match the end of the process's full path,
+    /// compared folder by folder (either slash, any case). Without a known
+    /// path it falls back to the file name.
     pub fn matches(&self, hint: &str) -> bool {
+        if hint.contains(['/', '\\'])
+            && let Some(path) = self
+                .path
+                .as_deref()
+                .filter(|path| path.contains(['/', '\\']))
+        {
+            return path_ends_with(path, hint);
+        }
         let hint = basename(hint);
         let equal = |name: &Option<String>| {
             name.as_deref()
@@ -123,6 +140,17 @@ pub fn game_activity_from_processes(
     }
 }
 
+fn path_ends_with(path: &str, hint: &str) -> bool {
+    let parts = |text: &str| {
+        text.split(['/', '\\'])
+            .filter(|part| !part.is_empty())
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>()
+    };
+    let (path, hint) = (parts(path), parts(hint));
+    !hint.is_empty() && path.ends_with(&hint)
+}
+
 fn basename(name: &str) -> &str {
     name.rsplit(['/', '\\']).next().unwrap_or(name)
 }
@@ -155,10 +183,11 @@ mod platform {
     }
 
     fn from_proc_dir(pid: u32, dir: &Path) -> Option<ProcessInfo> {
-        let argv0_name = fs::read(dir.join("cmdline")).ok().and_then(|bytes| {
+        let argv0 = fs::read(dir.join("cmdline")).ok().and_then(|bytes| {
             let argv0 = bytes.split(|byte| *byte == 0).next()?;
-            non_empty(basename(&String::from_utf8_lossy(argv0)))
+            non_empty(&String::from_utf8_lossy(argv0))
         });
+        let argv0_name = argv0.as_deref().map(basename).and_then(non_empty);
         let exe_name = fs::read_link(dir.join("exe")).ok().and_then(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
@@ -172,6 +201,7 @@ mod platform {
             argv0_name,
             exe_name,
             comm,
+            path: argv0,
         };
         (info.argv0_name.is_some() || info.exe_name.is_some() || info.comm.is_some())
             .then_some(info)
@@ -203,6 +233,10 @@ mod platform {
                     .and_then(|name| name.to_str())
                     .and_then(non_empty),
                 comm: process.name().to_str().map(basename).and_then(non_empty),
+                path: process
+                    .exe()
+                    .and_then(|path| path.to_str())
+                    .and_then(non_empty),
             })
             .collect())
     }
@@ -262,6 +296,7 @@ mod tests {
             argv0_name: Some(basename(r"S:\steamapps\common\ELDEN RING\Game\eldenring.exe").into()),
             exe_name: Some("wine64-preloader".into()),
             comm: Some("eldenring.exe".into()),
+            path: Some(r"S:\steamapps\common\ELDEN RING\Game\eldenring.exe".into()),
         };
         assert!(process.matches("eldenring.exe"));
         assert_eq!(process.display_name(), "eldenring.exe");
@@ -300,13 +335,39 @@ mod tests {
             argv0_name: Some("python3".into()),
             exe_name: Some("python3.13".into()),
             comm: Some("python3".into()),
+            path: Some("/usr/bin/python3".into()),
         };
         assert!(!wrapper.matches("eldenring.exe"));
     }
 
     #[test]
-    fn hints_with_paths_compare_by_basename() {
+    fn hints_with_paths_fall_back_to_basename_without_a_path() {
         assert!(named(1, "eldenring.exe").matches(r"C:\Games\ELDEN RING\Game\eldenring.exe"));
+    }
+
+    /// Dark Souls II and Scholar of the First Sin both run `DarkSoulsII.exe`.
+    #[test]
+    fn hints_with_folders_tell_apart_games_sharing_an_exe_name() {
+        let at = |path: &str| ProcessInfo {
+            pid: 1,
+            exe_name: Some("DarkSoulsII.exe".into()),
+            path: Some(path.into()),
+            ..Default::default()
+        };
+        let vanilla_hint = "Dark Souls II/Game/DarkSoulsII.exe";
+        let sotfs_hint = "Dark Souls II Scholar of the First Sin/Game/DarkSoulsII.exe";
+
+        let windows = at(r"D:\SteamLibrary\steamapps\common\Dark Souls II\Game\DarkSoulsII.exe");
+        assert!(windows.matches(vanilla_hint));
+        assert!(!windows.matches(sotfs_hint));
+
+        let proton = at(
+            r"Z:\home\me\.steam\steam\steamapps\common\dark souls ii scholar of the first sin\Game\DarkSoulsII.exe",
+        );
+        assert!(proton.matches(sotfs_hint));
+        assert!(!proton.matches(vanilla_hint));
+        // A bare name still matches either.
+        assert!(proton.matches("DarkSoulsII.exe"));
     }
 
     #[test]

@@ -94,6 +94,25 @@ pub(crate) fn current(backup_root: &Utf8Path, game_slug: &str) -> anyhow::Result
         .map(|summary| summary.id))
 }
 
+/// Forgets the quickload slot if it is `snapshot_id` (which is going
+/// away), so quickload falls back to the newest quicksave.
+pub(crate) fn clear_if_current(
+    backup_root: &Utf8Path,
+    game_slug: &str,
+    snapshot_id: &str,
+) -> anyhow::Result<()> {
+    if read_pointer(backup_root, game_slug)
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some(snapshot_id)
+    {
+        let path = pointer_path(backup_root, game_slug);
+        fs::remove_file(&path).with_context(|| format!("failed to remove {path}"))?;
+    }
+    Ok(())
+}
+
 /// The game's quicksaves, newest first.
 pub(crate) fn quicksaves(
     backup_root: &Utf8Path,

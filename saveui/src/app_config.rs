@@ -21,6 +21,9 @@ pub struct AppSettings {
     pub quickload_key: String,
     /// Desktop notification after each quicksave / quickload.
     pub notifications: bool,
+    /// A short sound after each quicksave / quickload, for feedback while a
+    /// fullscreen game hides notifications.
+    pub sounds: bool,
     /// Closing the window keeps the app running in the tray.
     pub close_to_tray: bool,
     pub start_minimized: bool,
@@ -40,6 +43,7 @@ impl Default for AppSettings {
             quicksave_key: DEFAULT_QUICKSAVE_KEY.into(),
             quickload_key: DEFAULT_QUICKLOAD_KEY.into(),
             notifications: true,
+            sounds: true,
             close_to_tray: true,
             start_minimized: false,
             start_on_login: false,
@@ -101,6 +105,7 @@ impl ConfigFile {
             quicksave_key: string_or("quicksave_key", &defaults.quicksave_key),
             quickload_key: string_or("quickload_key", &defaults.quickload_key),
             notifications: bool_or("notifications", defaults.notifications),
+            sounds: bool_or("sounds", defaults.sounds),
             close_to_tray: bool_or("close_to_tray", defaults.close_to_tray),
             start_minimized: bool_or("start_minimized", defaults.start_minimized),
             start_on_login: bool_or("start_on_login", defaults.start_on_login),
@@ -156,6 +161,7 @@ impl ConfigFile {
                 quick: count("quick", defaults.quick),
                 auto: count("auto", defaults.auto),
                 safety: count("safety", defaults.safety),
+                trash_days: count("trash_days", defaults.trash_days),
             },
             app: self.app_settings(),
         }
@@ -187,6 +193,11 @@ impl ConfigFile {
         set(retention, "quick", i64::from(config.retention.quick));
         set(retention, "auto", i64::from(config.retention.auto));
         set(retention, "safety", i64::from(config.retention.safety));
+        set(
+            retention,
+            "trash_days",
+            i64::from(config.retention.trash_days),
+        );
 
         let app = table(&mut self.doc, "app");
         let settings = &config.app;
@@ -194,6 +205,7 @@ impl ConfigFile {
         set(app, "quicksave_key", settings.quicksave_key.trim());
         set(app, "quickload_key", settings.quickload_key.trim());
         set(app, "notifications", settings.notifications);
+        set(app, "sounds", settings.sounds);
         set(app, "close_to_tray", settings.close_to_tray);
         set(app, "start_minimized", settings.start_minimized);
         set(app, "start_on_login", settings.start_on_login);

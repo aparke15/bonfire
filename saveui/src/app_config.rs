@@ -356,6 +356,7 @@ mod tests {
             data_dir: Some(path.parent().unwrap().join("data")),
             steam_root: None,
             current_dir: None,
+            ..Default::default()
         };
         let settings =
             savecore::config::resolve_settings(savecore::SettingsOverrides::default(), &env)

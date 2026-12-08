@@ -175,6 +175,7 @@ impl Fixture {
             data_dir: Some(self.dir.join("data")),
             steam_root: Some(self.steam_root.to_string()),
             current_dir: Some(self.dir.join("cwd")),
+            ..Default::default()
         }
     }
 

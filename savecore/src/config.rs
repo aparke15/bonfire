@@ -9,14 +9,41 @@ use crate::snapshot::SnapshotKind;
 use anyhow::{Context as _, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::{collections::HashMap, fs};
 
 pub const STEAM_ROOT_ENV: &str = "soft_souls_steam_root";
 const APP_DIR_NAME: &str = "soft-souls";
 const CONFIG_FILE_NAME: &str = "config.toml";
 const BACKUPS_DIR_NAME: &str = "backups";
 
-/// Inputs taken from the process environment.
+/// The host operating system, as far as save locations care. Maps to the
+/// `windows` / `linux` keys of a manifest's save locations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Os {
+    Windows,
+    Linux,
+}
+
+impl Os {
+    /// The OS this binary was built for.
+    pub fn host() -> Self {
+        if cfg!(target_os = "windows") {
+            Self::Windows
+        } else {
+            Self::Linux
+        }
+    }
+}
+
+impl Default for Os {
+    fn default() -> Self {
+        Self::host()
+    }
+}
+
+/// Facts about the host, captured once from the process environment by
+/// [`Environment::from_process`]. None of them change while the app runs;
+/// tests build their own.
 #[derive(Debug, Clone, Default)]
 pub struct Environment {
     /// Directory holding `config.toml` when no explicit config path is given.
@@ -27,21 +54,75 @@ pub struct Environment {
     pub steam_root: Option<String>,
     /// Base for relative override paths.
     pub current_dir: Option<Utf8PathBuf>,
+    /// Which of the manifest's save locations apply.
+    pub os: Os,
+    /// Every process environment variable, for `%VAR%` in save locations.
+    pub vars: HashMap<String, String>,
+    /// The user's home directory, for `~`.
+    pub home_dir: Option<Utf8PathBuf>,
+    /// The user's Documents known folder, for `%Documents%`. It follows
+    /// OneDrive and other redirection, unlike `%USERPROFILE%/Documents`.
+    pub documents_dir: Option<Utf8PathBuf>,
+    /// Where Steam is usually installed, used when no Steam root is set:
+    /// the registry and `Program Files` on Windows, the native, legacy and
+    /// Flatpak locations under the home directory on Linux.
+    pub steam_roots: Vec<Utf8PathBuf>,
 }
 
 impl Environment {
     /// Reads the real environment: platform config/data directories
     /// (`~/.config/soft-souls`, `~/.local/share/soft-souls` on Linux;
     /// `%APPDATA%\soft-souls\config`, `%LOCALAPPDATA%\soft-souls\data` on
-    /// Windows), the Steam root variable and the working directory.
+    /// Windows), the Steam root variable, the working directory, every
+    /// environment variable, the home and Documents folders and the default
+    /// Steam roots.
     pub fn from_process() -> Self {
         let dirs = directories::ProjectDirs::from("", "", APP_DIR_NAME);
+        let user_dirs = directories::UserDirs::new();
         let utf8 = |path: &std::path::Path| Utf8PathBuf::from_path_buf(path.to_path_buf()).ok();
-        Self {
+        let mut env = Self {
             config_dir: dirs.as_ref().and_then(|dirs| utf8(dirs.config_dir())),
             data_dir: dirs.as_ref().and_then(|dirs| utf8(dirs.data_local_dir())),
             steam_root: std::env::var(STEAM_ROOT_ENV).ok().filter(|v| !v.is_empty()),
             current_dir: std::env::current_dir().ok().and_then(|dir| utf8(&dir)),
+            os: Os::host(),
+            vars: std::env::vars().collect(),
+            home_dir: user_dirs.as_ref().and_then(|dirs| utf8(dirs.home_dir())),
+            documents_dir: user_dirs
+                .as_ref()
+                .and_then(|dirs| dirs.document_dir())
+                .and_then(utf8),
+            steam_roots: Vec::new(),
+        };
+        env.steam_roots = crate::steam::default_roots(&env);
+        env
+    }
+
+    /// The value of an environment variable. Names are case-insensitive on
+    /// Windows, as they are there.
+    pub fn var(&self, name: &str) -> Option<&str> {
+        match self.os {
+            Os::Windows => self
+                .vars
+                .iter()
+                .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then_some(value)),
+            Os::Linux => self.vars.get(name),
+        }
+        .map(String::as_str)
+    }
+
+    /// Replaces a leading `~` (alone, or before a path separator) with the
+    /// home directory. Without a home directory the path is left as is.
+    pub fn expand_tilde(&self, path: &str) -> String {
+        let Some(home) = &self.home_dir else {
+            return path.to_string();
+        };
+        match path.strip_prefix('~') {
+            Some("") => home.to_string(),
+            Some(rest) if rest.starts_with('/') || rest.starts_with('\\') => {
+                format!("{home}{rest}")
+            }
+            _ => path.to_string(),
         }
     }
 }
@@ -143,7 +224,7 @@ pub fn resolve_settings(
     let from_config = |value: &Option<String>| {
         value
             .as_deref()
-            .map(|value| absolutize(Utf8Path::new(&shellexpand::tilde(value)), config_base))
+            .map(|value| absolutize(Utf8Path::new(&env.expand_tilde(value)), config_base))
     };
     let paths = config.as_ref().map(|config| &config.paths);
 
@@ -159,7 +240,7 @@ pub fn resolve_settings(
         .or_else(|| {
             env.steam_root.as_deref().map(|root| {
                 absolutize(
-                    Utf8Path::new(&shellexpand::tilde(root)),
+                    Utf8Path::new(&env.expand_tilde(root)),
                     env.current_dir.as_deref(),
                 )
             })
@@ -210,6 +291,7 @@ mod tests {
             data_dir: Some(dir.join("data")),
             steam_root: None,
             current_dir: Some(dir.join("cwd")),
+            ..Default::default()
         }
     }
 
@@ -355,6 +437,36 @@ mod tests {
         write_config(&temp, "[retention]\nmanual = 3\n");
         let err = resolve_settings(SettingsOverrides::default(), &env_in(&temp)).unwrap_err();
         assert!(format!("{err:#}").contains("manual"), "{err:#}");
+    }
+
+    #[test]
+    fn variables_are_case_insensitive_only_on_windows() {
+        let mut env = Environment {
+            os: Os::Windows,
+            vars: HashMap::from([("APPDATA".into(), "C:/Roaming".into())]),
+            ..Default::default()
+        };
+        assert_eq!(env.var("AppData"), Some("C:/Roaming"));
+
+        env.os = Os::Linux;
+        assert_eq!(env.var("AppData"), None);
+        assert_eq!(env.var("APPDATA"), Some("C:/Roaming"));
+    }
+
+    #[test]
+    fn tilde_expands_from_the_environment_home() {
+        let mut env = Environment {
+            home_dir: Some("/home/test".into()),
+            ..Default::default()
+        };
+        assert_eq!(env.expand_tilde("~"), "/home/test");
+        assert_eq!(env.expand_tilde("~/saves"), "/home/test/saves");
+        assert_eq!(env.expand_tilde("~\\saves"), "/home/test\\saves");
+        assert_eq!(env.expand_tilde("~other/saves"), "~other/saves");
+        assert_eq!(env.expand_tilde("a/~/b"), "a/~/b");
+
+        env.home_dir = None;
+        assert_eq!(env.expand_tilde("~/saves"), "~/saves");
     }
 
     #[test]

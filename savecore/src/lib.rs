@@ -23,7 +23,7 @@ pub mod watch;
 #[cfg(test)]
 mod test_support;
 
-pub use config::{Environment, Settings, SettingsOverrides};
+pub use config::{Environment, Os, Settings, SettingsOverrides};
 pub use context::Context;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

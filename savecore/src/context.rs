@@ -1,5 +1,6 @@
 //! Everything an API call needs that comes from outside the request:
-//! settings, game manifests, the Steam install and the process table.
+//! host facts, settings, game manifests, the Steam install and the
+//! process table.
 //! Build one per command (CLI) or per refresh (desktop app).
 
 use crate::{
@@ -19,6 +20,8 @@ const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 pub struct Context {
+    /// Host facts: OS, environment variables, known folders, Steam roots.
+    environment: Environment,
     settings: Settings,
     manifests: Vec<GameManifest>,
     /// Whether the user's manifest override file was found and applied.
@@ -58,8 +61,12 @@ impl Context {
         if let Some(path) = override_path {
             manifests = manifest::merge(manifests, manifest::load_override(path)?);
         }
-        let steam = steam::discover(settings.steam_root_override.as_deref())?;
+        let steam = match &settings.steam_root_override {
+            Some(root) => steam::discover(std::slice::from_ref(root))?,
+            None => steam::discover(&env.steam_roots)?,
+        };
         Ok(Self {
+            environment: env.clone(),
             manifests_overridden: override_path.is_some(),
             settings,
             manifests,
@@ -82,6 +89,11 @@ impl Context {
 
     pub fn stable_read(&self) -> StableReadPolicy {
         self.stable_read
+    }
+
+    /// The host facts this context was loaded with.
+    pub fn environment(&self) -> &Environment {
+        &self.environment
     }
 
     pub fn settings(&self) -> &Settings {

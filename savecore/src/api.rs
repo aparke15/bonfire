@@ -27,7 +27,12 @@ pub fn detect_games(ctx: &Context) -> anyhow::Result<DetectGamesResult> {
             steam_appid: Some(app.appid),
             installed_name: Some(app.name.clone()),
             install_dir: Some(app.install_dir.to_string()),
-            save_candidates: resolve::resolve_save_candidates(manifest, Some(app), None)?,
+            save_candidates: resolve::resolve_save_candidates(
+                manifest,
+                Some(app),
+                None,
+                ctx.environment(),
+            )?,
             activity_warnings: process::game_activity_from_processes(manifest, &processes).warnings,
         });
     }
@@ -185,7 +190,7 @@ pub fn select_quick(
 pub fn auto_backup(ctx: &Context, request: &AutoBackupRequest) -> anyhow::Result<AutoBackupResult> {
     let game = ctx.game(&request.game_slug)?;
     let _lock = ctx.lock_backup_root()?;
-    let (source, candidates) = backup::resolve_source(&game, request.steam_id64.as_deref())?;
+    let (source, candidates) = backup::resolve_source(ctx, &game, request.steam_id64.as_deref())?;
     let current = backup::read_current(ctx, &game, &source)?;
     let backup_root = &ctx.settings().backup_root;
     if let Some(id) = snapshot::find_matching(backup_root, &request.game_slug, &current.files)? {

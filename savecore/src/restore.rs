@@ -63,8 +63,12 @@ fn plan_inner<'a>(ctx: &'a Context, request: &RestoreRequest) -> anyhow::Result<
         warnings.push(RestorePlanWarning::SnapshotAppearsIncompatible);
     }
 
-    let candidates =
-        resolve::resolve_save_candidates(manifest, game.steam_app, request.steam_id64.as_deref())?;
+    let candidates = resolve::resolve_save_candidates(
+        manifest,
+        game.steam_app,
+        request.steam_id64.as_deref(),
+        ctx.environment(),
+    )?;
     if candidates
         .iter()
         .filter(|candidate| candidate.exists)

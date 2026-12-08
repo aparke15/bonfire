@@ -11,6 +11,7 @@ use crate::{
     process::{PlatformProcessProvider, ProcessProvider},
     stable::StableReadPolicy,
     steam::{self, SteamApp, SteamInstall},
+    store::SnapshotStore,
 };
 use anyhow::bail;
 use std::{fmt, sync::Arc, time::Duration};
@@ -121,6 +122,11 @@ impl Context {
                 .steam_appid()
                 .and_then(|appid| self.steam.apps.get(&appid)),
         })
+    }
+
+    /// Read access to the snapshots in the backup root.
+    pub(crate) fn snapshots(&self) -> SnapshotStore<'_> {
+        SnapshotStore::new(&self.settings.backup_root)
     }
 
     pub(crate) fn lock_backup_root(&self) -> anyhow::Result<BackupRootLock> {

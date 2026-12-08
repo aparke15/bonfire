@@ -7,7 +7,7 @@
 //! order; a folder a snapshot names that is missing from the list still
 //! shows up. Filed snapshots are never pruned by retention.
 
-use crate::snapshot;
+use crate::store::{Location, SnapshotId, SnapshotStore};
 use anyhow::{Context as _, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
@@ -89,8 +89,8 @@ pub(crate) fn list(
         .into_iter()
         .map(|name| (name, 0))
         .collect::<Vec<_>>();
-    for summary in snapshot::list(backup_root, Some(game_slug))? {
-        let Some(folder) = summary.folder else {
+    for entry in SnapshotStore::new(backup_root).list(Some(game_slug), Location::Live)? {
+        let Some(folder) = entry.summary.folder else {
             continue;
         };
         match folders
@@ -130,14 +130,17 @@ pub(crate) fn ensure(
 /// Files a snapshot in `folder` (created if needed), or unfiles it.
 pub(crate) fn move_snapshot(
     backup_root: &Utf8Path,
-    reference: &str,
+    id: &SnapshotId,
     folder: Option<&str>,
 ) -> anyhow::Result<crate::types::SnapshotSummary> {
-    let game_slug = snapshot::load(backup_root, reference)?.metadata.game_slug;
+    let store = SnapshotStore::new(backup_root);
+    let game_slug = store.load(id)?.metadata.game_slug;
     let folder = folder
         .map(|name| ensure(backup_root, &game_slug, name))
         .transpose()?;
-    Ok(snapshot::update_metadata(backup_root, reference, |metadata| metadata.folder = folder)?.0)
+    Ok(store
+        .update_metadata(id, |metadata| metadata.folder = folder)?
+        .summary)
 }
 
 /// Renames a folder and refiles its snapshots. Renaming onto another
@@ -163,9 +166,10 @@ pub(crate) fn rename(
         .map(|(name, _)| name.clone());
     let target = merging_into.clone().unwrap_or(to);
 
-    for summary in snapshot::list(backup_root, Some(game_slug))? {
-        if summary.folder.as_deref() == Some(from.as_str()) {
-            snapshot::update_metadata(backup_root, &summary.id, |metadata| {
+    let store = SnapshotStore::new(backup_root);
+    for entry in store.list(Some(game_slug), Location::Live)? {
+        if entry.summary.folder.as_deref() == Some(from.as_str()) {
+            store.update_metadata(&entry.id, |metadata| {
                 metadata.folder = Some(target.clone());
             })?;
         }
@@ -195,9 +199,10 @@ pub(crate) fn remove(backup_root: &Utf8Path, game_slug: &str, name: &str) -> any
         bail!("{game_slug} has no folder named {name:?}");
     };
     let mut unfiled = 0;
-    for summary in snapshot::list(backup_root, Some(game_slug))? {
-        if summary.folder.as_deref() == Some(name.as_str()) {
-            snapshot::update_metadata(backup_root, &summary.id, |metadata| metadata.folder = None)?;
+    let store = SnapshotStore::new(backup_root);
+    for entry in store.list(Some(game_slug), Location::Live)? {
+        if entry.summary.folder.as_deref() == Some(name.as_str()) {
+            store.update_metadata(&entry.id, |metadata| metadata.folder = None)?;
             unfiled += 1;
         }
     }

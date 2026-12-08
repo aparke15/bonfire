@@ -41,19 +41,18 @@ pub(crate) fn plan(ctx: &Context, request: &RestoreRequest) -> anyhow::Result<Re
 fn plan_inner<'a>(ctx: &'a Context, request: &RestoreRequest) -> anyhow::Result<Planned<'a>> {
     let game = ctx.game(&request.game_slug)?;
     let manifest = game.manifest;
-    let mut snapshot = snapshot::load(&ctx.settings().backup_root, &request.snapshot)?;
+    let store = ctx.snapshots();
+    let mut snapshot = store.load_ref(&store.resolve(&request.snapshot)?)?;
     let mut warnings = Vec::new();
 
     if !game.installed() {
         warnings.push(RestorePlanWarning::GameNotCurrentlyDetected);
     }
 
-    snapshot.summary.integrity = if snapshot.verify_archive()? {
-        SnapshotIntegrity::Verified
-    } else {
+    snapshot.summary.integrity = snapshot::verify(&snapshot.dir, &snapshot.metadata)?;
+    if snapshot.summary.integrity == SnapshotIntegrity::Mismatch {
         warnings.push(RestorePlanWarning::SnapshotIntegrityMismatch);
-        SnapshotIntegrity::Mismatch
-    };
+    }
 
     let patterns = backup::compile_patterns(&manifest.patterns);
     let (save_entries, skipped): (Vec<_>, Vec<_>) = archive::inventory(&snapshot.archive_path)?
@@ -231,11 +230,9 @@ pub(crate) fn restore(
         current_save_matches = if snapshot.metadata.files == current.files {
             Some(plan.snapshot.id.clone())
         } else {
-            snapshot::find_matching(
-                &ctx.settings().backup_root,
-                &game.manifest.slug,
-                &current.files,
-            )?
+            ctx.snapshots()
+                .find_matching(&game.manifest.slug, &current.files)?
+                .map(|id| id.to_string())
         };
         if current_save_matches.is_none() {
             let request = BackupRequest {

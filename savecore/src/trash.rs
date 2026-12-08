@@ -9,6 +9,7 @@
 
 use crate::{
     quick, snapshot,
+    store::{Location, SnapshotId, SnapshotStore},
     types::{SnapshotSummary, TrashEntry},
 };
 use anyhow::{Context as _, bail};
@@ -32,36 +33,17 @@ fn trash_dir(backup_root: &Utf8Path, game_slug: &str) -> Utf8PathBuf {
     backup_root.join(game_slug).join(TRASH_DIR)
 }
 
-/// Splits `<game>/<name>`, refusing anything that could leave the game's
-/// directory.
-fn split_id(id: &str) -> anyhow::Result<(&str, &str)> {
-    match id.split_once('/') {
-        Some((game, name))
-            if !game.is_empty()
-                && !name.is_empty()
-                && !game.starts_with('.')
-                && !name.starts_with('.')
-                && !name.contains(['/', '\\'])
-                && !game.contains('\\') =>
-        {
-            Ok((game, name))
-        }
-        _ => bail!("{id} is not a snapshot ID (<game>/<timestamp>)"),
-    }
-}
-
 /// Moves a snapshot in the backup root to its game's trash. If it was the
 /// quickload slot, quickload falls back to the newest quicksave.
 pub(crate) fn move_to_trash(
     backup_root: &Utf8Path,
-    reference: &str,
+    id: &SnapshotId,
     now: DateTime<Utc>,
 ) -> anyhow::Result<SnapshotSummary> {
-    let dir = snapshot::resolve_reference(backup_root, reference)?;
-    let (summary, _) = snapshot::summarize(backup_root, &dir);
-    let Ok((game_slug, name)) = split_id(&summary.id) else {
-        bail!("{reference} isn't in the backup root, so it can't go to the trash");
-    };
+    let store = SnapshotStore::new(backup_root);
+    let summary = store.get(id, Location::Live)?.summary;
+    let dir = store.dir(id, Location::Live);
+    let (game_slug, name) = (id.game(), id.name());
     let trash = trash_dir(backup_root, game_slug);
     fs::create_dir_all(&trash).with_context(|| format!("failed to create {trash}"))?;
     let target = trash.join(name);
@@ -78,7 +60,7 @@ pub(crate) fn move_to_trash(
     .with_context(|| format!("failed to mark {dir} as trashed"))?;
     fs::rename(&dir, &target)
         .with_context(|| format!("failed to move {} to the trash", summary.id))?;
-    quick::clear_if_current(backup_root, game_slug, &summary.id)?;
+    quick::clear_if_current(backup_root, id)?;
     Ok(summary)
 }
 
@@ -100,8 +82,11 @@ pub(crate) fn list(
             let Some(name) = dir.file_name() else {
                 continue;
             };
-            let (mut summary, _) = snapshot::summarize(backup_root, &dir);
-            summary.id = format!("{game}/{name}");
+            let Ok(id) = SnapshotId::new(game, name) else {
+                continue;
+            };
+            let (mut summary, _) = snapshot::summarize(Some(&id), &dir);
+            summary.id = id.to_string();
             let trashed_at = read_trashed(&dir);
             let expires_at = trashed_at
                 .filter(|_| trash_days > 0)
@@ -131,12 +116,11 @@ fn read_trashed(dir: &Utf8Path) -> Option<DateTime<Utc>> {
 }
 
 /// Moves a trashed snapshot back where it was.
-pub(crate) fn restore(backup_root: &Utf8Path, id: &str) -> anyhow::Result<SnapshotSummary> {
-    let (game_slug, name) = split_id(id)?;
-    let source = trash_dir(backup_root, game_slug).join(name);
-    if !source.is_dir() {
-        bail!("{id} is not in the trash");
-    }
+pub(crate) fn restore(backup_root: &Utf8Path, id: &SnapshotId) -> anyhow::Result<SnapshotSummary> {
+    let (game_slug, name) = (id.game(), id.name());
+    let store = SnapshotStore::new(backup_root);
+    store.get(id, Location::Trash)?;
+    let source = store.dir(id, Location::Trash);
     let target = backup_root.join(game_slug).join(name);
     if target.exists() {
         bail!("{id} already exists outside the trash");
@@ -144,7 +128,7 @@ pub(crate) fn restore(backup_root: &Utf8Path, id: &str) -> anyhow::Result<Snapsh
     fs::rename(&source, &target)
         .with_context(|| format!("failed to restore {id} from the trash"))?;
     let _ = fs::remove_file(target.join(TRASHED_FILE));
-    Ok(snapshot::summarize(backup_root, &target).0)
+    Ok(snapshot::summarize(Some(id), &target).0)
 }
 
 /// Permanently deletes trashed snapshots: the given IDs, or everything in
@@ -198,7 +182,8 @@ pub(crate) fn purge_expired(
 }
 
 fn remove_trashed(backup_root: &Utf8Path, id: &str) -> anyhow::Result<()> {
-    let (game_slug, name) = split_id(id)?;
+    let id = SnapshotId::parse(id)?;
+    let (game_slug, name) = (id.game(), id.name());
     let dir = trash_dir(backup_root, game_slug).join(name);
     fs::remove_dir_all(&dir).with_context(|| format!("failed to delete {id} from the trash"))
 }

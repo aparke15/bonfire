@@ -4,6 +4,7 @@ use crate::{
     process, resolve,
     snapshot::{self, FORMAT_VERSION, PAYLOAD_FILE, SnapshotMetadata},
     stable::{self, StableFiles},
+    store::SnapshotId,
     types::{BackupRequest, BackupResult, ResolvedSaveCandidate},
 };
 use anyhow::{Context as _, bail};
@@ -108,7 +109,7 @@ pub(crate) fn write_snapshot(
         result.snapshot_id = request
             .out_dir
             .is_none()
-            .then(|| relative_id(backup_root, &dir));
+            .then(|| format!("{}/{}", manifest.slug, dir.file_name().unwrap_or_default()));
         result.snapshot_dir = dir.to_string();
         return Ok(result);
     }
@@ -147,10 +148,12 @@ pub(crate) fn write_snapshot(
     };
     snapshot::write_metadata(&dir, &metadata)?;
 
-    result.snapshot_id = request
-        .out_dir
-        .is_none()
-        .then(|| relative_id(backup_root, &dir));
+    result.snapshot_id = match &request.out_dir {
+        Some(_) => None,
+        None => {
+            Some(SnapshotId::new(&manifest.slug, dir.file_name().unwrap_or_default())?.to_string())
+        }
+    };
     result.snapshot_dir = dir.to_string();
     result.metadata = Some(metadata);
     Ok(result)
@@ -201,11 +204,6 @@ pub(crate) fn compile_patterns(patterns: &[String]) -> Vec<Pattern> {
 
 pub(crate) fn matches_any(patterns: &[Pattern], file_name: &str) -> bool {
     patterns.iter().any(|pattern| pattern.matches(file_name))
-}
-
-fn relative_id(backup_root: &Utf8Path, dir: &Utf8Path) -> String {
-    dir.strip_prefix(backup_root)
-        .map_or_else(|_| dir.to_string(), |path| path.as_str().replace('\\', "/"))
 }
 
 fn prepare_out_dir(dir: &Utf8Path) -> anyhow::Result<Utf8PathBuf> {

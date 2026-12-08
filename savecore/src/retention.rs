@@ -9,7 +9,8 @@
 use crate::{
     config::Retention,
     quick,
-    snapshot::{self, SnapshotKind},
+    snapshot::SnapshotKind,
+    store::{Location, SnapshotStore},
     types::SnapshotSummary,
 };
 use anyhow::{Context as _, bail};
@@ -29,8 +30,8 @@ pub(crate) fn prune(
     let protected = quick::current(backup_root, game_slug)?;
     let mut seen = HashMap::<SnapshotKind, usize>::new();
     let mut removed = Vec::new();
-    for (summary, metadata) in snapshot::list_with_metadata(backup_root, Some(game_slug))? {
-        let Some(metadata) = metadata else {
+    for entry in SnapshotStore::new(backup_root).list(Some(game_slug), Location::Live)? {
+        let (summary, Some(metadata)) = (entry.summary, entry.metadata) else {
             continue;
         };
         let user_label = metadata.label.as_deref().is_some_and(|label| {
@@ -47,7 +48,7 @@ pub(crate) fn prune(
         };
         let count = seen.entry(kind).or_default();
         *count += 1;
-        if *count <= keep || protected.as_deref() == Some(summary.id.as_str()) {
+        if *count <= keep || protected.as_ref() == Some(&entry.id) {
             continue;
         }
         if !dry_run {

@@ -6,6 +6,7 @@ use crate::{
     context::Context,
     folders, process, quick, resolve, restore, retention,
     snapshot::{self, SnapshotKind},
+    store::{Location, SnapshotId},
     trash,
     types::*,
 };
@@ -114,7 +115,7 @@ pub fn quicksave(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quicks
         .snapshot_id
         .as_deref()
         .context("quicksave was not written to the backup root")?;
-    quick::set_current(&ctx.settings().backup_root, &request.game_slug, id)?;
+    quick::set_current(&ctx.settings().backup_root, &SnapshotId::parse(id)?)?;
     let pruned = prune_after_write(ctx, &request.game_slug, SnapshotKind::Quick)?;
     Ok(QuicksaveResult { backup, pruned })
 }
@@ -134,9 +135,10 @@ pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quickl
             request.game_slug
         )
     })?;
-    let loaded = snapshot::load(backup_root, &snapshot_id).with_context(|| {
+    let loaded = ctx.snapshots().load(&snapshot_id).with_context(|| {
         format!("the current quicksave {snapshot_id} can't be used; quicksave or select another")
     })?;
+    let snapshot_id = snapshot_id.to_string();
     let restore = restore_locked(
         ctx,
         &RestoreRequest {
@@ -159,8 +161,11 @@ pub fn quick_slots(ctx: &Context, game_slug: &str) -> anyhow::Result<QuickSlotsR
     let backup_root = &ctx.settings().backup_root;
     Ok(QuickSlotsResult {
         game_slug: game_slug.to_string(),
-        current: quick::current(backup_root, game_slug)?,
-        quicksaves: quick::quicksaves(backup_root, game_slug)?,
+        current: quick::current(backup_root, game_slug)?.map(|id| id.to_string()),
+        quicksaves: quick::quicksaves(backup_root, game_slug)?
+            .into_iter()
+            .map(|entry| entry.summary)
+            .collect(),
     })
 }
 
@@ -175,7 +180,7 @@ pub fn select_quick(
     let _lock = ctx.lock_backup_root()?;
     let backup_root = &ctx.settings().backup_root;
     let id = quick::resolve_selection(backup_root, game_slug, selection)?;
-    quick::set_current(backup_root, game_slug, &id)?;
+    quick::set_current(backup_root, &id)?;
     quick_slots(ctx, game_slug)
 }
 
@@ -187,11 +192,13 @@ pub fn auto_backup(ctx: &Context, request: &AutoBackupRequest) -> anyhow::Result
     let _lock = ctx.lock_backup_root()?;
     let (source, candidates) = backup::resolve_source(&game, request.steam_id64.as_deref())?;
     let current = backup::read_current(ctx, &game, &source)?;
-    let backup_root = &ctx.settings().backup_root;
-    if let Some(id) = snapshot::find_matching(backup_root, &request.game_slug, &current.files)? {
+    if let Some(id) = ctx
+        .snapshots()
+        .find_matching(&request.game_slug, &current.files)?
+    {
         return Ok(AutoBackupResult {
             snapshot: None,
-            unchanged_since: Some(id),
+            unchanged_since: Some(id.to_string()),
             pruned: Vec::new(),
         });
     }
@@ -258,9 +265,10 @@ pub fn prune(ctx: &Context, game_slug: Option<&str>, dry_run: bool) -> anyhow::R
 /// Moves a snapshot to its game's trash, where it stays for `[retention]
 /// trash_days`. Deleting the quickload slot makes quickload use the newest
 /// quicksave.
-pub fn delete_snapshot(ctx: &Context, reference: &str) -> anyhow::Result<SnapshotSummary> {
+pub fn delete_snapshot(ctx: &Context, id: &str) -> anyhow::Result<SnapshotSummary> {
+    let id = SnapshotId::parse(id)?;
     let _lock = ctx.lock_backup_root()?;
-    trash::move_to_trash(&ctx.settings().backup_root, reference, chrono::Utc::now())
+    trash::move_to_trash(&ctx.settings().backup_root, &id, chrono::Utc::now())
 }
 
 /// Lists the trash of one game or all, most recently deleted first.
@@ -282,8 +290,9 @@ pub fn list_trash(ctx: &Context, game_slug: Option<&str>) -> anyhow::Result<List
 
 /// Moves a snapshot from the trash back into the backup root.
 pub fn restore_from_trash(ctx: &Context, id: &str) -> anyhow::Result<SnapshotSummary> {
+    let id = SnapshotId::parse(id)?;
     let _lock = ctx.lock_backup_root()?;
-    trash::restore(&ctx.settings().backup_root, id)
+    trash::restore(&ctx.settings().backup_root, &id)
 }
 
 /// Deletes trashed snapshots for good: `ids`, or the whole trash of one game
@@ -311,9 +320,11 @@ pub fn list_folders(ctx: &Context, game_slug: &str) -> anyhow::Result<ListFolder
             snapshot_count,
         })
         .collect();
-    let unfiled_count = snapshot::list(backup_root, Some(&slug))?
+    let unfiled_count = ctx
+        .snapshots()
+        .list(Some(&slug), Location::Live)?
         .iter()
-        .filter(|summary| summary.folder.is_none())
+        .filter(|entry| entry.summary.folder.is_none())
         .count();
     Ok(ListFoldersResult {
         game_slug: slug,
@@ -352,21 +363,30 @@ pub fn remove_folder(ctx: &Context, game_slug: &str, name: &str) -> anyhow::Resu
 /// Files a snapshot in a folder (created if needed), or with `None` unfiles it.
 pub fn move_snapshot(
     ctx: &Context,
-    reference: &str,
+    id: &str,
     folder: Option<&str>,
 ) -> anyhow::Result<SnapshotSummary> {
+    let id = SnapshotId::parse(id)?;
     let _lock = ctx.lock_backup_root()?;
-    folders::move_snapshot(&ctx.settings().backup_root, reference, folder)
+    folders::move_snapshot(&ctx.settings().backup_root, &id, folder)
 }
 
 /// Sets or (with `None` or an empty label) clears a snapshot's label.
 pub fn label_snapshot(
     ctx: &Context,
-    reference: &str,
+    id: &str,
     label: Option<&str>,
 ) -> anyhow::Result<SnapshotSummary> {
+    let id = SnapshotId::parse(id)?;
+    let label = label
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .map(str::to_string);
     let _lock = ctx.lock_backup_root()?;
-    Ok(snapshot::set_label(&ctx.settings().backup_root, reference, label)?.0)
+    Ok(ctx
+        .snapshots()
+        .update_metadata(&id, |metadata| metadata.label = label)?
+        .summary)
 }
 
 pub fn list_snapshots(
@@ -379,24 +399,23 @@ pub fn list_snapshots(
     let backup_root = &ctx.settings().backup_root;
     Ok(ListSnapshotsResult {
         backup_root: backup_root.to_string(),
-        snapshots: snapshot::list(backup_root, game_slug)?,
+        snapshots: ctx
+            .snapshots()
+            .list(game_slug, Location::Live)?
+            .into_iter()
+            .map(|entry| entry.summary)
+            .collect(),
     })
 }
 
 /// Describes one snapshot, verifying its archive checksum.
 pub fn show_snapshot(ctx: &Context, reference: &str) -> anyhow::Result<ShowSnapshotResult> {
-    let backup_root = &ctx.settings().backup_root;
-    let dir = snapshot::resolve_reference(backup_root, reference)?;
-    let (mut summary, metadata) = snapshot::summarize(backup_root, &dir);
+    let store = ctx.snapshots();
+    let (dir, mut summary, metadata) = store.summarize(&store.resolve(reference)?);
     if let Some(metadata) = &metadata
         && summary.archive_size.is_some()
     {
-        let actual = crate::archive::sha256_file(&dir.join(snapshot::PAYLOAD_FILE))?;
-        summary.integrity = if actual == metadata.archive_sha256 {
-            SnapshotIntegrity::Verified
-        } else {
-            SnapshotIntegrity::Mismatch
-        };
+        summary.integrity = snapshot::verify(&dir, metadata)?;
     }
     Ok(ShowSnapshotResult {
         snapshot: summary,

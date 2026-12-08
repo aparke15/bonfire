@@ -10,9 +10,9 @@
 
 use crate::{
     archive,
-    backup::{self, TEMP_PREFIX},
     context::{Context, Game},
     process, resolve,
+    save_files::{self, TEMP_PREFIX},
     snapshot::{self, LoadedSnapshot, SnapshotKind, SnapshotMetadata},
     store::LockedSnapshotStore,
     take::{self, Details, Source, Taken},
@@ -56,10 +56,10 @@ fn plan_inner<'a>(ctx: &'a Context, request: &RestoreRequest) -> anyhow::Result<
         warnings.push(RestorePlanWarning::SnapshotIntegrityMismatch);
     }
 
-    let patterns = backup::compile_patterns(&manifest.patterns);
+    let patterns = save_files::compile_patterns(&manifest.patterns);
     let (save_entries, skipped): (Vec<_>, Vec<_>) = archive::inventory(&snapshot.archive_path)?
         .into_iter()
-        .partition(|entry| backup::matches_any(&patterns, file_name(&entry.path)));
+        .partition(|entry| save_files::matches_any(&patterns, file_name(&entry.path)));
     if snapshot.metadata.game_slug != manifest.slug || save_entries.is_empty() {
         warnings.push(RestorePlanWarning::SnapshotAppearsIncompatible);
     }
@@ -109,7 +109,9 @@ fn plan_inner<'a>(ctx: &'a Context, request: &RestoreRequest) -> anyhow::Result<
         })
         .collect::<Vec<_>>();
     let safety_backup_planned = match &destination {
-        Some(dir) if target_exists => !backup::list_save_files(dir, &manifest.patterns)?.is_empty(),
+        Some(dir) if target_exists => {
+            !save_files::list_save_files(dir, &manifest.patterns)?.is_empty()
+        }
         _ => false,
     };
     let activity_warnings = process::activity_warnings(manifest, ctx.processes())?;

@@ -26,9 +26,7 @@ use crate::{
 };
 use anyhow::bail;
 use camino::Utf8PathBuf;
-use glob::Pattern;
 use std::{collections::HashMap, fs};
-use walkdir::WalkDir;
 
 const STEAM_LIBRARY_TOKEN: &str = "{steamLibrary}";
 const INSTALL_DIR_TOKEN: &str = "{installDir}";
@@ -256,7 +254,7 @@ fn candidate_from_template(
     ));
     let exists = path.is_dir();
     let matched_patterns = if exists {
-        matching_patterns(&path, &manifest.patterns)
+        crate::save_files::matching_patterns(&path, &manifest.patterns)
     } else {
         Vec::new()
     };
@@ -350,30 +348,6 @@ fn infer_steam_account_dirs(
 
     accounts.sort_by(|left, right| left.dir_name.cmp(&right.dir_name));
     Ok(accounts)
-}
-
-fn matching_patterns(path: &Utf8PathBuf, patterns: &[String]) -> Vec<String> {
-    let compiled = patterns
-        .iter()
-        .filter_map(|pattern| Pattern::new(pattern).ok().map(|glob| (pattern, glob)))
-        .collect::<Vec<_>>();
-    let mut matches = Vec::new();
-
-    for entry in WalkDir::new(path).into_iter().filter_map(Result::ok) {
-        if !entry.file_type().is_file() {
-            continue;
-        }
-
-        let file_name = entry.file_name().to_string_lossy();
-        for (pattern, glob) in &compiled {
-            let pattern = pattern.as_str();
-            if glob.matches(&file_name) && !matches.iter().any(|matched| matched == pattern) {
-                matches.push(pattern.to_string());
-            }
-        }
-    }
-
-    matches
 }
 
 /// Writes `path` the way the platform does: on Windows (`windows`) with

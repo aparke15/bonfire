@@ -15,6 +15,7 @@ use crate::{
     process, resolve,
     snapshot::{self, LoadedSnapshot, SnapshotKind, SnapshotMetadata},
     store::LockedSnapshotStore,
+    take::{self, Details, Source, Taken},
     types::*,
 };
 use anyhow::{Context as _, bail};
@@ -229,35 +230,38 @@ pub(crate) fn restore(
 
     // Keep the current save unless a snapshot already holds exactly these
     // files (pressing quickload twice, restoring right after a quicksave).
+    // Checking the snapshot being restored covers loose snapshots, which
+    // `take` can't see; `take` checks the store. Retention runs here, before
+    // the restore is applied; the new safety snapshot is the newest, so it
+    // is never the one removed.
     let mut safety_backup = None;
     let mut current_save_matches = None;
+    let mut pruned = Vec::new();
     if plan.safety_backup_planned {
-        let current = backup::read_current(ctx, &game, &target)?;
-        current_save_matches = if snapshot.metadata.files == current.files {
-            Some(plan.snapshot.id.clone())
+        let reading = take::read_save(
+            ctx,
+            game,
+            Source::Target(target.clone(), plan.resolved_candidates.clone()),
+        )?;
+        if reading.files() == snapshot.metadata.files {
+            current_save_matches = Some(plan.snapshot.id.clone());
         } else {
-            store
-                .find_matching(&game.manifest.slug, &current.files)?
-                .map(|id| id.to_string())
-        };
-        if current_save_matches.is_none() {
-            let request = BackupRequest {
-                game_slug: game.manifest.slug.clone(),
-                kind: SnapshotKind::Safety,
+            let details = Details {
                 // Notes, not a label: labels are the user's, and labeled
                 // snapshots are kept forever.
                 notes: Some(format!("{SAFETY_NOTE_PREFIX}{}", plan.snapshot.id)),
                 ..Default::default()
             };
-            safety_backup = Some(backup::write_snapshot(
-                ctx,
-                Some(store),
-                &game,
-                &target,
-                &plan.resolved_candidates,
-                &request,
-                current,
-            )?);
+            match reading.take(store, SnapshotKind::Safety, details, ctx.now())? {
+                Taken::Created {
+                    backup,
+                    pruned: removed,
+                } => {
+                    safety_backup = Some(backup);
+                    pruned = removed;
+                }
+                Taken::Unchanged { matches } => current_save_matches = Some(matches.to_string()),
+            }
         }
     }
 
@@ -274,7 +278,7 @@ pub(crate) fn restore(
         plan,
         safety_backup,
         current_save_matches,
-        pruned: Vec::new(),
+        pruned,
     })
 }
 

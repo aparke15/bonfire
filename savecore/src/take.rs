@@ -34,7 +34,6 @@ pub(crate) enum Source {
     /// Steam account.
     Resolve { steam_id64: Option<String> },
     /// The save a restore is about to overwrite (one of the candidates).
-    #[allow(dead_code)] // Restore's safety snapshot moves onto `take` next.
     Target(ResolvedSaveCandidate, Vec<ResolvedSaveCandidate>),
 }
 
@@ -296,7 +295,10 @@ fn prepare_out_dir(dir: &Utf8Path) -> anyhow::Result<Utf8PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::Fixture;
+    use crate::{
+        test_support::Fixture,
+        types::{BackupRequest, RestoreRequest},
+    };
 
     fn reading<'a>(ctx: &'a Context) -> SaveReading<'a> {
         read_save(
@@ -320,6 +322,54 @@ mod tests {
             Taken::Created { backup, .. } => backup.snapshot_id.unwrap(),
             Taken::Unchanged { matches } => panic!("expected a write, matched {matches}"),
         }
+    }
+
+    #[test]
+    fn a_restore_s_safety_snapshot_is_pruned_before_the_restore_applies() {
+        let fixture = Fixture::ds3();
+        fixture.write_config("[retention]\nsafety = 1\n");
+        let second_file = fixture.save_dir.join("DS30001.sl2");
+        fs::write(&second_file, b"second").unwrap();
+        let request = |snapshot: &str| RestoreRequest {
+            game_slug: "ds3".into(),
+            snapshot: snapshot.into(),
+            ..Default::default()
+        };
+        let manual = crate::api::backup_game(
+            &fixture.ctx(),
+            &BackupRequest {
+                game_slug: "ds3".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .snapshot_id
+        .unwrap();
+        fs::write(fixture.save_file(), b"attempt 1").unwrap();
+        let first_safety = crate::api::restore_game(&fixture.ctx(), &request(&manual), false)
+            .unwrap()
+            .safety_backup
+            .unwrap()
+            .snapshot_id
+            .unwrap();
+
+        // A directory where the snapshot's second file goes makes applying
+        // the restore fail after the safety snapshot is taken.
+        fs::write(fixture.save_file(), b"attempt 2").unwrap();
+        fs::remove_file(&second_file).unwrap();
+        fs::create_dir_all(second_file.join("blocker")).unwrap();
+        let error = crate::api::restore_game(&fixture.ctx(), &request(&manual), false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("your previous save is in snapshot"),
+            "{error}"
+        );
+
+        let ids = live_ids(&fixture);
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&manual));
+        assert!(!ids.contains(&first_safety));
     }
 
     fn live_ids(fixture: &Fixture) -> Vec<String> {

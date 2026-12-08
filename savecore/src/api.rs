@@ -5,7 +5,7 @@ use crate::{
     context::Context,
     folders, process, quick, resolve, restore, retention,
     snapshot::{self, SnapshotKind},
-    store::{Location, LockedSnapshotStore, SnapshotId},
+    store::{Location, SnapshotId},
     take::{self, Details, Source, Taken},
     trash,
     types::*,
@@ -87,36 +87,7 @@ pub fn restore_game(
     dry_run: bool,
 ) -> anyhow::Result<RestoreResult> {
     let store = (!dry_run).then(|| ctx.lock_backup_root()).transpose()?;
-    restore_with(ctx, store.as_ref(), request)
-}
-
-/// Restores with the backup-root lock `store`, or as a dry run without it.
-fn restore_with(
-    ctx: &Context,
-    store: Option<&LockedSnapshotStore<'_>>,
-    request: &RestoreRequest,
-) -> anyhow::Result<RestoreResult> {
-    let mut result = restore::restore(ctx, store, request)?;
-    if let Some(store) = store
-        && result.safety_backup.is_some()
-    {
-        let settings = ctx.settings();
-        let removed = retention::prune(
-            store,
-            &request.game_slug,
-            &settings.retention,
-            &[SnapshotKind::Safety],
-        )
-        .context("the snapshot was written, but pruning old snapshots failed")?;
-        let _ = trash::purge_expired(
-            store,
-            Some(&request.game_slug),
-            settings.retention.trash_days,
-            ctx.now(),
-        );
-        result.pruned = removed.into_iter().map(|summary| summary.id).collect();
-    }
-    Ok(result)
+    restore::restore(ctx, store.as_ref(), request)
 }
 
 /// Snapshots the save files as a quicksave and makes it the current quick
@@ -156,7 +127,7 @@ pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quickl
         format!("the current quicksave {snapshot_id} can't be used; quicksave or select another")
     })?;
     let snapshot_id = snapshot_id.to_string();
-    let restore = restore_with(
+    let restore = restore::restore(
         ctx,
         Some(&store),
         &RestoreRequest {

@@ -15,7 +15,7 @@ use savecore::{
     types::{
         ActivityWarning, DetectGame, EffectiveSettingsResult, ListFoldersResult, QuickSelection,
         QuickSlotsResult, RestorePlanResult, RestorePlanWarning, ShowSnapshotResult,
-        SnapshotIntegrity, SnapshotSummary, TrashEntry,
+        SnapshotFilter, SnapshotIntegrity, SnapshotSummary, TrashEntry,
     },
 };
 use std::{
@@ -89,12 +89,13 @@ pub enum FolderView {
 
 impl FolderView {
     pub fn shows(&self, snapshot: &SnapshotSummary) -> bool {
-        match self {
-            Self::All => true,
-            Self::Unfiled => snapshot.folder.is_none(),
-            Self::Folder(name) => snapshot.folder.as_deref() == Some(name.as_str()),
-            Self::Trash => false,
-        }
+        let filter = match self {
+            Self::All => SnapshotFilter::All,
+            Self::Unfiled => SnapshotFilter::Unfiled,
+            Self::Folder(name) => SnapshotFilter::Folder(name.clone()),
+            Self::Trash => return false,
+        };
+        filter.matches(snapshot)
     }
 }
 
@@ -185,7 +186,7 @@ impl SaveUiApp {
         let active_game = deps.hub.settings.lock().unwrap().active_game.clone();
         let error = deps.startup_error.clone();
         let mut app = Self {
-            jobs: Jobs::new(deps.shared.clone()),
+            jobs: Jobs::new(deps.shared.clone(), deps.hub.clone()),
             deps,
             view: View::Game,
             games: Vec::new(),
@@ -399,13 +400,7 @@ impl SaveUiApp {
                 }
                 Done::Backup { game, result } => match result {
                     Ok(backup) => {
-                        self.status = format!(
-                            "Backed up {game} as {}",
-                            backup
-                                .snapshot_id
-                                .as_deref()
-                                .unwrap_or(&backup.snapshot_dir)
-                        );
+                        self.status = format!("Backed up {game} as {}", backup.display_id());
                         self.deps.hub.log(LogLevel::Info, self.status.clone());
                         self.backup_label.clear();
                         self.reload_snapshots();
@@ -728,7 +723,7 @@ impl SaveUiApp {
             .map(|candidate| candidate.path.clone());
         ui.label(
             RichText::new(match &save_dir {
-                Some(dir) => format!("Saves: {}", display_path(dir)),
+                Some(dir) => format!("Saves: {dir}"),
                 None => "No save folder found yet; play until the game saves once.".into(),
             })
             .weak(),
@@ -1558,30 +1553,6 @@ fn kind_name(snapshot: &SnapshotSummary) -> &'static str {
     }
 }
 
-/// A path the way the platform writes it: on Windows, backslashes only
-/// (paths are built from templates with `/`, which Windows accepts but
-/// looks broken), with doubled separators collapsed.
-fn display_path(path: &str) -> String {
-    if cfg!(windows) {
-        windows_path(path)
-    } else {
-        path.to_string()
-    }
-}
-
-fn windows_path(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    for c in path.chars() {
-        let c = if c == '/' { '\\' } else { c };
-        // Keep a leading `\\` (a network path); collapse any other double.
-        if c == '\\' && out.ends_with('\\') && out.len() > 1 {
-            continue;
-        }
-        out.push(c);
-    }
-    out
-}
-
 fn log_text(log: &[LogEntry]) -> String {
     log.iter()
         .map(|entry| format!("{}  {}", entry.time, entry.text))
@@ -1607,22 +1578,6 @@ fn reveal(path: &camino::Utf8Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn windows_paths_use_backslashes_only() {
-        assert_eq!(
-            windows_path(r"G://SteamLibrary\steamapps/common\Lies of P/LiesofP"),
-            r"G:\SteamLibrary\steamapps\common\Lies of P\LiesofP"
-        );
-        assert_eq!(
-            windows_path(r"C:\Users\aaron/Documents/NBGI"),
-            r"C:\Users\aaron\Documents\NBGI"
-        );
-        assert_eq!(
-            windows_path(r"\\server\share/saves"),
-            r"\\server\share\saves"
-        );
-    }
 
     fn summary(kind: Option<SnapshotKind>) -> SnapshotSummary {
         SnapshotSummary {

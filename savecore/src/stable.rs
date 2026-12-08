@@ -145,7 +145,7 @@ pub(crate) fn read_until_stable(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) const FAST: StableReadPolicy = StableReadPolicy {
     retry_delay: Duration::from_millis(1),
     timeout: Duration::from_secs(5),

@@ -69,6 +69,14 @@ pub struct BackupResult {
     pub activity_warnings: Vec<ActivityWarning>,
 }
 
+impl BackupResult {
+    /// How to name the snapshot: its snapshot ID, or the directory of a
+    /// loose snapshot.
+    pub fn display_id(&self) -> &str {
+        self.snapshot_id.as_deref().unwrap_or(&self.snapshot_dir)
+    }
+}
+
 // ---- restore ----
 
 #[derive(Debug, Clone, Default)]
@@ -226,6 +234,31 @@ pub enum ActivityWarning {
 }
 
 // ---- snapshots ----
+
+/// Which of a game's snapshots to list, by folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SnapshotFilter {
+    #[default]
+    All,
+    /// Snapshots in no folder.
+    Unfiled,
+    /// Snapshots in this folder; names compare ignoring letter case, as
+    /// folder names do everywhere.
+    Folder(String),
+}
+
+impl SnapshotFilter {
+    pub fn matches(&self, snapshot: &SnapshotSummary) -> bool {
+        match self {
+            Self::All => true,
+            Self::Unfiled => snapshot.folder.is_none(),
+            Self::Folder(name) => snapshot
+                .folder
+                .as_deref()
+                .is_some_and(|folder| crate::folders::same_name(folder, name)),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ListSnapshotsResult {
@@ -401,6 +434,45 @@ pub struct ListTrashResult {
     pub backup_root: String,
     pub trash_days: u32,
     pub entries: Vec<TrashEntry>,
+}
+
+/// Trashed snapshots deleted for good, or for a dry run, that would be.
+///
+/// Serializes as `{"dry_run":true,"would_delete":[..]}` or
+/// `{"deleted":[..],"dry_run":false}`: the CLI's JSON, which predates this
+/// type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmptyTrashResult {
+    pub dry_run: bool,
+    /// Snapshot IDs, most recently trashed first.
+    pub ids: Vec<String>,
+}
+
+impl Serialize for EmptyTrashResult {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("EmptyTrashResult", 2)?;
+        if self.dry_run {
+            state.serialize_field("dry_run", &true)?;
+            state.serialize_field("would_delete", &self.ids)?;
+        } else {
+            state.serialize_field("deleted", &self.ids)?;
+            state.serialize_field("dry_run", &false)?;
+        }
+        state.end()
+    }
+}
+
+/// A folder created or renamed: its name as stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderResult {
+    pub folder: String,
+}
+
+/// A removed folder: how many snapshots it held, which are now unfiled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoveFolderResult {
+    pub unfiled: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

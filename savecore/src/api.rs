@@ -12,25 +12,26 @@ use crate::{
 };
 use anyhow::Context as _;
 
+/// Lists the installed games: those whose Steam app is installed, and every
+/// game without a Steam app (say, one added by the manifest override file).
 pub fn detect_games(ctx: &Context) -> anyhow::Result<DetectGamesResult> {
     let processes = ctx.processes().running_processes()?;
     let mut games = Vec::new();
     for manifest in ctx.manifests() {
-        let Some(app) = manifest
-            .steam_appid()
-            .and_then(|appid| ctx.steam().apps.get(&appid))
-        else {
+        let game = ctx.game(&manifest.slug)?;
+        if !game.installed() {
             continue;
-        };
+        }
+        let app = game.steam_app;
         games.push(DetectGame {
             name: manifest.name.clone(),
             slug: manifest.slug.clone(),
-            steam_appid: Some(app.appid),
-            installed_name: Some(app.name.clone()),
-            install_dir: Some(app.install_dir.to_string()),
+            steam_appid: app.map(|app| app.appid),
+            installed_name: app.map(|app| app.name.clone()),
+            install_dir: app.map(|app| app.install_dir.to_string()),
             save_candidates: resolve::resolve_save_candidates(
                 manifest,
-                Some(app),
+                app,
                 None,
                 ctx.environment(),
             )?,
@@ -299,12 +300,14 @@ pub fn restore_from_trash(ctx: &Context, id: &str) -> anyhow::Result<SnapshotSum
 }
 
 /// Deletes trashed snapshots for good: `ids`, or the whole trash of one game
-/// or all. Returns the IDs deleted.
+/// or all. A dry run lists what would be deleted. Asking for an ID that
+/// isn't in the trash fails before anything is deleted.
 pub fn empty_trash(
     ctx: &Context,
     game_slug: Option<&str>,
     ids: Option<&[String]>,
-) -> anyhow::Result<Vec<String>> {
+    dry_run: bool,
+) -> anyhow::Result<EmptyTrashResult> {
     if let Some(slug) = game_slug {
         ctx.game(slug)?;
     }
@@ -315,12 +318,15 @@ pub fn empty_trash(
                 .collect::<anyhow::Result<Vec<_>>>()
         })
         .transpose()?;
-    Ok(
+    let ids = if dry_run {
+        trash::select(&ctx.snapshots(), game_slug, ids.as_deref())?
+    } else {
         trash::delete_forever(&ctx.lock_backup_root()?, game_slug, ids.as_deref())?
-            .iter()
-            .map(ToString::to_string)
-            .collect(),
-    )
+    };
+    Ok(EmptyTrashResult {
+        dry_run,
+        ids: ids.iter().map(ToString::to_string).collect(),
+    })
 }
 
 /// A game's folders with their snapshot counts.
@@ -347,9 +353,11 @@ pub fn list_folders(ctx: &Context, game_slug: &str) -> anyhow::Result<ListFolder
 }
 
 /// Creates a folder (or finds it, ignoring letter case) and returns its name.
-pub fn create_folder(ctx: &Context, game_slug: &str, name: &str) -> anyhow::Result<String> {
+pub fn create_folder(ctx: &Context, game_slug: &str, name: &str) -> anyhow::Result<FolderResult> {
     let slug = ctx.game(game_slug)?.manifest.slug.clone();
-    folders::ensure(&ctx.lock_backup_root()?, &slug, name)
+    Ok(FolderResult {
+        folder: folders::ensure(&ctx.lock_backup_root()?, &slug, name)?,
+    })
 }
 
 /// Renames a folder, refiling its snapshots; renaming onto an existing
@@ -359,15 +367,23 @@ pub fn rename_folder(
     game_slug: &str,
     from: &str,
     to: &str,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<FolderResult> {
     let slug = ctx.game(game_slug)?.manifest.slug.clone();
-    folders::rename(&ctx.lock_backup_root()?, &slug, from, to)
+    Ok(FolderResult {
+        folder: folders::rename(&ctx.lock_backup_root()?, &slug, from, to)?,
+    })
 }
 
 /// Removes a folder; its snapshots stay, unfiled. Returns how many.
-pub fn remove_folder(ctx: &Context, game_slug: &str, name: &str) -> anyhow::Result<usize> {
+pub fn remove_folder(
+    ctx: &Context,
+    game_slug: &str,
+    name: &str,
+) -> anyhow::Result<RemoveFolderResult> {
     let slug = ctx.game(game_slug)?.manifest.slug.clone();
-    folders::remove(&ctx.lock_backup_root()?, &slug, name)
+    Ok(RemoveFolderResult {
+        unfiled: folders::remove(&ctx.lock_backup_root()?, &slug, name)?,
+    })
 }
 
 /// Files a snapshot in a folder (created if needed), or with `None` unfiles it.
@@ -397,9 +413,12 @@ pub fn label_snapshot(
         .summary)
 }
 
+/// Lists snapshots of one game or all, newest first, keeping those that
+/// `filter` matches.
 pub fn list_snapshots(
     ctx: &Context,
     game_slug: Option<&str>,
+    filter: &SnapshotFilter,
 ) -> anyhow::Result<ListSnapshotsResult> {
     if let Some(slug) = game_slug {
         ctx.game(slug)?;
@@ -412,6 +431,7 @@ pub fn list_snapshots(
             .list(game_slug, Location::Live)?
             .into_iter()
             .map(|entry| entry.summary)
+            .filter(|snapshot| filter.matches(snapshot))
             .collect(),
     })
 }
@@ -493,6 +513,45 @@ mod tests {
         assert_eq!(result.games.len(), 1);
         assert_eq!(result.games[0].slug, "ds3");
         assert_eq!(result.games[0].activity_warnings.len(), 1);
+    }
+
+    #[test]
+    fn detect_lists_games_without_steam_from_the_override_file() {
+        let fixture = Fixture::ds3();
+        let saves = fixture.dir.join("custom-saves");
+        fs::create_dir_all(&saves).unwrap();
+        fs::write(saves.join("slot.sav"), b"save").unwrap();
+        fs::create_dir_all(fixture.dir.join("config")).unwrap();
+        // Templates use `/` on every OS.
+        let template = saves.as_str().replace('\\', "/");
+        fs::write(
+            fixture.dir.join("config/games.json"),
+            format!(
+                r#"[{{ "name": "Custom", "slug": "custom", "ids": null,
+                      "save_locations": {{ "windows": ["{template}"], "linux": ["{template}"] }},
+                      "patterns": ["*.sav"], "notes": null }}]"#
+            ),
+        )
+        .unwrap();
+
+        let games = detect_games(&fixture.ctx()).unwrap().games;
+        // Built-in games whose Steam app isn't installed stay hidden.
+        let slugs = games
+            .iter()
+            .map(|game| game.slug.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(slugs, ["ds3", "custom"]);
+        let custom = &games[1];
+        assert_eq!(custom.steam_appid, None);
+        assert_eq!(custom.installed_name, None);
+        assert_eq!(custom.install_dir, None);
+        assert_eq!(custom.save_candidates.len(), 1);
+        assert_eq!(
+            custom.save_candidates[0].path,
+            resolve::native_separators(saves.as_str(), cfg!(windows))
+        );
+        assert!(custom.save_candidates[0].exists);
+        assert_eq!(custom.save_candidates[0].matched_patterns, ["*.sav"]);
     }
 
     #[test]
@@ -860,7 +919,7 @@ mod tests {
         assert!(result.dry_run && result.safety_backup.is_none());
         assert_eq!(fs::read(fixture.save_file()).unwrap(), b"current save");
         assert_eq!(
-            list_snapshots(&fixture.ctx(), None)
+            list_snapshots(&fixture.ctx(), None, &SnapshotFilter::All)
                 .unwrap()
                 .snapshots
                 .len(),
@@ -989,9 +1048,9 @@ mod tests {
         let second = backup(&fixture);
         fs::create_dir_all(fixture.backup_root.join("elden-ring/20000101T000000.000Z")).unwrap();
 
-        let all = list_snapshots(&fixture.ctx(), None).unwrap();
+        let all = list_snapshots(&fixture.ctx(), None, &SnapshotFilter::All).unwrap();
         assert_eq!(all.snapshots.len(), 3);
-        let ds3 = list_snapshots(&fixture.ctx(), Some("ds3"))
+        let ds3 = list_snapshots(&fixture.ctx(), Some("ds3"), &SnapshotFilter::All)
             .unwrap()
             .snapshots;
         assert_eq!(
@@ -1013,7 +1072,9 @@ mod tests {
         fs::remove_file(dir.join(METADATA_FILE)).unwrap();
         let id = backup.snapshot_id.unwrap();
 
-        let listed = list_snapshots(&fixture.ctx(), None).unwrap().snapshots;
+        let listed = list_snapshots(&fixture.ctx(), None, &SnapshotFilter::All)
+            .unwrap()
+            .snapshots;
         assert_eq!(listed[0].warnings, vec![SnapshotWarning::MissingMetadata]);
         assert_eq!(listed[0].integrity, SnapshotIntegrity::Unavailable);
         let err = plan_restore(&fixture.ctx(), &restore_request(&id)).unwrap_err();
@@ -1067,7 +1128,7 @@ mod tests {
     }
 
     fn kinds(fixture: &Fixture) -> Vec<SnapshotKind> {
-        list_snapshots(&fixture.ctx(), Some("ds3"))
+        list_snapshots(&fixture.ctx(), Some("ds3"), &SnapshotFilter::All)
             .unwrap()
             .snapshots
             .iter()
@@ -1262,7 +1323,7 @@ mod tests {
 
         let pruned = prune(&fixture.ctx(), None, false).unwrap();
         assert_eq!(ids(&pruned), [second]);
-        let left = list_snapshots(&fixture.ctx(), Some("ds3"))
+        let left = list_snapshots(&fixture.ctx(), Some("ds3"), &SnapshotFilter::All)
             .unwrap()
             .snapshots
             .into_iter()
@@ -1311,7 +1372,7 @@ mod tests {
     }
 
     fn ids_of(fixture: &Fixture) -> Vec<String> {
-        list_snapshots(&fixture.ctx(), Some("ds3"))
+        list_snapshots(&fixture.ctx(), Some("ds3"), &SnapshotFilter::All)
             .unwrap()
             .snapshots
             .into_iter()
@@ -1372,7 +1433,9 @@ mod tests {
         delete_snapshot(&fixture.ctx(), &first).unwrap();
         assert!(restore_from_trash(&fixture.ctx(), "ds3/../x").is_err());
         assert_eq!(
-            empty_trash(&fixture.ctx(), Some("ds3"), None).unwrap(),
+            empty_trash(&fixture.ctx(), Some("ds3"), None, false)
+                .unwrap()
+                .ids,
             [first]
         );
         assert!(list_trash(&fixture.ctx(), None).unwrap().entries.is_empty());
@@ -1412,7 +1475,10 @@ mod tests {
     fn folders_can_be_created_renamed_merged_and_removed() {
         let fixture = Fixture::ds3();
         let ctx = fixture.ctx();
-        assert_eq!(create_folder(&ctx, "ds3", " Bosses ").unwrap(), "Bosses");
+        assert_eq!(
+            create_folder(&ctx, "ds3", " Bosses ").unwrap().folder,
+            "Bosses"
+        );
         create_folder(&ctx, "ds3", "Empty").unwrap();
         let a = backup(&fixture).snapshot_id.unwrap();
         let b = backup_game(
@@ -1451,23 +1517,92 @@ mod tests {
         assert_eq!(shown.snapshot.folder.as_deref(), Some("Any%"));
 
         assert_eq!(
-            rename_folder(&ctx, "ds3", "any%", "Speedruns").unwrap(),
+            rename_folder(&ctx, "ds3", "any%", "Speedruns")
+                .unwrap()
+                .folder,
             "Speedruns"
         );
         // Renaming onto an existing folder merges.
         assert_eq!(
-            rename_folder(&ctx, "ds3", "Speedruns", "BOSSES").unwrap(),
+            rename_folder(&ctx, "ds3", "Speedruns", "BOSSES")
+                .unwrap()
+                .folder,
             "Bosses"
         );
         assert_eq!(
             names(&ctx),
             [("Bosses".to_string(), 2), ("Empty".to_string(), 0)]
         );
-        assert_eq!(remove_folder(&ctx, "ds3", "Bosses").unwrap(), 2);
+        assert_eq!(remove_folder(&ctx, "ds3", "Bosses").unwrap().unfiled, 2);
         assert_eq!(names(&ctx), [("Empty".to_string(), 0)]);
         assert_eq!(ids_of(&fixture).len(), 2);
         assert!(show_snapshot(&ctx, &b).unwrap().snapshot.folder.is_none());
+        let unfiled = list_snapshots(&ctx, Some("ds3"), &SnapshotFilter::Unfiled).unwrap();
+        assert_eq!(unfiled.snapshots.len(), 2);
         assert!(create_folder(&ctx, "ds3", "a/b").is_err());
         assert!(remove_folder(&ctx, "ds3", "missing").is_err());
+    }
+
+    #[test]
+    fn the_snapshot_filter_matches_folders_ignoring_case() {
+        let fixture = Fixture::ds3();
+        let ctx = fixture.ctx();
+        let filed = backup_game(
+            &ctx,
+            &BackupRequest {
+                game_slug: "ds3".into(),
+                folder: Some("Any%".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .snapshot_id
+        .unwrap();
+        fs::write(fixture.save_file(), b"second").unwrap();
+        let unfiled = backup(&fixture).snapshot_id.unwrap();
+
+        let ids = |filter: SnapshotFilter| {
+            list_snapshots(&ctx, Some("ds3"), &filter)
+                .unwrap()
+                .snapshots
+                .into_iter()
+                .map(|snapshot| snapshot.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(SnapshotFilter::All), [unfiled.clone(), filed.clone()]);
+        assert_eq!(ids(SnapshotFilter::Unfiled), [unfiled]);
+        assert_eq!(ids(SnapshotFilter::Folder(" any% ".into())), [filed]);
+        assert!(ids(SnapshotFilter::Folder("Bosses".into())).is_empty());
+    }
+
+    #[test]
+    fn emptying_the_trash_can_be_previewed() {
+        let fixture = Fixture::ds3();
+        let ctx = fixture.ctx();
+        let first = backup(&fixture).snapshot_id.unwrap();
+        fs::write(fixture.save_file(), b"second").unwrap();
+        let second = backup(&fixture).snapshot_id.unwrap();
+        delete_snapshot(&ctx, &first).unwrap();
+        delete_snapshot(&ctx, &second).unwrap();
+
+        let preview = empty_trash(&ctx, Some("ds3"), None, true).unwrap();
+        assert!(preview.dry_run);
+        assert_eq!(preview.ids, [second.clone(), first.clone()]);
+        assert_eq!(list_trash(&ctx, None).unwrap().entries.len(), 2);
+        // An ID that isn't in the trash fails before anything is deleted.
+        let ids = [first.clone(), "ds3/missing".to_string()];
+        assert!(empty_trash(&ctx, None, Some(&ids), false).is_err());
+        assert_eq!(list_trash(&ctx, None).unwrap().entries.len(), 2);
+
+        let deleted = empty_trash(&ctx, None, Some(std::slice::from_ref(&first)), false).unwrap();
+        assert_eq!(
+            deleted,
+            EmptyTrashResult {
+                dry_run: false,
+                ids: vec![first]
+            }
+        );
+        assert_eq!(empty_trash(&ctx, None, None, false).unwrap().ids, [second]);
+        assert!(list_trash(&ctx, None).unwrap().entries.is_empty());
     }
 }

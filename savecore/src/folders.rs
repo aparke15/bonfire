@@ -61,6 +61,12 @@ fn write(
     )
 }
 
+/// Whether two folder names are the same folder: names ignore letter case
+/// and surrounding spaces.
+pub fn same_name(left: &str, right: &str) -> bool {
+    left.trim().to_lowercase() == right.trim().to_lowercase()
+}
+
 fn position(folders: &[String], name: &str) -> Option<usize> {
     folders
         .iter()

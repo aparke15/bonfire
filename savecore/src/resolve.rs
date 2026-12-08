@@ -14,6 +14,9 @@
 //!   Candidates always report the account as a decimal SteamID64.
 //! - On Windows, `%VAR%` environment variables (plus `%Documents%`), and `~`
 //!   everywhere. Both come from the [`Environment`], never the process.
+//!
+//! Templates use `/`. Resolved paths use the host's separators, with
+//! doubled separators collapsed (see [`native_separators`]).
 
 use crate::{
     GameManifest,
@@ -245,7 +248,12 @@ fn candidate_from_template(
     let vars = account
         .map(|account| HashMap::from([(account.token.name(), account.dir_name.clone())]))
         .unwrap_or_default();
-    let path = expand(template, &vars, env);
+    // Separators follow the filesystem the path is used on, which is the
+    // host's even when `env` describes another OS in a test.
+    let path = Utf8PathBuf::from(native_separators(
+        expand(template, &vars, env).as_str(),
+        cfg!(windows),
+    ));
     let exists = path.is_dir();
     let matched_patterns = if exists {
         matching_patterns(&path, &manifest.patterns)
@@ -368,6 +376,23 @@ fn matching_patterns(path: &Utf8PathBuf, patterns: &[String]) -> Vec<String> {
     matches
 }
 
+/// Writes `path` the way the platform does: on Windows (`windows`) with
+/// backslashes only, since templates join with `/` and Windows paths mix
+/// in `\`; elsewhere with `/`. Doubled separators collapse, except a
+/// leading pair (a Windows network path).
+pub(crate) fn native_separators(path: &str, windows: bool) -> String {
+    let separator = if windows { '\\' } else { '/' };
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        let c = if windows && c == '/' { '\\' } else { c };
+        if c == separator && out.ends_with(separator) && out.len() > 1 {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 pub fn is_steam_id64_dir_name(name: &str) -> bool {
     name.len() == 17 && name.chars().all(|c| c.is_ascii_digit())
 }
@@ -445,6 +470,58 @@ mod tests {
         assert_eq!(
             expand_windows_env_vars("%DOCUMENTS%/Game", &env),
             "/home/test/OneDrive/Documents/Game"
+        );
+    }
+
+    #[test]
+    fn windows_paths_use_backslashes_only() {
+        assert_eq!(
+            native_separators(r"G://SteamLibrary\steamapps/common\Lies of P/LiesofP", true),
+            r"G:\SteamLibrary\steamapps\common\Lies of P\LiesofP"
+        );
+        assert_eq!(
+            native_separators(r"C:\Users\x/AppData/Roaming/DarkSoulsIII", true),
+            r"C:\Users\x\AppData\Roaming\DarkSoulsIII"
+        );
+        assert_eq!(
+            native_separators(r"C:\Users\x\\Documents//\NBGI\", true),
+            r"C:\Users\x\Documents\NBGI\"
+        );
+        // A network path keeps its leading pair.
+        assert_eq!(
+            native_separators(r"\\server\share/saves", true),
+            r"\\server\share\saves"
+        );
+        assert_eq!(
+            native_separators(r"//server/share\\saves", true),
+            r"\\server\share\saves"
+        );
+    }
+
+    #[test]
+    fn unix_paths_collapse_doubled_slashes_and_keep_backslashes() {
+        assert_eq!(
+            native_separators("/home/x//.steam/steam///steamapps/", false),
+            "/home/x/.steam/steam/steamapps/"
+        );
+        // A backslash is an ordinary file name character on Unix.
+        assert_eq!(native_separators(r"/saves/a\b", false), r"/saves/a\b");
+    }
+
+    #[test]
+    fn resolved_paths_use_native_separators() {
+        let dir = crate::test_support::temp_dir();
+        let appdata = format!("{}/", dir.as_str());
+        let env = windows_env(&[("APPDATA", &appdata)]);
+        let manifest = account_manifest("%AppData%//Game/saves", &["*.sav"]);
+        let candidates = resolve_save_candidates(&manifest, None, None, &env).unwrap();
+        let expected = native_separators(&format!("{}/Game/saves", dir.as_str()), cfg!(windows));
+        assert_eq!(candidates[0].path, expected);
+        let foreign = if cfg!(windows) { '/' } else { '\\' };
+        assert!(
+            !candidates[0].path.contains(foreign),
+            "{}",
+            candidates[0].path
         );
     }
 

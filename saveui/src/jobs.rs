@@ -1,14 +1,15 @@
 //! Core calls the window makes, each on a short-lived thread so the UI never
 //! blocks. Every response carries what it was for, so the window can drop
 //! answers to questions it no longer asks (another game selected, etc.).
+//! Jobs use the hub's [`Context`]; a refresh rebuilds it.
 
-use crate::Shared;
+use crate::{Shared, hub::Hub};
 use savecore::{
-    Context, SettingsOverrides, api,
+    Context, api,
     types::{
         BackupRequest, BackupResult, DetectGamesResult, EffectiveSettingsResult, ListFoldersResult,
         QuickSelection, QuickSlotsResult, RestorePlanResult, RestoreRequest, RestoreResult,
-        ShowSnapshotResult, SnapshotSummary, TrashEntry,
+        ShowSnapshotResult, SnapshotFilter, SnapshotSummary, TrashEntry,
     },
 };
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -151,16 +152,18 @@ pub struct Jobs {
     receiver: Receiver<Done>,
     in_flight: usize,
     shared: Shared,
+    hub: Hub,
 }
 
 impl Jobs {
-    pub fn new(shared: Shared) -> Self {
+    pub fn new(shared: Shared, hub: Hub) -> Self {
         let (sender, receiver) = mpsc::channel();
         Self {
             sender,
             receiver,
             in_flight: 0,
             shared,
+            hub,
         }
     }
 
@@ -172,8 +175,9 @@ impl Jobs {
         self.in_flight += 1;
         let sender = self.sender.clone();
         let shared = self.shared.clone();
+        let hub = self.hub.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(run(job));
+            let _ = sender.send(run(job, &hub));
             shared.wake();
         });
     }
@@ -185,8 +189,12 @@ impl Jobs {
     }
 }
 
-fn run(job: Job) -> Done {
-    let ctx = Context::load(SettingsOverrides::default()).map_err(text);
+fn run(job: Job, hub: &Hub) -> Done {
+    // A refresh rebuilds the context, so newly installed games appear.
+    let ctx = match job {
+        Job::Refresh => hub.reload_context(),
+        _ => hub.context(),
+    };
     match job {
         Job::Refresh => Done::Refresh(ctx.and_then(|ctx| {
             let games = api::detect_games(&ctx).map_err(text)?;
@@ -194,7 +202,7 @@ fn run(job: Job) -> Done {
         })),
         Job::Snapshots { game } => Done::Snapshots {
             result: ctx.and_then(|ctx| {
-                let snapshots = api::list_snapshots(&ctx, Some(&game))
+                let snapshots = api::list_snapshots(&ctx, Some(&game), &SnapshotFilter::All)
                     .map_err(text)?
                     .snapshots;
                 let quick = api::quick_slots(&ctx, &game).map_err(text)?;
@@ -263,15 +271,15 @@ fn organize(ctx: &Context, game: &str, action: Organize) -> anyhow::Result<Strin
         Organize::CreateFolder { name } => {
             format!(
                 "Folder \"{}\" is ready",
-                api::create_folder(ctx, game, &name)?
+                api::create_folder(ctx, game, &name)?.folder
             )
         }
         Organize::RenameFolder { from, to } => {
-            let name = api::rename_folder(ctx, game, &from, &to)?;
+            let name = api::rename_folder(ctx, game, &from, &to)?.folder;
             format!("Renamed folder \"{from}\" to \"{name}\"")
         }
         Organize::RemoveFolder { name } => {
-            let unfiled = api::remove_folder(ctx, game, &name)?;
+            let unfiled = api::remove_folder(ctx, game, &name)?.unfiled;
             format!("Removed folder \"{name}\"; {unfiled} snapshot(s) are now unfiled")
         }
         Organize::Move { id, folder } => {
@@ -290,8 +298,8 @@ fn organize(ctx: &Context, game: &str, action: Organize) -> anyhow::Result<Strin
             format!("Restored {id} from the trash")
         }
         Organize::DeleteForever { ids } => {
-            let deleted = api::empty_trash(ctx, Some(game), ids.as_deref())?;
-            format!("Deleted {} snapshot(s) for good", deleted.len())
+            let deleted = api::empty_trash(ctx, Some(game), ids.as_deref(), false)?;
+            format!("Deleted {} snapshot(s) for good", deleted.ids.len())
         }
     })
 }

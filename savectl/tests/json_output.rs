@@ -382,6 +382,120 @@ fn folders_delete_and_trash_round_trip() {
     );
 }
 
+// The next tests pin the exact bytes of output whose shape the CLI owns
+// (not a serialized api type), so moving the rules behind the api can't
+// change it.
+
+#[test]
+fn trash_empty_json_is_byte_for_byte_stable() {
+    let fixture = Fixture::new();
+    assert_eq!(
+        fixture.stdout(&["trash", "empty", "--json"]),
+        "{\n  \"dry_run\": true,\n  \"would_delete\": []\n}\n"
+    );
+    let first = fixture.create_snapshot();
+    fs::write(fixture.save_file(), b"second").unwrap();
+    let second = fixture.create_snapshot();
+    fixture.json(&["delete", &first]);
+    fixture.json(&["delete", &second]);
+
+    // Newest trashed first, as `trash list` orders them.
+    assert_eq!(
+        fixture.stdout(&["trash", "empty", "--json"]),
+        format!(
+            "{{\n  \"dry_run\": true,\n  \"would_delete\": [\n    \"{second}\",\n    \"{first}\"\n  ]\n}}\n"
+        )
+    );
+    assert_eq!(
+        fixture.stdout(&["trash", "empty", "ds3", "--id", &first, "--json"]),
+        format!("{{\n  \"dry_run\": true,\n  \"would_delete\": [\n    \"{first}\"\n  ]\n}}\n")
+    );
+    assert_eq!(
+        fixture.json(&["trash", "list"])["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    assert_eq!(
+        fixture.stdout(&["trash", "empty", "--id", &first, "--yes", "--json"]),
+        format!("{{\n  \"deleted\": [\n    \"{first}\"\n  ],\n  \"dry_run\": false\n}}\n")
+    );
+    assert_eq!(
+        fixture.stdout(&["trash", "empty", "ds3", "--yes", "--json"]),
+        format!("{{\n  \"deleted\": [\n    \"{second}\"\n  ],\n  \"dry_run\": false\n}}\n")
+    );
+    assert_eq!(
+        fixture.stdout(&["trash", "empty", "--yes", "--json"]),
+        "{\n  \"deleted\": [],\n  \"dry_run\": false\n}\n"
+    );
+}
+
+#[test]
+fn folder_commands_json_is_byte_for_byte_stable() {
+    let fixture = Fixture::new();
+    assert_eq!(
+        fixture.stdout(&["folder", "create", "ds3", " Bosses ", "--json"]),
+        "{\n  \"folder\": \"Bosses\"\n}\n"
+    );
+    // Creating an existing folder in another letter case finds it.
+    assert_eq!(
+        fixture.stdout(&["folder", "create", "ds3", "BOSSES", "--json"]),
+        "{\n  \"folder\": \"Bosses\"\n}\n"
+    );
+    fixture.json(&["backup", "ds3", "--folder", "bosses"]);
+    fixture.json(&["backup", "ds3", "--folder", "Bosses"]);
+    assert_eq!(
+        fixture.stdout(&["folder", "rename", "ds3", "bosses", "Any%", "--json"]),
+        "{\n  \"folder\": \"Any%\"\n}\n"
+    );
+    assert_eq!(
+        fixture.stdout(&["folder", "remove", "ds3", "any%", "--json"]),
+        "{\n  \"unfiled\": 2\n}\n"
+    );
+    assert_eq!(
+        fixture.json(&["list-snapshots", "ds3", "--unfiled"])["snapshots"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn list_snapshots_folder_filter_ignores_case_and_spaces() {
+    let fixture = Fixture::new();
+    let filed = fixture.json(&["backup", "ds3", "--folder", "Any%"])["snapshot_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    fs::write(fixture.save_file(), b"second").unwrap();
+    let unfiled = fixture.create_snapshot();
+
+    let ids = |args: &[&str]| {
+        fixture.json(args)["snapshots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|snapshot| snapshot["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(&["list-snapshots", "--folder", " ANY% "]),
+        std::slice::from_ref(&filed)
+    );
+    assert_eq!(
+        ids(&["list-snapshots", "ds3", "--unfiled"]),
+        std::slice::from_ref(&unfiled)
+    );
+    assert_eq!(
+        ids(&["list-snapshots", "--folder", "missing"]),
+        Vec::<String>::new()
+    );
+    assert_eq!(ids(&["list-snapshots"]), [unfiled, filed]);
+}
+
 struct Fixture {
     root: tempfile::TempDir,
 }
@@ -464,7 +578,12 @@ impl Fixture {
     fn json(&self, args: &[&str]) -> Value {
         let mut args = args.to_vec();
         args.push("--json");
-        let output = self.run(&args);
+        serde_json::from_str(&self.stdout(&args)).unwrap()
+    }
+
+    /// Runs a command that must succeed and returns its stdout verbatim.
+    fn stdout(&self, args: &[&str]) -> String {
+        let output = self.run(args);
         assert!(
             output.status.success(),
             "command failed\nstdout:\n{}\nstderr:\n{}",
@@ -476,7 +595,7 @@ impl Fixture {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        serde_json::from_slice(&output.stdout).unwrap()
+        String::from_utf8(output.stdout).unwrap()
     }
 
     fn create_snapshot(&self) -> String {

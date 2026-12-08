@@ -264,10 +264,7 @@ pub(crate) fn restore(
     apply(Utf8Path::new(&target.path), &contents).map_err(|error| match &safety_backup {
         Some(backup) => error.context(format!(
             "restore failed; your previous save is in snapshot {}",
-            backup
-                .snapshot_id
-                .as_deref()
-                .unwrap_or(&backup.snapshot_dir)
+            backup.display_id()
         )),
         None => error.context("restore failed"),
     })?;

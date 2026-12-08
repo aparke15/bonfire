@@ -60,10 +60,11 @@ fn rfc3339(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// Permanently deletes trashed snapshots: the given IDs, or everything in
-/// the trash of one game or all. Returns the IDs deleted.
-pub(crate) fn delete_forever(
-    store: &LockedSnapshotStore<'_>,
+/// The trashed snapshots [`delete_forever`] deletes: the given IDs, or
+/// everything in the trash of one game or all, most recently trashed first.
+/// Fails, before anything is deleted, if a given ID is not in that trash.
+pub(crate) fn select(
+    store: &SnapshotStore<'_>,
     game_slug: Option<&str>,
     ids: Option<&[SnapshotId]>,
 ) -> anyhow::Result<Vec<SnapshotId>> {
@@ -74,15 +75,32 @@ pub(crate) fn delete_forever(
     {
         bail!("{missing} is not in the trash");
     }
-    let mut deleted = Vec::new();
-    for entry in store.list(game_slug, Location::Trash)? {
-        if ids.is_some_and(|ids| !ids.contains(&entry.id)) {
-            continue;
-        }
-        store.remove_permanently(&entry.id, Location::Trash)?;
-        deleted.push(entry.id);
+    let mut entries = store
+        .list(game_slug, Location::Trash)?
+        .into_iter()
+        .filter(|entry| ids.is_none_or(|ids| ids.contains(&entry.id)))
+        .collect::<Vec<_>>();
+    entries.sort_by(|left, right| {
+        right
+            .trashed_at
+            .cmp(&left.trashed_at)
+            .then_with(|| right.id.cmp(&left.id))
+    });
+    Ok(entries.into_iter().map(|entry| entry.id).collect())
+}
+
+/// Permanently deletes the trashed snapshots [`select`] picks. Returns the
+/// IDs deleted, in that order.
+pub(crate) fn delete_forever(
+    store: &LockedSnapshotStore<'_>,
+    game_slug: Option<&str>,
+    ids: Option<&[SnapshotId]>,
+) -> anyhow::Result<Vec<SnapshotId>> {
+    let selected = select(store, game_slug, ids)?;
+    for id in &selected {
+        store.remove_permanently(id, Location::Trash)?;
     }
-    Ok(deleted)
+    Ok(selected)
 }
 
 /// Deletes trash older than `trash_days` (0 keeps it forever). Entries

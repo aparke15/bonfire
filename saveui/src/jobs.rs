@@ -1,10 +1,11 @@
 //! Core calls the window makes, each on a short-lived thread so the UI never
 //! blocks. Every response carries what it was for, so the window can drop
 //! answers to questions it no longer asks (another game selected, etc.).
+//! Jobs use the hub's [`Context`]; a refresh rebuilds it.
 
-use crate::Shared;
+use crate::{Shared, hub::Hub};
 use savecore::{
-    Context, SettingsOverrides, api,
+    Context, api,
     types::{
         BackupRequest, BackupResult, DetectGamesResult, EffectiveSettingsResult, ListFoldersResult,
         QuickSelection, QuickSlotsResult, RestorePlanResult, RestoreRequest, RestoreResult,
@@ -151,16 +152,18 @@ pub struct Jobs {
     receiver: Receiver<Done>,
     in_flight: usize,
     shared: Shared,
+    hub: Hub,
 }
 
 impl Jobs {
-    pub fn new(shared: Shared) -> Self {
+    pub fn new(shared: Shared, hub: Hub) -> Self {
         let (sender, receiver) = mpsc::channel();
         Self {
             sender,
             receiver,
             in_flight: 0,
             shared,
+            hub,
         }
     }
 
@@ -172,8 +175,9 @@ impl Jobs {
         self.in_flight += 1;
         let sender = self.sender.clone();
         let shared = self.shared.clone();
+        let hub = self.hub.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(run(job));
+            let _ = sender.send(run(job, &hub));
             shared.wake();
         });
     }
@@ -185,8 +189,12 @@ impl Jobs {
     }
 }
 
-fn run(job: Job) -> Done {
-    let ctx = Context::load(SettingsOverrides::default()).map_err(text);
+fn run(job: Job, hub: &Hub) -> Done {
+    // A refresh rebuilds the context, so newly installed games appear.
+    let ctx = match job {
+        Job::Refresh => hub.reload_context(),
+        _ => hub.context(),
+    };
     match job {
         Job::Refresh => Done::Refresh(ctx.and_then(|ctx| {
             let games = api::detect_games(&ctx).map_err(text)?;

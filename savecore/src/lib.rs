@@ -20,8 +20,8 @@ mod trash;
 pub mod types;
 pub mod watch;
 
-#[cfg(test)]
-mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 pub use config::{Environment, Settings, SettingsOverrides};
 pub use context::Context;

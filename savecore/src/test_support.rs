@@ -1,5 +1,6 @@
-//! Shared fixtures for unit tests. Everything lives in a temporary directory
-//! that is removed on drop; nothing reads the real config, env vars or Steam.
+//! Shared fixtures for tests, here and (with the `test-support` feature) in
+//! other crates. Everything lives in a temporary directory that is removed
+//! on drop; nothing reads the real config, env vars or Steam.
 
 // `Fixture` is only used by the API tests, which don't run on Windows.
 #![cfg_attr(windows, allow(dead_code, unused_imports))]
@@ -179,17 +180,19 @@ impl Fixture {
     }
 
     pub fn ctx(&self) -> Context {
-        self.ctx_with(Vec::new())
+        self.ctx_with(FakeProcesses(Vec::new()))
     }
 
     pub fn ctx_running(&self, exe: &str) -> Context {
-        self.ctx_with(vec![process_named(exe)])
+        self.ctx_with(FakeProcesses(vec![process_named(exe)]))
     }
 
-    fn ctx_with(&self, processes: Vec<ProcessInfo>) -> Context {
+    /// A context for the fixture that sees `processes` as the process table
+    /// (say, [`SharedProcesses`] the test changes).
+    pub fn ctx_with(&self, processes: impl ProcessProvider + 'static) -> Context {
         Context::load_with(SettingsOverrides::default(), &self.env())
             .unwrap()
-            .with_process_provider(FakeProcesses(processes))
+            .with_process_provider(processes)
             .with_stable_read(crate::stable::FAST)
     }
 

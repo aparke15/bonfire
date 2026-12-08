@@ -8,7 +8,7 @@ use crate::{
     notify,
 };
 use savecore::{
-    Context, SettingsOverrides, api,
+    Context, api,
     types::{QuickRequest, RestorePlanWarning},
     watch::{AutoBackup, AutoBackupEvent, AutoBackupOptions, AutoTrigger},
 };
@@ -27,6 +27,9 @@ const LOG_LIMIT: usize = 200;
 const LOG_FILE_LIMIT: u64 = 1024 * 1024;
 
 pub type RepaintHook = Box<dyn Fn() + Send>;
+/// Builds the hub's [`Context`]: settings, manifests, Steam discovery. The
+/// app passes `Context::load`; tests pass a fixture.
+pub type ContextLoader = Box<dyn Fn() -> anyhow::Result<Context> + Send>;
 /// Both hotkey backends can deliver the same key press.
 const DUPLICATE_WINDOW: Duration = Duration::from_millis(400);
 const AUTO_RETRY: Duration = Duration::from_secs(30);
@@ -54,7 +57,8 @@ pub enum HubCommand {
     Quick(QuickAction),
     /// From the window: acts on a specific game.
     QuickFor { action: QuickAction, game: String },
-    /// Settings changed on disk: restart auto-backup and re-read options.
+    /// Settings changed on disk: rebuild the [`Context`], restart
+    /// auto-backup and re-read options.
     ReloadSettings,
     /// Stop auto-backup (finishing any write in progress) and exit.
     Shutdown,
@@ -94,6 +98,10 @@ pub struct HubState {
 }
 
 /// Cloneable handle: send commands, read state, register a repaint hook.
+///
+/// The hub keeps the app's one [`Context`]. It is built at start and rebuilt
+/// on [`HubCommand::ReloadSettings`] and on the window's refresh (so newly
+/// installed games appear); everything else uses clones of it.
 #[derive(Clone)]
 pub struct Hub {
     commands: Sender<HubCommand>,
@@ -101,25 +109,50 @@ pub struct Hub {
     pub settings: Arc<Mutex<AppSettings>>,
     repaint: Arc<Mutex<Option<RepaintHook>>>,
     log_file: Arc<Mutex<Option<std::fs::File>>>,
+    loader: Arc<Mutex<ContextLoader>>,
+    /// The current context, or why it couldn't be built.
+    context: Arc<Mutex<Result<Context, String>>>,
 }
 
 impl Hub {
-    pub fn start(settings: AppSettings) -> Self {
+    pub fn start(settings: AppSettings, loader: ContextLoader) -> Self {
+        let (hub, inbox) = Self::new(settings, loader);
+        let worker = hub.clone();
+        thread::Builder::new()
+            .name("hub".into())
+            .spawn(move || Worker::new(worker).run(inbox))
+            .expect("failed to start the hub thread");
+        hub
+    }
+
+    /// A hub with its context built and no worker thread.
+    fn new(settings: AppSettings, loader: ContextLoader) -> (Self, Receiver<HubCommand>) {
         let (commands, inbox) = mpsc::channel();
+        let context = loader().map_err(|error| format!("{error:#}"));
         let hub = Self {
             commands,
             state: Arc::default(),
             settings: Arc::new(Mutex::new(settings)),
             repaint: Arc::default(),
             log_file: Arc::default(),
+            loader: Arc::new(Mutex::new(loader)),
+            context: Arc::new(Mutex::new(context)),
         };
-        let worker = hub.clone();
-        thread::Builder::new()
-            .name("hub".into())
-            .spawn(move || Worker::new(worker).run(inbox))
-            .expect("failed to start the hub thread");
-        hub.send(HubCommand::ReloadSettings);
-        hub
+        (hub, inbox)
+    }
+
+    /// A clone of the current context.
+    pub fn context(&self) -> Result<Context, String> {
+        self.context.lock().unwrap().clone()
+    }
+
+    /// Rebuilds the context (rereading settings and manifests and
+    /// rediscovering Steam) and returns it.
+    pub fn reload_context(&self) -> Result<Context, String> {
+        let loader = self.loader.lock().unwrap();
+        let context = loader().map_err(|error| format!("{error:#}"));
+        *self.context.lock().unwrap() = context.clone();
+        context
     }
 
     pub fn send(&self, command: HubCommand) {
@@ -211,8 +244,6 @@ struct Worker {
     autos: BTreeMap<String, RunningAuto>,
     failed_autos: BTreeMap<String, Instant>,
     last_quick: Option<(QuickAction, Instant)>,
-    /// Manifests for the running-game check, from the last settings load.
-    manifests: Vec<savecore::GameManifest>,
     last_running_check: Option<Instant>,
 }
 
@@ -222,13 +253,14 @@ impl Worker {
             hub,
             autos: BTreeMap::new(),
             failed_autos: BTreeMap::new(),
-            manifests: Vec::new(),
             last_running_check: None,
             last_quick: None,
         }
     }
 
     fn run(mut self, inbox: Receiver<HubCommand>) {
+        // The context was built when the hub started.
+        self.apply_settings(self.hub.context());
         loop {
             match inbox.recv_timeout(Duration::from_millis(250)) {
                 Ok(HubCommand::Shutdown) => break,
@@ -299,7 +331,7 @@ impl Worker {
     }
 
     fn run_quick(&self, action: QuickAction, game: Option<String>) -> anyhow::Result<String> {
-        let ctx = Context::load(SettingsOverrides::default())?;
+        let ctx = self.hub.context().map_err(anyhow::Error::msg)?;
         let settings = self.settings();
         let game = match game {
             Some(game) => game,
@@ -342,9 +374,10 @@ impl Worker {
             return;
         }
         self.last_running_check = Some(Instant::now());
-        let provider = savecore::process::PlatformProcessProvider;
-        let Ok(activity) = savecore::process::check_game_activity(&self.manifests, None, &provider)
-        else {
+        let Ok(ctx) = self.hub.context() else {
+            return;
+        };
+        let Ok(activity) = api::check_game_activity(&ctx, None) else {
             return;
         };
         let running = activity
@@ -359,11 +392,13 @@ impl Worker {
     }
 
     fn reload(&mut self) {
-        let ctx = Context::load(SettingsOverrides::default());
-        if let Ok(ctx) = &ctx {
-            self.manifests = ctx.manifests().to_vec();
-            self.last_running_check = None;
-        }
+        let ctx = self.hub.reload_context();
+        self.apply_settings(ctx);
+    }
+
+    /// Rereads the app settings and starts and stops auto-backup to match.
+    fn apply_settings(&mut self, ctx: Result<Context, String>) {
+        self.last_running_check = None;
         let path = ctx
             .as_ref()
             .ok()
@@ -394,7 +429,7 @@ impl Worker {
         let ctx = match ctx {
             Ok(ctx) => ctx,
             Err(error) => {
-                self.hub.log(LogLevel::Error, format!("{error:#}"));
+                self.hub.log(LogLevel::Error, error);
                 return;
             }
         };
@@ -445,7 +480,7 @@ impl Worker {
         if due.is_empty() {
             return;
         }
-        let Ok(ctx) = Context::load(SettingsOverrides::default()) else {
+        let Ok(ctx) = self.hub.context() else {
             return;
         };
         let settings = self.settings();
@@ -541,13 +576,10 @@ mod tests {
     fn log_file_gets_every_entry_and_rolls_over_when_large() {
         let dir = tempfile::tempdir().unwrap();
         let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("logs/saveui.log")).unwrap();
-        let hub = Hub {
-            commands: mpsc::channel().0,
-            state: Arc::default(),
-            settings: Arc::default(),
-            repaint: Arc::default(),
-            log_file: Arc::default(),
-        };
+        let (hub, _inbox) = Hub::new(
+            AppSettings::default(),
+            Box::new(|| anyhow::bail!("not needed")),
+        );
         hub.set_log_file(&path).unwrap();
         hub.log(LogLevel::Info, "quicksaved");
         hub.log(LogLevel::Error, "Quickload failed: no quicksave");
@@ -601,5 +633,125 @@ mod tests {
                 .to_string()
                 .contains("several")
         );
+    }
+
+    // The fixture lays saves out the way Proton does; on Windows the
+    // manifests resolve through the real %APPDATA% instead, which tests must
+    // never touch (see savecore's api tests).
+    #[cfg(not(windows))]
+    mod with_fixture {
+        use super::*;
+        use savecore::test_support::{Fixture, SharedProcesses};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const DS3_EXE: &str = "DarkSoulsIII.exe";
+
+        struct Setup {
+            fixture: Arc<Fixture>,
+            processes: SharedProcesses,
+            /// How many times the hub built its context.
+            loads: Arc<AtomicUsize>,
+            hub: Hub,
+        }
+
+        /// A hub (without its thread) whose contexts come from a DS3 fixture
+        /// and see `processes` as the process table.
+        fn setup() -> Setup {
+            let fixture = Arc::new(Fixture::ds3());
+            let processes = SharedProcesses::default();
+            let loads = Arc::new(AtomicUsize::new(0));
+            let loader: ContextLoader = {
+                let (fixture, processes, loads) =
+                    (fixture.clone(), processes.clone(), loads.clone());
+                Box::new(move || {
+                    loads.fetch_add(1, Ordering::SeqCst);
+                    Ok(fixture.ctx_with(processes.clone()))
+                })
+            };
+            let (hub, _inbox) = Hub::new(AppSettings::default(), loader);
+            Setup {
+                fixture,
+                processes,
+                loads,
+                hub,
+            }
+        }
+
+        fn quicksaves(setup: &Setup) -> usize {
+            api::quick_slots(&setup.fixture.ctx(), "ds3")
+                .unwrap()
+                .quicksaves
+                .len()
+        }
+
+        #[test]
+        fn run_quick_quicksaves_the_running_game() {
+            let setup = setup();
+            setup.processes.set_running(DS3_EXE);
+            setup.hub.settings.lock().unwrap().active_game = Some("elden-ring".into());
+
+            let message = Worker::new(setup.hub.clone())
+                .run_quick(QuickAction::Quicksave, None)
+                .unwrap();
+
+            assert!(message.contains("quicksaved (ds3/"), "{message}");
+            assert_eq!(quicksaves(&setup), 1);
+            // The quick action used the hub's context, not a new one.
+            assert_eq!(setup.loads.load(Ordering::SeqCst), 1);
+        }
+
+        #[test]
+        fn run_quick_falls_back_to_the_active_game() {
+            let setup = setup();
+            let worker = Worker::new(setup.hub.clone());
+            let error = worker.run_quick(QuickAction::Quicksave, None).unwrap_err();
+            assert!(error.to_string().contains("no active game"), "{error}");
+
+            setup.hub.settings.lock().unwrap().active_game = Some("ds3".into());
+            let message = worker.run_quick(QuickAction::Quicksave, None).unwrap();
+            assert!(message.contains("quicksaved (ds3/"), "{message}");
+            assert_eq!(quicksaves(&setup), 1);
+        }
+
+        #[test]
+        fn the_poll_tracks_running_games() {
+            let setup = setup();
+            let mut worker = Worker::new(setup.hub.clone());
+            let running = || setup.hub.state.lock().unwrap().running.clone();
+
+            worker.check_running();
+            assert!(running().is_empty());
+
+            setup.processes.set_running(DS3_EXE);
+            worker.last_running_check = None;
+            worker.check_running();
+            assert_eq!(running().into_iter().collect::<Vec<_>>(), ["ds3"]);
+
+            setup.processes.set(Vec::new());
+            // Not due again yet.
+            worker.check_running();
+            assert_eq!(running().len(), 1);
+            worker.last_running_check = None;
+            worker.check_running();
+            assert!(running().is_empty());
+        }
+
+        #[test]
+        fn reload_settings_rebuilds_the_context() {
+            let setup = setup();
+            let mut worker = Worker::new(setup.hub.clone());
+            assert_eq!(setup.loads.load(Ordering::SeqCst), 1);
+            let before = setup.hub.context().unwrap().settings().backup_root.clone();
+
+            setup
+                .fixture
+                .write_config("[paths]\nbackup_root = \"elsewhere\"\n");
+            worker.handle(HubCommand::ReloadSettings);
+
+            assert_eq!(setup.loads.load(Ordering::SeqCst), 2);
+            let after = setup.hub.context().unwrap().settings().backup_root.clone();
+            assert_ne!(after, before);
+            assert!(after.ends_with("elsewhere"), "{after}");
+        }
     }
 }

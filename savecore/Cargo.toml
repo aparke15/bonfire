@@ -17,9 +17,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.149"
 sha2 = "0.11.0"
 shellexpand = "3.1.2"
+tempfile = { version = "3", optional = true }
 toml = "0.8"
 walkdir = "2.5.0"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[features]
+# Fixtures for other crates' tests (`savecore::test_support`).
+test-support = ["dep:tempfile"]
 
 [target.'cfg(windows)'.dependencies]
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }

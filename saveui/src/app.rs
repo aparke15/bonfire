@@ -156,7 +156,7 @@ impl SaveUiApp {
         let active_game = deps.hub.settings.lock().unwrap().active_game.clone();
         let error = deps.startup_error.clone();
         let mut app = Self {
-            jobs: Jobs::new(deps.shared.clone()),
+            jobs: Jobs::new(deps.shared.clone(), deps.hub.clone()),
             deps,
             view: View::Game,
             games: Vec::new(),

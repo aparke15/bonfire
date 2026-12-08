@@ -106,7 +106,10 @@ pub fn run() -> anyhow::Result<()> {
     };
     let startup_error = config_path.err().or(settings_error);
 
-    let hub = hub::Hub::start(settings.clone());
+    let hub = hub::Hub::start(
+        settings.clone(),
+        Box::new(|| Context::load(SettingsOverrides::default())),
+    );
     let log_path = savecore::Environment::from_process()
         .data_dir
         .map(|dir| dir.join(LOG_FILE_NAME));

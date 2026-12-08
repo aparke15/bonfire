@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod api;
 pub mod archive;
+pub mod atomic;
 mod backup;
 pub mod config;
 pub mod context;
@@ -25,6 +26,9 @@ mod test_support;
 
 pub use config::{Environment, Settings, SettingsOverrides};
 pub use context::Context;
+/// The `toml_edit` that [`config::ConfigDocument`] uses, for frontends that
+/// edit their own tables of `config.toml`.
+pub use toml_edit;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GameManifest {

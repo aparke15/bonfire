@@ -43,6 +43,10 @@ pub fn detect_games(ctx: &Context) -> anyhow::Result<DetectGamesResult> {
 }
 
 pub fn backup_game(ctx: &Context, request: &BackupRequest) -> anyhow::Result<BackupResult> {
+    let request = &BackupRequest {
+        steam_id64: ctx.steam_id64_for(&request.game_slug, request.steam_id64.as_deref()),
+        ..request.clone()
+    };
     let game = ctx.game(&request.game_slug)?;
     let reading = take::read_save(
         ctx,
@@ -75,7 +79,7 @@ pub fn backup_game(ctx: &Context, request: &BackupRequest) -> anyhow::Result<Bac
 }
 
 pub fn plan_restore(ctx: &Context, request: &RestoreRequest) -> anyhow::Result<RestorePlanResult> {
-    restore::plan(ctx, request)
+    restore::plan(ctx, &with_configured_account(ctx, request))
 }
 
 /// Restores a snapshot. Blocking plan warnings abort before anything is
@@ -87,13 +91,31 @@ pub fn restore_game(
     dry_run: bool,
 ) -> anyhow::Result<RestoreResult> {
     let store = (!dry_run).then(|| ctx.lock_backup_root()).transpose()?;
-    restore::restore(ctx, store.as_ref(), request)
+    restore::restore(ctx, store.as_ref(), &with_configured_account(ctx, request))
+}
+
+/// `request`, restoring into the configured Steam account when it names
+/// none.
+fn with_configured_account(ctx: &Context, request: &RestoreRequest) -> RestoreRequest {
+    RestoreRequest {
+        steam_id64: ctx.steam_id64_for(&request.game_slug, request.steam_id64.as_deref()),
+        ..request.clone()
+    }
+}
+
+/// `request`, acting on the configured Steam account when it names none.
+fn with_configured_quick_account(ctx: &Context, request: &QuickRequest) -> QuickRequest {
+    QuickRequest {
+        steam_id64: ctx.steam_id64_for(&request.game_slug, request.steam_id64.as_deref()),
+        ..request.clone()
+    }
 }
 
 /// Snapshots the save files as a quicksave and makes it the current quick
 /// slot. Works while the game is running (the read waits for the files to
 /// settle). Older quicksaves beyond `[retention] quick` are pruned.
 pub fn quicksave(ctx: &Context, request: &QuickRequest) -> anyhow::Result<QuicksaveResult> {
+    let request = &with_configured_quick_account(ctx, request);
     let store = ctx.lock_backup_root()?;
     let game = ctx.game(&request.game_slug)?;
     let reading = take::read_save(
@@ -112,9 +134,10 @@ pub fn quicksave(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quicks
 /// Restores the current quick slot. Allowed while the game is running: at
 /// the title screen the game reads the save when a character is loaded, so
 /// the plan carries [`RestorePlanWarning::RestoringWhileRunning`] as a note.
-/// Restores into the Steam account the quicksave came from unless the
-/// request names one.
+/// Restores into the Steam account the request names, else the configured
+/// one, else the one the quicksave came from.
 pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<QuickloadResult> {
+    let request = &with_configured_quick_account(ctx, request);
     ctx.game(&request.game_slug)?;
     let store = ctx.lock_backup_root()?;
     let snapshot_id = quick::current(&store, &request.game_slug)?.with_context(|| {
@@ -176,6 +199,10 @@ pub fn select_quick(
 /// snapshot of the game. Older auto snapshots beyond `[retention] auto` are
 /// pruned. [`crate::watch::AutoBackup`] calls this.
 pub fn auto_backup(ctx: &Context, request: &AutoBackupRequest) -> anyhow::Result<AutoBackupResult> {
+    let request = &AutoBackupRequest {
+        steam_id64: ctx.steam_id64_for(&request.game_slug, request.steam_id64.as_deref()),
+        ..request.clone()
+    };
     let game = ctx.game(&request.game_slug)?;
     let store = ctx.lock_backup_root()?;
     let reading = take::read_save(
@@ -837,6 +864,134 @@ mod tests {
         // DS3 names account folders with the hex SteamID64.
         let new_dir = fixture.save_dir.with_file_name("01100001025e4c01");
         assert_eq!(fs::read(new_dir.join("DS30000.sl2")).unwrap(), b"fake save");
+    }
+
+    const OTHER_STEAM_ID: &str = "76561198000000001";
+
+    /// Two accounts with saves; `[steam_ids]` picks the second.
+    fn two_accounts_configured_for_the_second() -> (Fixture, camino::Utf8PathBuf) {
+        let fixture = Fixture::ds3();
+        let other = fixture.add_steam_account(OTHER_STEAM_ID, b"second live save");
+        fixture.write_config(&format!("[steam_ids]\nds3 = \"{OTHER_STEAM_ID}\"\n"));
+        (fixture, other)
+    }
+
+    fn source(result: &BackupResult) -> &camino::Utf8Path {
+        camino::Utf8Path::new(&result.source_save_path)
+    }
+
+    #[test]
+    fn requests_without_an_account_use_the_configured_one() {
+        let (fixture, other) = two_accounts_configured_for_the_second();
+        let ctx = fixture.ctx();
+
+        let backup = backup(&fixture);
+        assert_eq!(source(&backup), other);
+        assert_eq!(
+            backup.metadata.unwrap().steam_id64.as_deref(),
+            Some(OTHER_STEAM_ID)
+        );
+
+        let quicksave = quicksave(&ctx, &QuickRequest::new("ds3")).unwrap();
+        assert_eq!(source(&quicksave.backup), other);
+
+        let auto = auto_backup(
+            &ctx,
+            &AutoBackupRequest {
+                game_slug: "ds3".into(),
+                steam_id64: None,
+            },
+        )
+        .unwrap();
+        // The second account's files are already backed up; the first
+        // account's never were.
+        assert!(auto.snapshot.is_none(), "{auto:?}");
+
+        // A quicksave of the first account, then quickload: the configured
+        // account beats the one the quicksave came from.
+        let first = quicksave_of(&ctx, Some(STEAM_ID));
+        assert_eq!(source(&first.backup), fixture.save_dir);
+        let loaded = quickload(&ctx, &QuickRequest::new("ds3")).unwrap();
+        assert_eq!(loaded.snapshot_id, first.backup.snapshot_id.unwrap());
+        assert_eq!(fs::read(other.join("DS30000.sl2")).unwrap(), b"fake save");
+
+        let plan = plan_restore(&ctx, &restore_request(&loaded.snapshot_id)).unwrap();
+        assert_eq!(
+            plan.restore_destination_path
+                .as_deref()
+                .map(camino::Utf8Path::new),
+            Some(other.as_path())
+        );
+        assert!(
+            !plan
+                .warnings
+                .contains(&RestorePlanWarning::AmbiguousSteamId),
+            "{:?}",
+            plan.warnings
+        );
+        restore_game(&ctx, &restore_request(&loaded.snapshot_id), false).unwrap();
+    }
+
+    fn quicksave_of(ctx: &Context, steam_id64: Option<&str>) -> QuicksaveResult {
+        quicksave(
+            ctx,
+            &QuickRequest {
+                game_slug: "ds3".into(),
+                steam_id64: steam_id64.map(str::to_string),
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_explicit_account_beats_the_configured_one() {
+        let (fixture, other) = two_accounts_configured_for_the_second();
+        let ctx = fixture.ctx();
+
+        let backup = backup_game(
+            &ctx,
+            &BackupRequest {
+                game_slug: "ds3".into(),
+                steam_id64: Some(STEAM_ID.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(source(&backup), fixture.save_dir);
+
+        let auto = auto_backup(
+            &ctx,
+            &AutoBackupRequest {
+                game_slug: "ds3".into(),
+                steam_id64: Some(STEAM_ID.into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(auto.unchanged_since, backup.snapshot_id);
+
+        let quick = quicksave_of(&ctx, Some(STEAM_ID));
+        assert_eq!(source(&quick.backup), fixture.save_dir);
+
+        fs::write(fixture.save_file(), b"died").unwrap();
+        let request = QuickRequest {
+            game_slug: "ds3".into(),
+            steam_id64: Some(STEAM_ID.into()),
+        };
+        quickload(&ctx, &request).unwrap();
+        assert_eq!(fs::read(fixture.save_file()).unwrap(), b"fake save");
+        assert!(!other.join("DS30000.sl2").exists());
+
+        let request = RestoreRequest {
+            steam_id64: Some(STEAM_ID.into()),
+            ..restore_request(backup.snapshot_id.as_deref().unwrap())
+        };
+        let plan = plan_restore(&ctx, &request).unwrap();
+        assert_eq!(
+            plan.restore_destination_path
+                .as_deref()
+                .map(camino::Utf8Path::new),
+            Some(fixture.save_dir.as_path())
+        );
     }
 
     #[test]

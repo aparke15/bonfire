@@ -33,7 +33,7 @@ The app needs an X11 or Wayland desktop. It runs on any recent distribution (bui
 
 The app finds your Steam libraries and lists the supported games you have installed. Select one: the header shows where its saves are. A game that's running has a green name and a **RUNNING** tag. If it says no save folder exists yet, start the game and play until it saves once.
 
-If you use more than one Steam account on this computer, pick the account in the game's header; backups and quickloads then use that account's saves.
+If you use more than one Steam account on this computer, pick the account in the game's header; backups and quickloads then use that account's saves. The choice is saved in `config.toml` under `[steam_ids]`, so `savectl` uses the same account.
 
 Your snapshots are kept in:
 

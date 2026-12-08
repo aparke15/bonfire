@@ -15,6 +15,7 @@ Fixes from beta testing on Windows.
 - Running games are marked in the game list (a green name and a RUNNING tag), checked every 2 seconds instead of only on Refresh.
 
 ### Changed
+- The Steam account picked per game is core config (`[steam_ids]` in `config.toml`), so `savectl` uses it too when no `--steam-id64` is given. An older `[app].steam_ids` is still read, and moved to `[steam_ids]` when the app next saves its settings.
 - Retention no longer removes labeled snapshots or snapshots in a folder, and doesn't count them toward the limits.
 - Safety snapshots record "before restoring …" in their notes instead of their label, so they still rotate.
 

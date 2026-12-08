@@ -1,15 +1,15 @@
 //! The desktop app's own settings, kept in the `[app]` table of
 //! `config.toml`. The file itself, and its core sections, belong to
 //! [`savecore::config::ConfigDocument`]; this module only reads and writes
-//! `[app]` through it.
+//! `[app]` through it. The Steam account per game is core config
+//! (`[steam_ids]`), edited through [`CoreConfig`].
 
 use anyhow::{Context as _, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use savecore::{
-    config::{ConfigDocument, set_value},
-    toml_edit::{self, Item, Table, value},
+    config::{ConfigDocument, CoreConfig, set_value},
+    toml_edit::{self, Item},
 };
-use std::collections::BTreeMap;
 
 pub const DEFAULT_QUICKSAVE_KEY: &str = "F5";
 pub const DEFAULT_QUICKLOAD_KEY: &str = "F9";
@@ -32,8 +32,6 @@ pub struct AppSettings {
     pub auto_backup: Vec<String>,
     /// The game hotkeys act on when no supported game is running.
     pub active_game: Option<String>,
-    /// Steam account (SteamID64) to use per game, when a game has several.
-    pub steam_ids: BTreeMap<String, String>,
 }
 
 impl Default for AppSettings {
@@ -49,7 +47,6 @@ impl Default for AppSettings {
             start_on_login: false,
             auto_backup: Vec::new(),
             active_game: None,
-            steam_ids: BTreeMap::new(),
         }
     }
 }
@@ -93,20 +90,12 @@ pub fn app_settings(doc: &ConfigDocument) -> AppSettings {
             .and_then(Item::as_str)
             .filter(|game| !game.is_empty())
             .map(str::to_string),
-        steam_ids: app
-            .get("steam_ids")
-            .and_then(Item::as_table_like)
-            .map(|ids| {
-                ids.iter()
-                    .filter_map(|(game, id)| Some((game.to_string(), id.as_str()?.to_string())))
-                    .collect()
-            })
-            .unwrap_or_default(),
     }
 }
 
 /// Writes `settings` into `[app]`, after checking the hotkeys. Touches no
-/// other table.
+/// other table, and leaves an older `[app].steam_ids` for
+/// [`ConfigDocument::set_core`] to move.
 pub fn set_app_settings(doc: &mut ConfigDocument, settings: &AppSettings) -> anyhow::Result<()> {
     for key in [&settings.quicksave_key, &settings.quickload_key] {
         if key.parse::<global_hotkey::hotkey::HotKey>().is_err() {
@@ -147,12 +136,37 @@ pub fn set_app_settings(doc: &mut ConfigDocument, settings: &AppSettings) -> any
             app.remove("active_game");
         }
     }
-    let mut ids = Table::new();
-    for (game, id) in &settings.steam_ids {
-        ids[game.as_str()] = value(id.as_str());
-    }
-    app["steam_ids"] = Item::Table(ids);
     Ok(())
+}
+
+/// Saves the Settings screen: the core sections when they could be read
+/// (`core` is `None` while they can't), then `[app]`.
+pub fn save_settings(
+    doc: &mut ConfigDocument,
+    core: Option<&CoreConfig>,
+    settings: &AppSettings,
+) -> anyhow::Result<()> {
+    if let Some(core) = core {
+        doc.set_core(core);
+    }
+    set_app_settings(doc, settings)?;
+    doc.save()
+}
+
+/// Sets (or, with `None`, clears) the Steam account for `game` in
+/// `[steam_ids]` and saves. Fails while the core sections can't be read.
+pub fn set_steam_account(
+    doc: &mut ConfigDocument,
+    game: &str,
+    steam_id64: Option<String>,
+) -> anyhow::Result<()> {
+    let mut core = doc.core()?;
+    match steam_id64 {
+        Some(id) => core.steam_ids.insert(game.to_string(), id),
+        None => core.steam_ids.remove(game),
+    };
+    doc.set_core(&core);
+    doc.save()
 }
 
 /// The settings file the app edits: the one the core loaded, or the default
@@ -198,7 +212,7 @@ mod tests {
     #[test]
     fn reads_app_section() {
         let (_dir, path) = temp_config(
-            "[app]\nquicksave_key = \"Ctrl+F5\"\nnotifications = false\nauto_backup = [\"elden-ring\"]\nactive_game = \"ds3\"\n[app.steam_ids]\nds3 = \"76561198000000000\"\n",
+            "[app]\nquicksave_key = \"Ctrl+F5\"\nnotifications = false\nauto_backup = [\"elden-ring\"]\nactive_game = \"ds3\"\n",
         );
         let settings = app_settings(&ConfigDocument::load(&path).unwrap());
         assert_eq!(settings.quicksave_key, "Ctrl+F5");
@@ -206,7 +220,6 @@ mod tests {
         assert!(!settings.notifications);
         assert_eq!(settings.auto_backup, ["elden-ring"]);
         assert_eq!(settings.active_game.as_deref(), Some("ds3"));
-        assert_eq!(settings.steam_ids["ds3"], "76561198000000000");
     }
 
     #[test]
@@ -217,9 +230,6 @@ mod tests {
         settings.sounds = false;
         settings.auto_backup = vec!["ds3".into()];
         settings.active_game = Some("ds3".into());
-        settings
-            .steam_ids
-            .insert("ds3".into(), "76561198000000000".into());
         set_app_settings(&mut doc, &settings).unwrap();
         doc.save().unwrap();
 
@@ -268,6 +278,69 @@ mod tests {
             ConfigDocument::load(&path).unwrap().core().unwrap_err()
         );
         assert!(err.contains("retention.quick"), "{err}");
+    }
+
+    const ID_A: &str = "76561198000000000";
+    const ID_B: &str = "76561198000000001";
+
+    #[test]
+    fn saving_settings_moves_app_steam_ids_into_core_config() {
+        let (_dir, path) = temp_config(&format!(
+            "# mine\n[app]\nsounds = true # beep\nactive_game = \"ds3\"\n\n[app.steam_ids]\nds3 = \"{ID_A}\"\n"
+        ));
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        let core = doc.core().unwrap();
+        let mut settings = app_settings(&doc);
+        settings.sounds = false;
+        save_settings(&mut doc, Some(&core), &settings).unwrap();
+
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("app.steam_ids"), "{text}");
+        assert!(
+            text.contains(&format!("[steam_ids]\nds3 = \"{ID_A}\"\n")),
+            "{text}"
+        );
+        assert!(
+            text.contains("[app]\nsounds = false # beep\nactive_game = \"ds3\"\n"),
+            "{text}"
+        );
+        let doc = ConfigDocument::load(&path).unwrap();
+        assert_eq!(doc.core().unwrap().steam_ids["ds3"], ID_A);
+        assert_eq!(app_settings(&doc), settings);
+    }
+
+    #[test]
+    fn app_only_changes_leave_app_steam_ids_for_the_core() {
+        let original = format!("[app]\nsounds = true\n[app.steam_ids]\nds3 = \"{ID_A}\"\n");
+        let (_dir, path) = temp_config(&original);
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        let settings = app_settings(&doc);
+        set_app_settings(&mut doc, &settings).unwrap();
+        doc.save().unwrap();
+
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains(&format!("[app.steam_ids]\nds3 = \"{ID_A}\"\n")),
+            "{text}"
+        );
+        assert!(!text.contains("\n[steam_ids]"), "{text}");
+        let core = ConfigDocument::load(&path).unwrap().core().unwrap();
+        assert_eq!(core.steam_ids["ds3"], ID_A);
+    }
+
+    #[test]
+    fn steam_account_is_set_and_cleared_in_core_config() {
+        let (_dir, path) = temp_config(&format!(
+            "[app]\nsounds = true\n[app.steam_ids]\nds3 = \"{ID_A}\"\nsekiro = \"{ID_A}\"\n"
+        ));
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        set_steam_account(&mut doc, "ds3", Some(ID_B.into())).unwrap();
+        set_steam_account(&mut doc, "sekiro", None).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("[app]\nsounds = true\n\n[steam_ids]\nds3 = \"{ID_B}\"\n")
+        );
     }
 
     #[test]

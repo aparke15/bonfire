@@ -338,10 +338,8 @@ impl Worker {
             None => target_game(&ctx, &settings)?,
         };
         let name = ctx.game(&game)?.manifest.name.clone();
-        let request = QuickRequest {
-            game_slug: game.clone(),
-            steam_id64: settings.steam_ids.get(&game).cloned(),
-        };
+        // The core applies the configured Steam account.
+        let request = QuickRequest::new(game);
         match action {
             QuickAction::Quicksave => {
                 let result = api::quicksave(&ctx, &request)?;
@@ -435,17 +433,13 @@ impl Worker {
         };
         for game in wanted {
             if !self.autos.contains_key(&game) {
-                self.start_auto(&ctx, &game, &settings);
+                self.start_auto(&ctx, &game);
             }
         }
     }
 
-    fn start_auto(&mut self, ctx: &Context, game: &str, settings: &AppSettings) {
-        let options = AutoBackupOptions {
-            steam_id64: settings.steam_ids.get(game).cloned(),
-            ..Default::default()
-        };
-        match AutoBackup::start(ctx.clone(), game, options) {
+    fn start_auto(&mut self, ctx: &Context, game: &str) {
+        match AutoBackup::start(ctx.clone(), game, AutoBackupOptions::default()) {
             Ok((service, events)) => {
                 self.failed_autos.remove(game);
                 self.autos
@@ -483,9 +477,8 @@ impl Worker {
         let Ok(ctx) = self.hub.context() else {
             return;
         };
-        let settings = self.settings();
         for game in due {
-            self.start_auto(&ctx, &game, &settings);
+            self.start_auto(&ctx, &game);
         }
     }
 

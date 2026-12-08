@@ -20,7 +20,6 @@ use std::sync::mpsc::{self, Receiver, Sender};
 pub struct PlanKey {
     pub game: String,
     pub snapshot: String,
-    pub steam_id64: Option<String>,
     pub allow_while_running: bool,
 }
 
@@ -29,7 +28,7 @@ impl PlanKey {
         RestoreRequest {
             game_slug: self.game.clone(),
             snapshot: self.snapshot.clone(),
-            steam_id64: self.steam_id64.clone(),
+            steam_id64: None,
             allow_while_running: self.allow_while_running,
         }
     }
@@ -48,7 +47,6 @@ pub enum Job {
         game: String,
         label: String,
         folder: Option<String>,
-        steam_id64: Option<String>,
     },
     Organize {
         game: String,
@@ -225,12 +223,10 @@ fn run(job: Job, hub: &Hub) -> Done {
             game,
             label,
             folder,
-            steam_id64,
         } => Done::Backup {
             result: ctx.and_then(|ctx| {
                 let request = BackupRequest {
                     game_slug: game.clone(),
-                    steam_id64,
                     label: (!label.trim().is_empty()).then(|| label.trim().to_string()),
                     folder,
                     ..Default::default()

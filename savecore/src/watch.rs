@@ -117,7 +117,8 @@ impl AutoBackup {
         options: AutoBackupOptions,
     ) -> anyhow::Result<(Self, Receiver<AutoBackupEvent>)> {
         let game = ctx.game(game_slug)?;
-        let (source, _) = crate::take::resolve_source(&ctx, &game, options.steam_id64.as_deref())?;
+        let steam_id64 = ctx.steam_id64_for(game_slug, options.steam_id64.as_deref());
+        let (source, _) = crate::take::resolve_source(&ctx, &game, steam_id64.as_deref())?;
         let save_dir = Utf8PathBuf::from(&source.path);
         let patterns = save_files::compile_patterns(&game.manifest.patterns);
         let manifest = game.manifest.clone();
@@ -145,7 +146,7 @@ impl AutoBackup {
         let (events, receiver) = mpsc::channel();
         let request = AutoBackupRequest {
             game_slug: game_slug.to_string(),
-            steam_id64: options.steam_id64.clone(),
+            steam_id64,
         };
         let thread = thread::Builder::new()
             .name(format!("auto-backup-{game_slug}"))
@@ -469,6 +470,35 @@ mod tests {
         }
         assert_eq!(pruned.len(), 2);
         assert_eq!(kinds(&fixture), [Some(SnapshotKind::Auto); 2]);
+    }
+
+    #[test]
+    fn watches_the_configured_account_unless_the_options_name_one() {
+        let fixture = Fixture::ds3();
+        let other = fixture.add_steam_account("76561198000000001", b"second live save");
+        fixture.write_config("[steam_ids]\nds3 = \"76561198000000001\"\n");
+        let watched = |steam_id64: Option<&str>| {
+            let options = AutoBackupOptions {
+                steam_id64: steam_id64.map(str::to_string),
+                watch_files: false,
+                watch_process: false,
+                backup_on_start: false,
+                ..fast()
+            };
+            let (service, events) = AutoBackup::start(fixture.ctx(), "ds3", options).unwrap();
+            let save_dir = wait_for(&events, |event| match event {
+                AutoBackupEvent::Watching { save_dir, .. } => Some(save_dir.clone()),
+                _ => None,
+            });
+            service.stop();
+            save_dir
+        };
+
+        assert_eq!(watched(None), other);
+        assert_eq!(
+            watched(Some(crate::test_support::STEAM_ID)),
+            fixture.save_dir
+        );
     }
 
     #[test]

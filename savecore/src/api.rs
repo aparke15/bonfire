@@ -11,23 +11,24 @@ use crate::{
 };
 use anyhow::Context as _;
 
+/// Lists the installed games: those whose Steam app is installed, and every
+/// game without a Steam app (say, one added by the manifest override file).
 pub fn detect_games(ctx: &Context) -> anyhow::Result<DetectGamesResult> {
     let processes = ctx.processes().running_processes()?;
     let mut games = Vec::new();
     for manifest in ctx.manifests() {
-        let Some(app) = manifest
-            .steam_appid()
-            .and_then(|appid| ctx.steam().apps.get(&appid))
-        else {
+        let game = ctx.game(&manifest.slug)?;
+        if !game.installed() {
             continue;
-        };
+        }
+        let app = game.steam_app;
         games.push(DetectGame {
             name: manifest.name.clone(),
             slug: manifest.slug.clone(),
-            steam_appid: Some(app.appid),
-            installed_name: Some(app.name.clone()),
-            install_dir: Some(app.install_dir.to_string()),
-            save_candidates: resolve::resolve_save_candidates(manifest, Some(app), None)?,
+            steam_appid: app.map(|app| app.appid),
+            installed_name: app.map(|app| app.name.clone()),
+            install_dir: app.map(|app| app.install_dir.to_string()),
+            save_candidates: resolve::resolve_save_candidates(manifest, app, None)?,
             activity_warnings: process::game_activity_from_processes(manifest, &processes).warnings,
         });
     }
@@ -490,6 +491,40 @@ mod tests {
         assert_eq!(result.games.len(), 1);
         assert_eq!(result.games[0].slug, "ds3");
         assert_eq!(result.games[0].activity_warnings.len(), 1);
+    }
+
+    #[test]
+    fn detect_lists_games_without_steam_from_the_override_file() {
+        let fixture = Fixture::ds3();
+        let saves = fixture.dir.join("custom-saves");
+        fs::create_dir_all(&saves).unwrap();
+        fs::write(saves.join("slot.sav"), b"save").unwrap();
+        fs::create_dir_all(fixture.dir.join("config")).unwrap();
+        fs::write(
+            fixture.dir.join("config/games.json"),
+            format!(
+                r#"[{{ "name": "Custom", "slug": "custom", "ids": null,
+                      "save_locations": {{ "windows": [], "linux": ["{saves}"] }},
+                      "patterns": ["*.sav"], "notes": null }}]"#
+            ),
+        )
+        .unwrap();
+
+        let games = detect_games(&fixture.ctx()).unwrap().games;
+        // Built-in games whose Steam app isn't installed stay hidden.
+        let slugs = games
+            .iter()
+            .map(|game| game.slug.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(slugs, ["ds3", "custom"]);
+        let custom = &games[1];
+        assert_eq!(custom.steam_appid, None);
+        assert_eq!(custom.installed_name, None);
+        assert_eq!(custom.install_dir, None);
+        assert_eq!(custom.save_candidates.len(), 1);
+        assert_eq!(custom.save_candidates[0].path, saves.as_str());
+        assert!(custom.save_candidates[0].exists);
+        assert_eq!(custom.save_candidates[0].matched_patterns, ["*.sav"]);
     }
 
     #[test]

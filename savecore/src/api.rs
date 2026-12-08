@@ -483,9 +483,10 @@ mod tests {
 
         let dir = camino::Utf8PathBuf::from(&result.snapshot_dir);
         assert!(dir.starts_with(&fixture.backup_root));
+        // Snapshot IDs are `<game>/<name>` on every OS.
         assert_eq!(
-            result.snapshot_id.as_deref(),
-            Some(dir.strip_prefix(&fixture.backup_root).unwrap().as_str())
+            result.snapshot_id,
+            Some(format!("ds3/{}", dir.file_name().unwrap()))
         );
         let metadata: serde_json::Value =
             serde_json::from_slice(&fs::read(dir.join(METADATA_FILE)).unwrap()).unwrap();
@@ -641,8 +642,10 @@ mod tests {
 
         let plan = plan_restore(&fixture.ctx(), &request).unwrap();
         assert_eq!(
-            plan.restore_destination_path.as_deref(),
-            Some(other.as_str())
+            plan.restore_destination_path
+                .as_deref()
+                .map(camino::Utf8Path::new),
+            Some(other.as_path())
         );
         assert_eq!(plan.warnings, vec![RestorePlanWarning::SteamIdMismatch]);
         assert!(plan.blocking_warnings.is_empty());
@@ -698,11 +701,24 @@ mod tests {
             plan.warnings
                 .contains(&RestorePlanWarning::GameNotCurrentlyDetected)
         );
-        assert!(
-            plan.warnings
-                .contains(&RestorePlanWarning::NoRestoreTargetResolved)
-        );
-        assert!(plan.restore_destination_path.is_none());
+        match crate::Os::host() {
+            // The Proton prefix lives in the Steam library, so without the
+            // game there is nowhere to restore to.
+            crate::Os::Linux => {
+                assert!(
+                    plan.warnings
+                        .contains(&RestorePlanWarning::NoRestoreTargetResolved)
+                );
+                assert!(plan.restore_destination_path.is_none());
+            }
+            // `%APPDATA%` doesn't depend on the install.
+            crate::Os::Windows => assert_eq!(
+                plan.restore_destination_path
+                    .as_deref()
+                    .map(camino::Utf8Path::new),
+                Some(fixture.save_dir.as_path())
+            ),
+        }
     }
 
     #[test]
@@ -1009,7 +1025,10 @@ mod tests {
     fn settings_reflect_the_fixture_environment() {
         let fixture = Fixture::ds3();
         let settings = effective_settings(&fixture.ctx());
-        assert_eq!(settings.backup_root, fixture.backup_root.to_string());
+        assert_eq!(
+            camino::Utf8Path::new(&settings.backup_root),
+            fixture.backup_root
+        );
         // The fixture's Steam root is a default root, not an override.
         assert_eq!(settings.steam_root_override, None);
         assert!(!settings.config_loaded);

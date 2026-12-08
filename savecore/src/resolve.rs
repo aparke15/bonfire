@@ -683,6 +683,7 @@ mod tests {
             },
             patterns: vec!["DS*.sl2".to_string()],
             notes: None,
+            characters: None,
         };
         let app = SteamApp {
             appid: 374320,

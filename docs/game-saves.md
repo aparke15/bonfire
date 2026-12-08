@@ -80,6 +80,7 @@ Under Proton every Windows path maps into the game's prefix: `%AppData%` is `{st
 - Sources: PCGamingWiki *Elden Ring*; tested on Linux in Phase 0 ([phase0-findings.md](phase0-findings.md)).
 - Confidence: confirmed on a real install (Proton).
 - Not covered: saves from other mods such as Convergence (`.cnv`, `.cnvco2`); add them with an override file if needed.
+- Characters: `"characters": "elden_ring"` in the manifest turns on moving characters. The file layout (10 slots with MD5s, the `USER_DATA010` profile block with the SteamID, in-use flags and load-menu summaries) is described in [`savecore/src/characters/elden_ring.rs`](../savecore/src/characters/elden_ring.rs). Offsets match established save tools; covered by tests on synthetic saves, and tried by hand on Windows.
 
 ### Armored Core VI: Fires of Rubicon (`ac6`)
 

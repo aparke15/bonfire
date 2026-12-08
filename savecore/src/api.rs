@@ -2,6 +2,7 @@
 //! takes a [`Context`]; nothing here prints or reads the environment.
 
 use crate::{
+    characters,
     context::Context,
     folders, process, quick, resolve, restore, retention,
     snapshot::{self, SnapshotKind},
@@ -37,6 +38,7 @@ pub fn detect_games(ctx: &Context) -> anyhow::Result<DetectGamesResult> {
                 ctx.environment(),
             )?,
             activity_warnings: process::game_activity_from_processes(manifest, &processes).warnings,
+            characters: manifest.characters.is_some(),
         });
     }
     Ok(DetectGamesResult { games })
@@ -274,6 +276,34 @@ pub fn prune(ctx: &Context, game_slug: Option<&str>, dry_run: bool) -> anyhow::R
         removed,
         purged_trash,
     })
+}
+
+/// The character slots in a game's live save or in a snapshot (games
+/// whose manifest names a character format: Elden Ring).
+pub fn list_characters(
+    ctx: &Context,
+    request: &CharactersRequest,
+) -> anyhow::Result<CharactersResult> {
+    let request = &CharactersRequest {
+        steam_id64: ctx.steam_id64_for(&request.game_slug, request.steam_id64.as_deref()),
+        ..request.clone()
+    };
+    characters::list(ctx, request)
+}
+
+/// Copies a character from the live save or a snapshot into a slot of the
+/// live save. Refused while the game runs; the live save is kept as a
+/// safety snapshot first.
+pub fn copy_character(
+    ctx: &Context,
+    request: &CopyCharacterRequest,
+) -> anyhow::Result<CopyCharacterResult> {
+    let request = &CopyCharacterRequest {
+        steam_id64: ctx.steam_id64_for(&request.game_slug, request.steam_id64.as_deref()),
+        ..request.clone()
+    };
+    let store = ctx.lock_backup_root()?;
+    characters::copy(ctx, &store, request)
 }
 
 /// Moves a snapshot to its game's trash, where it stays for `[retention]

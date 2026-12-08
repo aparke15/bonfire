@@ -12,3 +12,8 @@ rust-version = "1.95"
 lto = "thin"
 codegen-units = 1
 panic = "abort"
+# Hashing and compressing 26 MB Elden Ring saves is slow unoptimized; build
+# dependencies optimized in dev and test builds too (our own code stays
+# quick to compile).
+[profile.dev.package."*"]
+opt-level = 2

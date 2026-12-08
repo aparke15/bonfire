@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 pub mod api;
 pub mod archive;
 pub mod atomic;
+pub mod characters;
 pub mod clock;
 pub mod config;
 pub mod context;
@@ -42,6 +43,16 @@ pub struct GameManifest {
     /// backed up and restored.
     pub patterns: Vec<String>,
     pub notes: Option<String>,
+    /// The save format, when moving characters between saves is supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub characters: Option<CharacterFormat>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CharacterFormat {
+    /// [`characters::elden_ring`].
+    EldenRing,
 }
 
 impl GameManifest {

@@ -26,6 +26,10 @@ const DS3_PROTON_SAVE_SUBDIR: &str =
     "compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII";
 const DS3_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"374320\"\n  \"name\" \"DARK SOULS III\"\n  \"installdir\" \"DARK SOULS III\"\n}\n";
 
+const ER_PROTON_SAVE_SUBDIR: &str =
+    "compatdata/1245620/pfx/drive_c/users/steamuser/AppData/Roaming/EldenRing";
+const ER_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"1245620\"\n  \"name\" \"ELDEN RING\"\n  \"installdir\" \"ELDEN RING\"\n}\n";
+
 /// A temporary directory, deleted on drop.
 pub struct TestDir {
     _dir: tempfile::TempDir,
@@ -158,6 +162,35 @@ impl Fixture {
         }
     }
 
+    /// Elden Ring installed, with `save` as the live `ER0000.sl2` of
+    /// [`STEAM_ID`].
+    pub fn elden_ring(save: &[u8]) -> Self {
+        let dir = temp_dir();
+        let steam_root = dir.join("steam");
+        let steamapps = steam_root.join("steamapps");
+        let save_parent = match Os::host() {
+            Os::Windows => app_data(&dir).join("EldenRing"),
+            Os::Linux => steamapps.join(ER_PROTON_SAVE_SUBDIR),
+        };
+        let save_dir = save_parent.join(STEAM_ID);
+        fs::create_dir_all(&save_dir).unwrap();
+        fs::write(
+            steamapps.join("libraryfolders.vdf"),
+            "\"libraryfolders\"\n{\n}\n",
+        )
+        .unwrap();
+        fs::write(steamapps.join("appmanifest_1245620.acf"), ER_APP_MANIFEST).unwrap();
+        fs::write(save_dir.join("ER0000.sl2"), save).unwrap();
+        let backup_root = dir.join("data/backups");
+        Self {
+            dir,
+            steam_root,
+            save_dir,
+            backup_root,
+            clock: test_clock(),
+        }
+    }
+
     pub fn save_file(&self) -> Utf8PathBuf {
         self.save_dir.join("DS30000.sl2")
     }
@@ -269,6 +302,7 @@ pub fn manifest(slug: &str) -> GameManifest {
         },
         patterns: Vec::new(),
         notes: None,
+        characters: None,
     }
 }
 

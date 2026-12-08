@@ -24,6 +24,9 @@ pub struct DetectGame {
     pub install_dir: Option<String>,
     pub save_candidates: Vec<ResolvedSaveCandidate>,
     pub activity_warnings: Vec<ActivityWarning>,
+    /// Characters can be moved between this game's saves.
+    #[serde(default)]
+    pub characters: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -487,4 +490,87 @@ pub struct ListFoldersResult {
     /// In the game's order (`folders.json`), then any only snapshots name.
     pub folders: Vec<FolderInfo>,
     pub unfiled_count: usize,
+}
+
+// ---- characters ----
+
+/// What to read characters from.
+#[derive(Debug, Clone, Default)]
+pub struct CharactersRequest {
+    pub game_slug: String,
+    /// A snapshot ID; `None` reads the live save.
+    pub snapshot: Option<String>,
+    /// Which save file (e.g. `ER0000.co2` for Seamless Co-op); defaults to
+    /// the game's main one.
+    pub file: Option<String>,
+    /// The live save's Steam account, when several exist.
+    pub steam_id64: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CharacterSlot {
+    /// 1 to 10, as the game's load menu counts.
+    pub slot: usize,
+    /// The load menu lists this slot.
+    pub active: bool,
+    pub name: Option<String>,
+    pub level: u32,
+    /// The slot's data matches its checksum.
+    pub checksum_ok: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CharactersResult {
+    pub game_slug: String,
+    /// The snapshot read, or `None` for the live save.
+    pub snapshot: Option<String>,
+    /// The save directory (live) or snapshot directory read.
+    pub location: String,
+    /// The character save files available there.
+    pub files: Vec<String>,
+    /// The file the slots are from.
+    pub file: String,
+    /// The account the file belongs to.
+    pub steam_id64: String,
+    pub slots: Vec<CharacterSlot>,
+}
+
+/// Copies one character into a slot of the live save.
+#[derive(Debug, Clone, Default)]
+pub struct CopyCharacterRequest {
+    pub game_slug: String,
+    /// Copy from this snapshot; `None` copies within the live save.
+    pub from_snapshot: Option<String>,
+    /// Source file; defaults to the game's main save file.
+    pub from_file: Option<String>,
+    /// 1 to 10.
+    pub from_slot: usize,
+    /// Live save file to write; defaults to the source file's name.
+    pub to_file: Option<String>,
+    /// 1 to 10.
+    pub to_slot: usize,
+    /// The live save's Steam account, when several exist.
+    pub steam_id64: Option<String>,
+    /// Allow replacing a character already in `to_slot`.
+    pub replace: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CopyCharacterResult {
+    pub game_slug: String,
+    pub save_dir: String,
+    pub file: String,
+    pub from_slot: usize,
+    pub to_slot: usize,
+    pub name: Option<String>,
+    /// The character that was replaced, if the slot was in use.
+    pub replaced: Option<String>,
+    /// SteamID64s (decimal) the character was moved from and to, when the
+    /// source belongs to another account.
+    pub steam_id_changed: Option<(String, String)>,
+    /// The snapshot keeping the save as it was before, unless an identical
+    /// snapshot already existed (then `current_save_matches` names it).
+    pub safety_backup: Option<String>,
+    pub current_save_matches: Option<String>,
+    pub pruned: Vec<String>,
 }

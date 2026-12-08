@@ -147,6 +147,16 @@ impl SaveReading<'_> {
         &self.current.files
     }
 
+    /// The save files read: path in the save directory, and contents.
+    pub fn contents(&self) -> &[(String, Vec<u8>)] {
+        &self.current.contents
+    }
+
+    /// The save directory read.
+    pub fn dir(&self) -> &Utf8Path {
+        Utf8Path::new(&self.source.path)
+    }
+
     /// Writes the reading into the store as a snapshot of `kind`.
     ///
     /// Auto-backups and safety snapshots are skipped when an identical

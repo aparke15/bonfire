@@ -7,7 +7,8 @@ use crate::{Shared, hub::Hub};
 use savecore::{
     Context, api,
     types::{
-        BackupRequest, BackupResult, DetectGamesResult, EffectiveSettingsResult, ListFoldersResult,
+        BackupRequest, BackupResult, CharactersRequest, CharactersResult, CopyCharacterRequest,
+        CopyCharacterResult, DetectGamesResult, EffectiveSettingsResult, ListFoldersResult,
         QuickSelection, QuickSlotsResult, RestorePlanResult, RestoreRequest, RestoreResult,
         ShowSnapshotResult, SnapshotFilter, SnapshotSummary, TrashEntry,
     },
@@ -52,6 +53,18 @@ pub enum Job {
         game: String,
         action: Organize,
     },
+    /// Reads character slots; `live` says which side of the Characters tab
+    /// asked (the live save, or the source picker).
+    Characters {
+        live: bool,
+        game: String,
+        snapshot: Option<String>,
+        file: Option<String>,
+        /// The Steam account was just changed, and the hub may not have
+        /// reloaded its context yet.
+        account_changed: bool,
+    },
+    CopyCharacter(CopyCharacterRequest),
     Plan(PlanKey),
     Restore(PlanKey),
     Label {
@@ -127,6 +140,16 @@ pub enum Done {
         game: String,
         result: Outcome<String>,
     },
+    Characters {
+        live: bool,
+        game: String,
+        snapshot: Option<String>,
+        result: Outcome<CharactersResult>,
+    },
+    CopyCharacter {
+        game: String,
+        result: Outcome<CopyCharacterResult>,
+    },
     Plan {
         key: PlanKey,
         result: Outcome<RestorePlanResult>,
@@ -189,8 +212,13 @@ impl Jobs {
 
 fn run(job: Job, hub: &Hub) -> Done {
     // A refresh rebuilds the context, so newly installed games appear.
+    // Characters must come from (and go to) the account just picked.
     let ctx = match job {
-        Job::Refresh => hub.reload_context(),
+        Job::Refresh
+        | Job::Characters {
+            account_changed: true,
+            ..
+        } => hub.reload_context(),
         _ => hub.context(),
     };
     match job {
@@ -238,6 +266,34 @@ fn run(job: Job, hub: &Hub) -> Done {
         Job::Organize { game, action } => Done::Organize {
             result: ctx.and_then(|ctx| organize(&ctx, &game, action).map_err(text)),
             game,
+        },
+        Job::Characters {
+            live,
+            game,
+            snapshot,
+            file,
+            account_changed: _,
+        } => Done::Characters {
+            result: ctx.and_then(|ctx| {
+                api::list_characters(
+                    &ctx,
+                    &CharactersRequest {
+                        game_slug: game.clone(),
+                        snapshot: snapshot.clone(),
+                        file,
+                        // The core applies the configured Steam account.
+                        steam_id64: None,
+                    },
+                )
+                .map_err(text)
+            }),
+            live,
+            game,
+            snapshot,
+        },
+        Job::CopyCharacter(request) => Done::CopyCharacter {
+            game: request.game_slug.clone(),
+            result: ctx.and_then(|ctx| api::copy_character(&ctx, &request).map_err(text)),
         },
         Job::Plan(key) => Done::Plan {
             result: ctx.and_then(|ctx| api::plan_restore(&ctx, &key.request()).map_err(text)),

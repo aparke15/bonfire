@@ -26,3 +26,26 @@ The single owner of what is in the backup root and how it is laid out.
 
 **Trash**:
 A location in the backup root for deleted snapshots that can still be restored. It is not a separate store.
+
+### Kinds of snapshot
+
+**Manual snapshot**:
+A snapshot the player asked for, such as with **Back up now**. Retention never removes it.
+_Avoid_: backup
+
+**Quicksave**:
+A snapshot taken with the quicksave hotkey or command. Each one becomes the quick slot.
+
+**Quick slot**:
+The one snapshot per game that quickload restores. Usually the newest quicksave, but the player can point it at any snapshot of the game.
+_Avoid_: current quicksave, pointer
+
+**Auto-backup**:
+The per-game feature that takes a snapshot whenever the save changes, and the snapshots it takes. It takes none when an identical snapshot already exists.
+_Avoid_: autosave (that's the game's own)
+
+**Safety snapshot**:
+A snapshot of the save a restore or quickload is about to overwrite, taken just before it does so. It is skipped when an identical snapshot already exists.
+
+**Retention**:
+How many quicksaves, auto-backups and safety snapshots each game keeps. Older ones are removed as new ones arrive, unless they're labeled, filed in a folder, or the quick slot.

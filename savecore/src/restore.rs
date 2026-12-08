@@ -14,6 +14,7 @@ use crate::{
     context::{Context, Game},
     process, resolve,
     snapshot::{self, LoadedSnapshot, SnapshotKind, SnapshotMetadata},
+    store::LockedSnapshotStore,
     types::*,
 };
 use anyhow::{Context as _, bail};
@@ -41,19 +42,18 @@ pub(crate) fn plan(ctx: &Context, request: &RestoreRequest) -> anyhow::Result<Re
 fn plan_inner<'a>(ctx: &'a Context, request: &RestoreRequest) -> anyhow::Result<Planned<'a>> {
     let game = ctx.game(&request.game_slug)?;
     let manifest = game.manifest;
-    let mut snapshot = snapshot::load(&ctx.settings().backup_root, &request.snapshot)?;
+    let store = ctx.snapshots();
+    let mut snapshot = store.load_ref(&store.resolve(&request.snapshot)?)?;
     let mut warnings = Vec::new();
 
     if !game.installed() {
         warnings.push(RestorePlanWarning::GameNotCurrentlyDetected);
     }
 
-    snapshot.summary.integrity = if snapshot.verify_archive()? {
-        SnapshotIntegrity::Verified
-    } else {
+    snapshot.summary.integrity = snapshot::verify(&snapshot.dir, &snapshot.metadata)?;
+    if snapshot.summary.integrity == SnapshotIntegrity::Mismatch {
         warnings.push(RestorePlanWarning::SnapshotIntegrityMismatch);
-        SnapshotIntegrity::Mismatch
-    };
+    }
 
     let patterns = backup::compile_patterns(&manifest.patterns);
     let (save_entries, skipped): (Vec<_>, Vec<_>) = archive::inventory(&snapshot.archive_path)?
@@ -163,11 +163,12 @@ fn target_warnings(
     warnings
 }
 
-/// Restores a snapshot. The caller holds the backup-root lock.
+/// Restores a snapshot. `store` is the backup-root lock; without it this is
+/// a dry run.
 pub(crate) fn restore(
     ctx: &Context,
+    store: Option<&LockedSnapshotStore<'_>>,
     request: &RestoreRequest,
-    dry_run: bool,
 ) -> anyhow::Result<RestoreResult> {
     let Planned {
         game,
@@ -184,15 +185,15 @@ pub(crate) fn restore(
         bail!("restore blocked: {}", reasons.join("; "));
     }
     let target = target.context("restore destination was not resolved")?;
-    if dry_run {
+    let Some(store) = store else {
         return Ok(RestoreResult {
-            dry_run,
+            dry_run: true,
             plan,
             safety_backup: None,
             current_save_matches: None,
             pruned: Vec::new(),
         });
-    }
+    };
 
     // Read and check everything before touching the save directory.
     let names = plan
@@ -231,11 +232,9 @@ pub(crate) fn restore(
         current_save_matches = if snapshot.metadata.files == current.files {
             Some(plan.snapshot.id.clone())
         } else {
-            snapshot::find_matching(
-                &ctx.settings().backup_root,
-                &game.manifest.slug,
-                &current.files,
-            )?
+            store
+                .find_matching(&game.manifest.slug, &current.files)?
+                .map(|id| id.to_string())
         };
         if current_save_matches.is_none() {
             let request = BackupRequest {
@@ -248,6 +247,7 @@ pub(crate) fn restore(
             };
             safety_backup = Some(backup::write_snapshot(
                 ctx,
+                Some(store),
                 &game,
                 &target,
                 &plan.resolved_candidates,
@@ -269,7 +269,7 @@ pub(crate) fn restore(
     })?;
 
     Ok(RestoreResult {
-        dry_run,
+        dry_run: false,
         plan,
         safety_backup,
         current_save_matches,

@@ -1,9 +1,9 @@
 use crate::{
-    archive,
     context::{Context, Game},
     process, resolve,
     snapshot::{self, FORMAT_VERSION, PAYLOAD_FILE, SnapshotMetadata},
     stable::{self, StableFiles},
+    store::{Location, LockedSnapshotStore},
     types::{BackupRequest, BackupResult, ResolvedSaveCandidate},
 };
 use anyhow::{Context as _, bail};
@@ -16,12 +16,17 @@ use walkdir::WalkDir;
 /// Prefix of the temporary files restore writes into a save directory.
 pub(crate) const TEMP_PREFIX: &str = ".soft-souls-";
 
-/// Backs up the game's save files. The caller holds the backup-root lock.
-pub(crate) fn backup(ctx: &Context, request: &BackupRequest) -> anyhow::Result<BackupResult> {
+/// Backs up the game's save files. `store` is the backup-root lock, which
+/// every backup but a dry run needs.
+pub(crate) fn backup(
+    ctx: &Context,
+    store: Option<&LockedSnapshotStore<'_>>,
+    request: &BackupRequest,
+) -> anyhow::Result<BackupResult> {
     let game = ctx.game(&request.game_slug)?;
     let (selected, candidates) = resolve_source(&game, request.steam_id64.as_deref())?;
     let current = read_current(ctx, &game, &selected)?;
-    write_snapshot(ctx, &game, &selected, &candidates, request, current)
+    write_snapshot(ctx, store, &game, &selected, &candidates, request, current)
 }
 
 /// Picks the save directory to back up from: the existing candidate with
@@ -71,6 +76,7 @@ pub(crate) fn read_current(
 /// `candidates`).
 pub(crate) fn write_snapshot(
     ctx: &Context,
+    store: Option<&LockedSnapshotStore<'_>>,
     game: &Game<'_>,
     source: &ResolvedSaveCandidate,
     candidates: &[ResolvedSaveCandidate],
@@ -82,7 +88,6 @@ pub(crate) fn write_snapshot(
     let source = Utf8PathBuf::from(&selected.path);
     let StableFiles { contents, files } = current;
     let activity_warnings = process::activity_warnings(manifest, ctx.processes())?;
-    let backup_root = &ctx.settings().backup_root;
     let now = Utc::now();
 
     let mut result = BackupResult {
@@ -98,32 +103,28 @@ pub(crate) fn write_snapshot(
         activity_warnings,
     };
 
-    if request.dry_run {
-        let dir = match &request.out_dir {
-            Some(out) => Utf8PathBuf::from(out),
-            None => backup_root
-                .join(&manifest.slug)
-                .join(now.format("%Y%m%dT%H%M%S%.3fZ").to_string()),
-        };
-        result.snapshot_id = request
-            .out_dir
-            .is_none()
-            .then(|| relative_id(backup_root, &dir));
-        result.snapshot_dir = dir.to_string();
-        return Ok(result);
-    }
-
-    let dir = match &request.out_dir {
-        Some(out) => prepare_out_dir(Utf8Path::new(out))?,
-        None => snapshot::create_snapshot_dir(backup_root, &manifest.slug, now)?,
+    let store = match (request.dry_run, store) {
+        (true, _) => {
+            match &request.out_dir {
+                Some(out) => result.snapshot_dir = out.clone(),
+                None => {
+                    let store = ctx.snapshots();
+                    let id = store.preview_id(&manifest.slug, now)?;
+                    result.snapshot_dir = store.dir(&id, Location::Live).to_string();
+                    result.snapshot_id = Some(id.to_string());
+                }
+            }
+            return Ok(result);
+        }
+        (false, Some(store)) => store,
+        (false, None) => bail!("writing a snapshot needs the backup-root lock"),
     };
+
     let folder = match (&request.folder, &request.out_dir) {
-        (Some(folder), None) => Some(crate::folders::ensure(backup_root, &manifest.slug, folder)?),
+        (Some(folder), None) => Some(crate::folders::ensure(store, &manifest.slug, folder)?),
         (Some(folder), Some(_)) => Some(crate::folders::normalize_name(folder)?),
         (None, _) => None,
     };
-    let archive_path = dir.join(PAYLOAD_FILE);
-    archive::write(&archive_path, &contents)?;
     let metadata = SnapshotMetadata {
         format_version: FORMAT_VERSION,
         game_slug: manifest.slug.clone(),
@@ -142,15 +143,23 @@ pub(crate) fn write_snapshot(
         steam_id64: selected.steam_id64.clone(),
         source_path: source.to_string(),
         files: result.files.clone(),
-        archive_sha256: archive::sha256_file(&archive_path)?,
+        // Filled in once the payload is written.
+        archive_sha256: String::new(),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
     };
-    snapshot::write_metadata(&dir, &metadata)?;
-
-    result.snapshot_id = request
-        .out_dir
-        .is_none()
-        .then(|| relative_id(backup_root, &dir));
+    let (dir, metadata) = match &request.out_dir {
+        // A loose snapshot: same format, outside the store.
+        Some(out) => {
+            let dir = prepare_out_dir(Utf8Path::new(out))?;
+            let metadata = snapshot::write(&dir, &contents, metadata)?;
+            (dir, metadata)
+        }
+        None => {
+            let (id, dir, metadata) = store.create(&manifest.slug, now, &contents, metadata)?;
+            result.snapshot_id = Some(id.to_string());
+            (dir, metadata)
+        }
+    };
     result.snapshot_dir = dir.to_string();
     result.metadata = Some(metadata);
     Ok(result)
@@ -201,11 +210,6 @@ pub(crate) fn compile_patterns(patterns: &[String]) -> Vec<Pattern> {
 
 pub(crate) fn matches_any(patterns: &[Pattern], file_name: &str) -> bool {
     patterns.iter().any(|pattern| pattern.matches(file_name))
-}
-
-fn relative_id(backup_root: &Utf8Path, dir: &Utf8Path) -> String {
-    dir.strip_prefix(backup_root)
-        .map_or_else(|_| dir.to_string(), |path| path.as_str().replace('\\', "/"))
 }
 
 fn prepare_out_dir(dir: &Utf8Path) -> anyhow::Result<Utf8PathBuf> {

@@ -1,6 +1,6 @@
 use crate::{
     context::{Context, Game},
-    process, resolve,
+    process,
     snapshot::{self, FORMAT_VERSION, PAYLOAD_FILE, SnapshotMetadata},
     stable::{self, StableFiles},
     store::{Location, LockedSnapshotStore},
@@ -15,48 +15,6 @@ use walkdir::WalkDir;
 
 /// Prefix of the temporary files restore writes into a save directory.
 pub(crate) const TEMP_PREFIX: &str = ".soft-souls-";
-
-/// Backs up the game's save files. `store` is the backup-root lock, which
-/// every backup but a dry run needs.
-pub(crate) fn backup(
-    ctx: &Context,
-    store: Option<&LockedSnapshotStore<'_>>,
-    request: &BackupRequest,
-) -> anyhow::Result<BackupResult> {
-    let game = ctx.game(&request.game_slug)?;
-    let (selected, candidates) = resolve_source(ctx, &game, request.steam_id64.as_deref())?;
-    let current = read_current(ctx, &game, &selected)?;
-    write_snapshot(ctx, store, &game, &selected, &candidates, request, current)
-}
-
-/// Picks the save directory to back up from: the existing candidate with
-/// the most save files. Returns it and all candidates.
-pub(crate) fn resolve_source(
-    ctx: &Context,
-    game: &Game<'_>,
-    steam_id64: Option<&str>,
-) -> anyhow::Result<(ResolvedSaveCandidate, Vec<ResolvedSaveCandidate>)> {
-    let manifest = game.manifest;
-    ensure_installed(game)?;
-    let candidates =
-        resolve::resolve_save_candidates(manifest, game.steam_app, steam_id64, ctx.environment())?;
-    let Some(selected) = resolve::select_best_candidate(&candidates) else {
-        let attempted = candidates
-            .iter()
-            .map(|candidate| candidate.path.as_str())
-            .collect::<Vec<_>>();
-        bail!(
-            "no save directory found for '{}'; looked in: {}",
-            manifest.slug,
-            if attempted.is_empty() {
-                "nowhere (no matching save location)".to_string()
-            } else {
-                attempted.join(", ")
-            }
-        );
-    };
-    Ok((selected.clone(), candidates))
-}
 
 /// Reads the save files in `source` in a consistent state (see
 /// [`crate::stable`]). Fails when there are none.
@@ -165,17 +123,6 @@ pub(crate) fn write_snapshot(
     result.snapshot_dir = dir.to_string();
     result.metadata = Some(metadata);
     Ok(result)
-}
-
-pub(crate) fn ensure_installed(game: &Game<'_>) -> anyhow::Result<()> {
-    if !game.installed() {
-        bail!(
-            "'{}' (Steam app {}) is not installed in any detected Steam library",
-            game.manifest.name,
-            game.manifest.steam_appid().unwrap_or_default()
-        );
-    }
-    Ok(())
 }
 
 /// Paths (relative, `/`-separated, sorted) of the files under `dir` whose

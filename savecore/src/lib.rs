@@ -18,6 +18,7 @@ pub mod snapshot;
 pub mod stable;
 pub mod steam;
 mod store;
+mod take;
 mod trash;
 pub mod types;
 pub mod watch;

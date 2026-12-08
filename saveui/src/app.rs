@@ -222,8 +222,30 @@ impl SaveUiApp {
         self.deps.hub.settings.lock().unwrap().clone()
     }
 
+    /// The Steam account `[steam_ids]` picks for `game`, as the hub's
+    /// context read it.
     fn steam_id_for(&self, game: &str) -> Option<String> {
-        self.settings().steam_ids.get(game).cloned()
+        let ctx = self.deps.hub.context().ok()?;
+        ctx.configured_steam_id64(game).map(str::to_string)
+    }
+
+    /// Picks (or, with `None`, clears) the Steam account for `game` in the
+    /// core config, then has the hub reload its context, which the picker
+    /// and every request read.
+    fn set_steam_account(&mut self, game: &str, steam_id64: Option<String>) {
+        let result = self
+            .config_path()
+            .and_then(|path| ConfigDocument::load(&path))
+            .and_then(|mut doc| app_config::set_steam_account(&mut doc, game, steam_id64));
+        match result {
+            Ok(()) => {
+                // A preview was planned for the old account.
+                self.preview = None;
+                self.deps.hub.send(HubCommand::ReloadSettings);
+                self.reload_snapshots();
+            }
+            Err(error) => self.error = Some(format!("couldn't save the Steam account: {error:#}")),
+        }
     }
 
     fn selected_game(&self) -> Option<&DetectGame> {
@@ -687,7 +709,7 @@ impl SaveUiApp {
             .filter(|candidate| candidate.exists)
             .filter_map(|candidate| candidate.steam_id64.clone())
             .collect::<Vec<_>>();
-        let chosen = settings.steam_ids.get(&game.slug).cloned();
+        let chosen = self.steam_id_for(&game.slug);
         if accounts.len() > 1 || chosen.is_some() {
             ui.horizontal(|ui| {
                 ui.label("Steam account:");
@@ -701,16 +723,7 @@ impl SaveUiApp {
                         ui.selectable_value(&mut pick, None, "automatic");
                     });
                 if pick != chosen {
-                    let slug = game.slug.clone();
-                    self.update_app_settings(|app| match pick {
-                        Some(id) => {
-                            app.steam_ids.insert(slug, id);
-                        }
-                        None => {
-                            app.steam_ids.remove(&slug);
-                        }
-                    });
-                    self.reload_snapshots();
+                    self.set_steam_account(&game.slug, pick);
                 }
             });
         }
@@ -833,7 +846,6 @@ impl SaveUiApp {
                     game: game.slug.clone(),
                     label: self.backup_label.clone(),
                     folder,
-                    steam_id64: settings.steam_ids.get(&game.slug).cloned(),
                 });
             }
             if let FolderView::Folder(name) = &self.folder_view {
@@ -1271,16 +1283,13 @@ impl SaveUiApp {
         let key = PlanKey {
             game: game.slug.clone(),
             snapshot: summary.id.clone(),
-            steam_id64: self.steam_id_for(&game.slug),
             allow_while_running: self
                 .preview
                 .as_ref()
                 .is_some_and(|preview| preview.key.allow_while_running),
         };
         let stale = self.preview.as_ref().is_some_and(|preview| {
-            preview.key.game != key.game
-                || preview.key.snapshot != key.snapshot
-                || preview.key.steam_id64 != key.steam_id64
+            preview.key.game != key.game || preview.key.snapshot != key.snapshot
         });
         if stale {
             self.preview = None;
@@ -1484,16 +1493,17 @@ impl SaveUiApp {
         let before = self.deps.hub.settings.lock().unwrap().clone();
         let settings = form.app.clone();
         // The core sections are only written when they could be read.
-        if let Ok(core) = &form.core {
+        // Writing them also moves an older `[app].steam_ids` to
+        // `[steam_ids]`.
+        let core = form.core.as_ref().ok().map(|core| {
             let path = |text: &str| Some(text.trim().to_string()).filter(|text| !text.is_empty());
             let mut core = core.clone();
             core.paths.backup_root = path(&form.backup_root);
             core.paths.steam_root_override = path(&form.steam_root_override);
-            form.doc.set_core(&core);
-        }
-        let result = app_config::set_app_settings(&mut form.doc, &settings)
-            .and_then(|()| form.doc.save())
-            .and_then(|()| {
+            core
+        });
+        let result =
+            app_config::save_settings(&mut form.doc, core.as_ref(), &settings).and_then(|()| {
                 if settings.start_on_login != before.start_on_login {
                     autostart::set_enabled(settings.start_on_login)?;
                 }

@@ -222,6 +222,46 @@ fn quicksave_and_quickload_round_trip() {
 }
 
 #[test]
+fn quickload_without_steam_id64_uses_the_configured_account() {
+    let fixture = Fixture::new();
+    // A second account (76561198000000001, hex 01100001025e4c01) with its
+    // own save, chosen in `[steam_ids]`.
+    let other_dir = fixture
+        .save_file()
+        .parent()
+        .unwrap()
+        .with_file_name("01100001025e4c01");
+    fs::create_dir_all(&other_dir).unwrap();
+    fs::write(other_dir.join("DS30000.sl2"), b"second account").unwrap();
+    fs::create_dir_all(fixture.config_path().parent().unwrap()).unwrap();
+    fs::write(
+        fixture.config_path(),
+        "[steam_ids]\nds3 = \"76561198000000001\"\n",
+    )
+    .unwrap();
+
+    let saved = fixture.json(&["quicksave", "ds3", "--steam-id64", "76561198000000000"]);
+    assert_eq!(
+        saved["backup"]["metadata"]["steam_id64"],
+        "76561198000000000"
+    );
+    fs::write(other_dir.join("DS30000.sl2"), b"died").unwrap();
+
+    let loaded = fixture.json(&["quickload", "ds3"]);
+    assert!(
+        loaded["restore"]["plan"]["restore_destination_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("01100001025e4c01")
+    );
+    assert_eq!(
+        fs::read(other_dir.join("DS30000.sl2")).unwrap(),
+        b"fake save"
+    );
+    assert_eq!(fs::read(fixture.save_file()).unwrap(), b"fake save");
+}
+
+#[test]
 fn quick_selection_flags_are_exclusive() {
     let fixture = Fixture::new();
     let output = fixture.run(&["quick", "ds3", "--older", "--newer"]);

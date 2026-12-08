@@ -132,6 +132,19 @@ impl Context {
         self.clock.now()
     }
 
+    /// The Steam account configured for `game_slug` (`[steam_ids]`), if any.
+    pub fn configured_steam_id64(&self, game_slug: &str) -> Option<&str> {
+        self.settings.steam_ids.get(game_slug).map(String::as_str)
+    }
+
+    /// The Steam account a request for `game_slug` acts on: `explicit` when
+    /// given, else the configured one.
+    pub(crate) fn steam_id64_for(&self, game_slug: &str, explicit: Option<&str>) -> Option<String> {
+        explicit
+            .or_else(|| self.configured_steam_id64(game_slug))
+            .map(str::to_string)
+    }
+
     pub fn game(&self, slug: &str) -> anyhow::Result<Game<'_>> {
         let Some(manifest) = self.manifests.iter().find(|manifest| manifest.slug == slug) else {
             let known = self

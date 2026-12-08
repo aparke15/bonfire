@@ -8,11 +8,12 @@
 
 use crate::{
     archive,
+    stable::FileContents,
+    store::{SnapshotId, sidecar},
     types::{SnapshotIntegrity, SnapshotSummary, SnapshotWarning},
 };
-use anyhow::{Context as _, bail};
+use anyhow::bail;
 use camino::{Utf8Path, Utf8PathBuf};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::{fs, io};
 
@@ -68,50 +69,30 @@ pub struct SnapshotMetadata {
 /// A snapshot that is complete enough to restore from.
 #[derive(Debug, Clone)]
 pub(crate) struct LoadedSnapshot {
+    pub dir: Utf8PathBuf,
     pub summary: SnapshotSummary,
     pub metadata: SnapshotMetadata,
     pub archive_path: Utf8PathBuf,
 }
 
-impl LoadedSnapshot {
-    pub fn verify_archive(&self) -> anyhow::Result<bool> {
-        Ok(archive::sha256_file(&self.archive_path)? == self.metadata.archive_sha256)
-    }
+/// Writes a complete snapshot into the empty directory `dir`: the payload
+/// first, then `metadata.json` last, with the payload's checksum filled in.
+/// Returns the metadata as written.
+pub(crate) fn write(
+    dir: &Utf8Path,
+    contents: &FileContents,
+    mut metadata: SnapshotMetadata,
+) -> anyhow::Result<SnapshotMetadata> {
+    let archive_path = dir.join(PAYLOAD_FILE);
+    archive::write(&archive_path, contents)?;
+    metadata.archive_sha256 = archive::sha256_file(&archive_path)?;
+    write_metadata(dir, &metadata)?;
+    Ok(metadata)
 }
 
-/// Creates a fresh, uniquely named snapshot directory for `game_slug`.
-pub(crate) fn create_snapshot_dir(
-    backup_root: &Utf8Path,
-    game_slug: &str,
-    now: DateTime<Utc>,
-) -> anyhow::Result<Utf8PathBuf> {
-    let game_dir = backup_root.join(game_slug);
-    fs::create_dir_all(&game_dir).with_context(|| format!("failed to create {game_dir}"))?;
-    let base = now.format("%Y%m%dT%H%M%S%.3fZ").to_string();
-    for attempt in 0..100 {
-        let name = if attempt == 0 {
-            base.clone()
-        } else {
-            // Zero-padded so names sort in creation order as strings.
-            format!("{base}-{attempt:02}")
-        };
-        let dir = game_dir.join(name);
-        match fs::create_dir(&dir) {
-            Ok(()) => return Ok(dir),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error).with_context(|| format!("failed to create {dir}")),
-        }
-    }
-    bail!("could not find a free snapshot directory name under {game_dir}")
-}
-
+/// Replaces the snapshot's `metadata.json` atomically.
 pub(crate) fn write_metadata(dir: &Utf8Path, metadata: &SnapshotMetadata) -> anyhow::Result<()> {
-    let path = dir.join(METADATA_FILE);
-    let partial = dir.join(format!("{METADATA_FILE}.partial"));
-    fs::write(&partial, serde_json::to_vec_pretty(metadata)?)
-        .with_context(|| format!("failed to write {partial}"))?;
-    fs::rename(&partial, &path).with_context(|| format!("failed to move {partial} into place"))?;
-    Ok(())
+    sidecar::write_json(&dir.join(METADATA_FILE), metadata)
 }
 
 fn read_metadata(dir: &Utf8Path) -> Result<SnapshotMetadata, SnapshotWarning> {
@@ -136,18 +117,11 @@ fn read_metadata(dir: &Utf8Path) -> Result<SnapshotMetadata, SnapshotWarning> {
     serde_json::from_value(value).map_err(|_| SnapshotWarning::InvalidMetadata)
 }
 
-/// `<game>/<timestamp>` for snapshots inside the backup root, otherwise the
-/// directory path.
-fn snapshot_id(backup_root: &Utf8Path, dir: &Utf8Path) -> String {
-    match dir.strip_prefix(backup_root) {
-        Ok(relative) if relative.components().count() == 2 => relative.as_str().replace('\\', "/"),
-        _ => dir.to_string(),
-    }
-}
-
-/// Summarizes a snapshot directory without hashing anything.
+/// Summarizes a snapshot directory without hashing anything. `id` is the
+/// snapshot's ID when it is in the backup root; a loose snapshot is
+/// identified by its directory path.
 pub(crate) fn summarize(
-    backup_root: &Utf8Path,
+    id: Option<&SnapshotId>,
     dir: &Utf8Path,
 ) -> (SnapshotSummary, Option<SnapshotMetadata>) {
     let mut warnings = Vec::new();
@@ -162,13 +136,16 @@ pub(crate) fn summarize(
     if archive_size.is_none() {
         warnings.push(SnapshotWarning::MissingArchive);
     }
-    let fallback_slug = dir
-        .parent()
-        .and_then(Utf8Path::file_name)
-        .unwrap_or("unknown");
+    let fallback_slug = match id {
+        Some(id) => id.game(),
+        None => dir
+            .parent()
+            .and_then(Utf8Path::file_name)
+            .unwrap_or("unknown"),
+    };
 
     let summary = SnapshotSummary {
-        id: snapshot_id(backup_root, dir),
+        id: id.map_or_else(|| dir.to_string(), ToString::to_string),
         dir: dir.to_string(),
         game_slug: metadata
             .as_ref()
@@ -190,146 +167,24 @@ pub(crate) fn summarize(
     (summary, metadata)
 }
 
-/// Lists snapshots in the backup root, newest first.
-pub(crate) fn list(
-    backup_root: &Utf8Path,
-    game_slug: Option<&str>,
-) -> anyhow::Result<Vec<SnapshotSummary>> {
-    Ok(list_with_metadata(backup_root, game_slug)?
-        .into_iter()
-        .map(|(summary, _)| summary)
-        .collect())
+/// Hashes the payload and compares it with the metadata.
+pub(crate) fn verify(
+    dir: &Utf8Path,
+    metadata: &SnapshotMetadata,
+) -> anyhow::Result<SnapshotIntegrity> {
+    Ok(
+        if archive::sha256_file(&dir.join(PAYLOAD_FILE))? == metadata.archive_sha256 {
+            SnapshotIntegrity::Verified
+        } else {
+            SnapshotIntegrity::Mismatch
+        },
+    )
 }
 
-/// Like [`list`], with each snapshot's metadata when it is readable.
-pub(crate) fn list_with_metadata(
-    backup_root: &Utf8Path,
-    game_slug: Option<&str>,
-) -> anyhow::Result<Vec<(SnapshotSummary, Option<SnapshotMetadata>)>> {
-    let mut snapshots = Vec::new();
-    for game_dir in subdirectories(backup_root)? {
-        if game_slug.is_some_and(|slug| game_dir.file_name() != Some(slug)) {
-            continue;
-        }
-        for dir in subdirectories(&game_dir)? {
-            let entry = summarize(backup_root, &dir);
-            if game_slug.is_none_or(|slug| entry.0.game_slug == slug) {
-                snapshots.push(entry);
-            }
-        }
-    }
-    // Directory names are timestamps, so the ID orders by creation time even
-    // for snapshots whose metadata is unreadable.
-    snapshots.sort_by(|left, right| right.0.id.cmp(&left.0.id));
-    Ok(snapshots)
-}
-
-/// The newest snapshot of `game_slug` in the backup root whose files are
-/// exactly `files` (same paths, sizes and hashes).
-pub(crate) fn find_matching(
-    backup_root: &Utf8Path,
-    game_slug: &str,
-    files: &[SnapshotFile],
-) -> anyhow::Result<Option<String>> {
-    Ok(list_with_metadata(backup_root, Some(game_slug))?
-        .into_iter()
-        .find(|(summary, metadata)| {
-            summary.archive_size.is_some()
-                && metadata.as_ref().is_some_and(|meta| meta.files == files)
-        })
-        .map(|(summary, _)| summary.id))
-}
-
-/// Rewrites a snapshot's label. An empty label removes it.
-pub(crate) fn set_label(
-    backup_root: &Utf8Path,
-    reference: &str,
-    label: Option<&str>,
-) -> anyhow::Result<(SnapshotSummary, SnapshotMetadata)> {
-    update_metadata(backup_root, reference, |metadata| {
-        metadata.label = label
-            .map(str::trim)
-            .filter(|label| !label.is_empty())
-            .map(str::to_string);
-    })
-}
-
-/// Loads a snapshot's metadata, applies `change` and writes it back.
-pub(crate) fn update_metadata(
-    backup_root: &Utf8Path,
-    reference: &str,
-    change: impl FnOnce(&mut SnapshotMetadata),
-) -> anyhow::Result<(SnapshotSummary, SnapshotMetadata)> {
-    let mut snapshot = load(backup_root, reference)?;
-    let dir = snapshot
-        .archive_path
-        .parent()
-        .context("snapshot archive has no parent directory")?
-        .to_path_buf();
-    change(&mut snapshot.metadata);
-    write_metadata(&dir, &snapshot.metadata)?;
-    let (summary, _) = summarize(backup_root, &dir);
-    Ok((summary, snapshot.metadata))
-}
-
-fn subdirectories(dir: &Utf8Path) -> anyhow::Result<Vec<Utf8PathBuf>> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error).with_context(|| format!("failed to read {dir}")),
-    };
-    let mut dirs = Vec::new();
-    for entry in entries {
-        let entry = entry?;
-        let name = entry.file_name();
-        if !entry.file_type()?.is_dir() || name.to_string_lossy().starts_with('.') {
-            continue;
-        }
-        if let Ok(path) = Utf8PathBuf::from_path_buf(entry.path()) {
-            dirs.push(path);
-        }
-    }
-    Ok(dirs)
-}
-
-/// Resolves a snapshot ID (`<game>/<timestamp>`, looked up in the backup root
-/// first) or a path to a snapshot directory, its `metadata.json` or its
-/// `payload.zip`.
-pub(crate) fn resolve_reference(
-    backup_root: &Utf8Path,
-    reference: &str,
-) -> anyhow::Result<Utf8PathBuf> {
-    if let Some((game, name)) = reference.split_once('/')
-        && !game.is_empty()
-        && !name.is_empty()
-        && !name.contains(['/', '\\'])
-        && !game.starts_with('.')
-        && !name.starts_with('.')
-    {
-        let dir = backup_root.join(game).join(name);
-        if dir.is_dir() {
-            return Ok(dir);
-        }
-    }
-
-    let path = Utf8PathBuf::from(reference);
-    if path.is_dir() {
-        return Ok(path);
-    }
-    if path.is_file() && matches!(path.file_name(), Some(METADATA_FILE | PAYLOAD_FILE)) {
-        return path
-            .parent()
-            .map(Utf8Path::to_path_buf)
-            .context("snapshot path has no parent");
-    }
-    bail!("snapshot not found: {reference} (not an ID in {backup_root} or a snapshot directory)")
-}
-
-/// Loads a snapshot for restoring; fails unless both metadata and archive
-/// are present and readable.
-pub(crate) fn load(backup_root: &Utf8Path, reference: &str) -> anyhow::Result<LoadedSnapshot> {
-    let dir = resolve_reference(backup_root, reference)?;
-    let (summary, metadata) = summarize(backup_root, &dir);
+/// Loads the snapshot in `dir` for restoring; fails unless both metadata
+/// and archive are present and readable.
+pub(crate) fn load(id: Option<&SnapshotId>, dir: &Utf8Path) -> anyhow::Result<LoadedSnapshot> {
+    let (summary, metadata) = summarize(id, dir);
     let Some(metadata) = metadata else {
         let reason = match summary.warnings.first() {
             Some(SnapshotWarning::MissingMetadata) => {
@@ -346,46 +201,28 @@ pub(crate) fn load(backup_root: &Utf8Path, reference: &str) -> anyhow::Result<Lo
         bail!("can't use snapshot {}: payload.zip is missing", summary.id);
     }
     Ok(LoadedSnapshot {
+        dir: dir.to_path_buf(),
         archive_path: dir.join(PAYLOAD_FILE),
         summary,
         metadata,
     })
 }
 
+/// The directory of a loose snapshot: `path` itself, or the directory of
+/// its `metadata.json` or `payload.zip`.
+pub(crate) fn loose_dir(path: &Utf8Path) -> Option<Utf8PathBuf> {
+    if path.is_dir() {
+        return Some(path.to_path_buf());
+    }
+    if path.is_file() && matches!(path.file_name(), Some(METADATA_FILE | PAYLOAD_FILE)) {
+        return path.parent().map(Utf8Path::to_path_buf);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn snapshot_dirs_are_unique_within_the_same_millisecond() {
-        let root = crate::test_support::temp_dir();
-        let now = Utc::now();
-        let first = create_snapshot_dir(&root, "ds3", now).unwrap();
-        let mut dirs = vec![first];
-        for _ in 0..11 {
-            dirs.push(create_snapshot_dir(&root, "ds3", now).unwrap());
-        }
-        assert!(dirs[1].as_str().ends_with("-01"));
-        // String order (which listing and quicksave stepping use) is
-        // creation order, past the tenth same-millisecond snapshot too.
-        let mut sorted = dirs.clone();
-        sorted.sort();
-        sorted.dedup();
-        assert_eq!(sorted, dirs);
-    }
-
-    #[test]
-    fn ids_are_relative_to_the_backup_root() {
-        let root = Utf8Path::new("/b");
-        assert_eq!(
-            snapshot_id(root, Utf8Path::new("/b/ds3/20000101T000000.000Z")),
-            "ds3/20000101T000000.000Z"
-        );
-        assert_eq!(
-            snapshot_id(root, Utf8Path::new("/elsewhere/snap")),
-            "/elsewhere/snap"
-        );
-    }
 
     #[test]
     fn unversioned_metadata_is_reported_not_parsed() {
@@ -398,7 +235,7 @@ mod tests {
         )
         .unwrap();
 
-        let (summary, metadata) = summarize(&root, &dir);
+        let (summary, metadata) = summarize(None, &dir);
         assert!(metadata.is_none());
         assert_eq!(
             summary.warnings,
@@ -409,26 +246,10 @@ mod tests {
         );
         assert_eq!(summary.game_slug, "ds3");
         assert!(
-            load(&root, "ds3/20000101T000000Z")
+            load(None, &dir)
                 .unwrap_err()
                 .to_string()
                 .contains("incompatible version")
-        );
-    }
-
-    #[test]
-    fn ids_are_resolved_in_the_backup_root_before_the_working_directory() {
-        let root = crate::test_support::temp_dir();
-        let dir = root.join("ds3/snap");
-        fs::create_dir_all(&dir).unwrap();
-        assert_eq!(resolve_reference(&root, "ds3/snap").unwrap(), dir);
-        assert_eq!(resolve_reference(&root, dir.as_str()).unwrap(), dir);
-        assert!(resolve_reference(&root, dir.join(METADATA_FILE).as_str()).is_err());
-        assert!(
-            resolve_reference(&root, "ds3/missing")
-                .unwrap_err()
-                .to_string()
-                .contains("snapshot not found")
         );
     }
 }

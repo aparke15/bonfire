@@ -7,12 +7,11 @@ use crate::{
     GameManifest,
     clock::{Clock, SystemClock},
     config::{self, Environment, Settings, SettingsOverrides},
-    load_manifests,
-    lock::BackupRootLock,
-    manifest,
+    load_manifests, manifest,
     process::{PlatformProcessProvider, ProcessProvider},
     stable::StableReadPolicy,
     steam::{self, SteamApp, SteamInstall},
+    store::{LockedSnapshotStore, SnapshotStore},
 };
 use anyhow::bail;
 use chrono::{DateTime, Utc};
@@ -150,8 +149,15 @@ impl Context {
         })
     }
 
-    pub(crate) fn lock_backup_root(&self) -> anyhow::Result<BackupRootLock> {
-        BackupRootLock::acquire(&self.settings.backup_root, LOCK_TIMEOUT)
+    /// Read access to the snapshots in the backup root.
+    pub(crate) fn snapshots(&self) -> SnapshotStore<'_> {
+        SnapshotStore::new(&self.settings.backup_root)
+    }
+
+    /// Locks the backup root for writing; the guard is the only way to
+    /// write snapshots.
+    pub(crate) fn lock_backup_root(&self) -> anyhow::Result<LockedSnapshotStore<'_>> {
+        LockedSnapshotStore::acquire(&self.settings.backup_root, LOCK_TIMEOUT)
     }
 }
 

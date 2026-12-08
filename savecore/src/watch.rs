@@ -23,9 +23,8 @@
 
 use crate::{
     api,
-    backup::{self, TEMP_PREFIX},
     context::Context,
-    process,
+    process, save_files,
     types::{AutoBackupRequest, AutoBackupResult},
 };
 use anyhow::Context as _;
@@ -119,9 +118,9 @@ impl AutoBackup {
     ) -> anyhow::Result<(Self, Receiver<AutoBackupEvent>)> {
         let game = ctx.game(game_slug)?;
         let steam_id64 = ctx.steam_id64_for(game_slug, options.steam_id64.as_deref());
-        let (source, _) = backup::resolve_source(&ctx, &game, steam_id64.as_deref())?;
+        let (source, _) = crate::take::resolve_source(&ctx, &game, steam_id64.as_deref())?;
         let save_dir = Utf8PathBuf::from(&source.path);
-        let patterns = backup::compile_patterns(&game.manifest.patterns);
+        let patterns = save_files::compile_patterns(&game.manifest.patterns);
         let manifest = game.manifest.clone();
 
         let (control, inbox) = mpsc::channel();
@@ -282,7 +281,7 @@ fn is_save_file(path: &Path, patterns: &[glob::Pattern]) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
-    !name.starts_with(TEMP_PREFIX) && backup::matches_any(patterns, name)
+    save_files::matches_any(patterns, name)
 }
 
 #[cfg(test)]

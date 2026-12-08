@@ -2,15 +2,16 @@
 //! takes a [`Context`]; nothing here prints or reads the environment.
 
 use crate::{
-    backup,
     context::Context,
     folders, process, quick, resolve, restore, retention,
     snapshot::{self, SnapshotKind},
-    store::{Location, LockedSnapshotStore, SnapshotId},
+    store::{Location, SnapshotId},
+    take::{self, Details, Source, Taken},
     trash,
     types::*,
 };
-use anyhow::Context as _;
+use anyhow::{Context as _, bail};
+use camino::Utf8Path;
 
 /// Lists the installed games: those whose Steam app is installed, and every
 /// game without a Steam app (say, one added by the manifest override file).
@@ -46,10 +47,35 @@ pub fn backup_game(ctx: &Context, request: &BackupRequest) -> anyhow::Result<Bac
         steam_id64: ctx.steam_id64_for(&request.game_slug, request.steam_id64.as_deref()),
         ..request.clone()
     };
-    let store = (!request.dry_run)
-        .then(|| ctx.lock_backup_root())
-        .transpose()?;
-    backup::backup(ctx, store.as_ref(), request)
+    let game = ctx.game(&request.game_slug)?;
+    let reading = take::read_save(
+        ctx,
+        game,
+        Source::Resolve {
+            steam_id64: request.steam_id64.clone(),
+        },
+    )?;
+    let details = Details {
+        label: request.label.clone(),
+        notes: request.notes.clone(),
+        folder: request.folder.clone(),
+    };
+    let now = ctx.now();
+    let out = request.out_dir.as_deref().map(Utf8Path::new);
+    match (request.dry_run, out) {
+        (true, Some(out)) => Ok(reading.preview_loose(out)),
+        (true, None) => reading.preview(&ctx.snapshots(), now),
+        (false, Some(out)) => reading.write_loose(out, request.kind, details, now),
+        (false, None) => {
+            let store = ctx.lock_backup_root()?;
+            match reading.take(&store, request.kind, details, now)? {
+                Taken::Created { backup, .. } => Ok(backup),
+                Taken::Unchanged { matches } => {
+                    bail!("the save files already match snapshot {matches}")
+                }
+            }
+        }
+    }
 }
 
 pub fn plan_restore(ctx: &Context, request: &RestoreRequest) -> anyhow::Result<RestorePlanResult> {
@@ -65,7 +91,7 @@ pub fn restore_game(
     dry_run: bool,
 ) -> anyhow::Result<RestoreResult> {
     let store = (!dry_run).then(|| ctx.lock_backup_root()).transpose()?;
-    restore_with(ctx, store.as_ref(), &with_configured_account(ctx, request))
+    restore::restore(ctx, store.as_ref(), &with_configured_account(ctx, request))
 }
 
 /// `request`, restoring into the configured Steam account when it names
@@ -85,66 +111,24 @@ fn with_configured_quick_account(ctx: &Context, request: &QuickRequest) -> Quick
     }
 }
 
-/// Restores with the backup-root lock `store`, or as a dry run without it.
-fn restore_with(
-    ctx: &Context,
-    store: Option<&LockedSnapshotStore<'_>>,
-    request: &RestoreRequest,
-) -> anyhow::Result<RestoreResult> {
-    let mut result = restore::restore(ctx, store, request)?;
-    if let Some(store) = store
-        && result.safety_backup.is_some()
-    {
-        result.pruned = prune_after_write(ctx, store, &request.game_slug, SnapshotKind::Safety)?;
-    }
-    Ok(result)
-}
-
-/// Applies retention to `kind` after a write. The write itself succeeded,
-/// so a failure says so.
-fn prune_after_write(
-    ctx: &Context,
-    store: &LockedSnapshotStore<'_>,
-    game_slug: &str,
-    kind: SnapshotKind,
-) -> anyhow::Result<Vec<String>> {
-    let settings = ctx.settings();
-    let removed = retention::prune(store, game_slug, &settings.retention, &[kind])
-        .context("the snapshot was written, but pruning old snapshots failed")?;
-    // Best effort: an old trash entry that can't be deleted now will be
-    // tried again next time.
-    let _ = trash::purge_expired(
-        store,
-        Some(game_slug),
-        settings.retention.trash_days,
-        ctx.now(),
-    );
-    Ok(removed.into_iter().map(|summary| summary.id).collect())
-}
-
 /// Snapshots the save files as a quicksave and makes it the current quick
 /// slot. Works while the game is running (the read waits for the files to
 /// settle). Older quicksaves beyond `[retention] quick` are pruned.
 pub fn quicksave(ctx: &Context, request: &QuickRequest) -> anyhow::Result<QuicksaveResult> {
     let request = &with_configured_quick_account(ctx, request);
     let store = ctx.lock_backup_root()?;
-    let backup = backup::backup(
+    let game = ctx.game(&request.game_slug)?;
+    let reading = take::read_save(
         ctx,
-        Some(&store),
-        &BackupRequest {
-            game_slug: request.game_slug.clone(),
+        game,
+        Source::Resolve {
             steam_id64: request.steam_id64.clone(),
-            kind: SnapshotKind::Quick,
-            ..Default::default()
         },
     )?;
-    let id = backup
-        .snapshot_id
-        .as_deref()
-        .context("quicksave was not written to the backup root")?;
-    quick::set_current(&store, &SnapshotId::parse(id)?)?;
-    let pruned = prune_after_write(ctx, &store, &request.game_slug, SnapshotKind::Quick)?;
-    Ok(QuicksaveResult { backup, pruned })
+    match reading.take(&store, SnapshotKind::Quick, Details::default(), ctx.now())? {
+        Taken::Created { backup, pruned } => Ok(QuicksaveResult { backup, pruned }),
+        Taken::Unchanged { .. } => unreachable!("quicksaves are always written"),
+    }
 }
 
 /// Restores the current quick slot. Allowed while the game is running: at
@@ -166,7 +150,7 @@ pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quickl
         format!("the current quicksave {snapshot_id} can't be used; quicksave or select another")
     })?;
     let snapshot_id = snapshot_id.to_string();
-    let restore = restore_with(
+    let restore = restore::restore(
         ctx,
         Some(&store),
         &RestoreRequest {
@@ -221,34 +205,27 @@ pub fn auto_backup(ctx: &Context, request: &AutoBackupRequest) -> anyhow::Result
     };
     let game = ctx.game(&request.game_slug)?;
     let store = ctx.lock_backup_root()?;
-    let (source, candidates) = backup::resolve_source(ctx, &game, request.steam_id64.as_deref())?;
-    let current = backup::read_current(ctx, &game, &source)?;
-    if let Some(id) = store.find_matching(&request.game_slug, &current.files)? {
-        return Ok(AutoBackupResult {
-            snapshot: None,
-            unchanged_since: Some(id.to_string()),
-            pruned: Vec::new(),
-        });
-    }
-    let snapshot = backup::write_snapshot(
+    let reading = take::read_save(
         ctx,
-        Some(&store),
-        &game,
-        &source,
-        &candidates,
-        &BackupRequest {
-            game_slug: request.game_slug.clone(),
-            kind: SnapshotKind::Auto,
-            ..Default::default()
+        game,
+        Source::Resolve {
+            steam_id64: request.steam_id64.clone(),
         },
-        current,
     )?;
-    let pruned = prune_after_write(ctx, &store, &request.game_slug, SnapshotKind::Auto)?;
-    Ok(AutoBackupResult {
-        snapshot: Some(snapshot),
-        unchanged_since: None,
-        pruned,
-    })
+    Ok(
+        match reading.take(&store, SnapshotKind::Auto, Details::default(), ctx.now())? {
+            Taken::Created { backup, pruned } => AutoBackupResult {
+                snapshot: Some(backup),
+                unchanged_since: None,
+                pruned,
+            },
+            Taken::Unchanged { matches } => AutoBackupResult {
+                snapshot: None,
+                unchanged_since: Some(matches.to_string()),
+                pruned: Vec::new(),
+            },
+        },
+    )
 }
 
 /// Applies `[retention]` to every automatic kind, for one game or all.

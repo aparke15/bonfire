@@ -8,7 +8,7 @@
 //! (compared by SHA-256). If that doesn't happen within
 //! [`StableReadPolicy::timeout`], the read fails. Save formats are not parsed.
 
-use crate::{archive, backup, snapshot::SnapshotFile};
+use crate::{archive, save_files, snapshot::SnapshotFile};
 use anyhow::{Context as _, anyhow};
 use camino::Utf8Path;
 use std::{
@@ -80,7 +80,7 @@ type FileStamp = (String, u64, Option<SystemTime>);
 /// One attempt: `None` when a file changed size or modification time while
 /// it was being read, or files appeared or disappeared.
 fn read_once(dir: &Utf8Path, patterns: &[String]) -> anyhow::Result<Option<FileContents>> {
-    let names = backup::list_save_files(dir, patterns)?;
+    let names = save_files::list_save_files(dir, patterns)?;
     let before = stamps(dir, &names)?;
     let contents = names
         .iter()
@@ -90,7 +90,7 @@ fn read_once(dir: &Utf8Path, patterns: &[String]) -> anyhow::Result<Option<FileC
             Ok((relative.clone(), bytes))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let unchanged = backup::list_save_files(dir, patterns)? == names
+    let unchanged = save_files::list_save_files(dir, patterns)? == names
         && stamps(dir, &names)? == before
         && contents
             .iter()

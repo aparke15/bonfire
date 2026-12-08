@@ -10,11 +10,12 @@
 
 use crate::{
     archive,
-    backup::{self, TEMP_PREFIX},
     context::{Context, Game},
     process, resolve,
+    save_files::{self, TEMP_PREFIX},
     snapshot::{self, LoadedSnapshot, SnapshotKind, SnapshotMetadata},
     store::LockedSnapshotStore,
+    take::{self, Details, Source, Taken},
     types::*,
 };
 use anyhow::{Context as _, bail};
@@ -55,10 +56,10 @@ fn plan_inner<'a>(ctx: &'a Context, request: &RestoreRequest) -> anyhow::Result<
         warnings.push(RestorePlanWarning::SnapshotIntegrityMismatch);
     }
 
-    let patterns = backup::compile_patterns(&manifest.patterns);
+    let patterns = save_files::compile_patterns(&manifest.patterns);
     let (save_entries, skipped): (Vec<_>, Vec<_>) = archive::inventory(&snapshot.archive_path)?
         .into_iter()
-        .partition(|entry| backup::matches_any(&patterns, file_name(&entry.path)));
+        .partition(|entry| save_files::matches_any(&patterns, file_name(&entry.path)));
     if snapshot.metadata.game_slug != manifest.slug || save_entries.is_empty() {
         warnings.push(RestorePlanWarning::SnapshotAppearsIncompatible);
     }
@@ -108,7 +109,9 @@ fn plan_inner<'a>(ctx: &'a Context, request: &RestoreRequest) -> anyhow::Result<
         })
         .collect::<Vec<_>>();
     let safety_backup_planned = match &destination {
-        Some(dir) if target_exists => !backup::list_save_files(dir, &manifest.patterns)?.is_empty(),
+        Some(dir) if target_exists => {
+            !save_files::list_save_files(dir, &manifest.patterns)?.is_empty()
+        }
         _ => false,
     };
     let activity_warnings = process::activity_warnings(manifest, ctx.processes())?;
@@ -229,35 +232,38 @@ pub(crate) fn restore(
 
     // Keep the current save unless a snapshot already holds exactly these
     // files (pressing quickload twice, restoring right after a quicksave).
+    // Checking the snapshot being restored covers loose snapshots, which
+    // `take` can't see; `take` checks the store. Retention runs here, before
+    // the restore is applied; the new safety snapshot is the newest, so it
+    // is never the one removed.
     let mut safety_backup = None;
     let mut current_save_matches = None;
+    let mut pruned = Vec::new();
     if plan.safety_backup_planned {
-        let current = backup::read_current(ctx, &game, &target)?;
-        current_save_matches = if snapshot.metadata.files == current.files {
-            Some(plan.snapshot.id.clone())
+        let reading = take::read_save(
+            ctx,
+            game,
+            Source::Target(target.clone(), plan.resolved_candidates.clone()),
+        )?;
+        if reading.files() == snapshot.metadata.files {
+            current_save_matches = Some(plan.snapshot.id.clone());
         } else {
-            store
-                .find_matching(&game.manifest.slug, &current.files)?
-                .map(|id| id.to_string())
-        };
-        if current_save_matches.is_none() {
-            let request = BackupRequest {
-                game_slug: game.manifest.slug.clone(),
-                kind: SnapshotKind::Safety,
+            let details = Details {
                 // Notes, not a label: labels are the user's, and labeled
                 // snapshots are kept forever.
                 notes: Some(format!("{SAFETY_NOTE_PREFIX}{}", plan.snapshot.id)),
                 ..Default::default()
             };
-            safety_backup = Some(backup::write_snapshot(
-                ctx,
-                Some(store),
-                &game,
-                &target,
-                &plan.resolved_candidates,
-                &request,
-                current,
-            )?);
+            match reading.take(store, SnapshotKind::Safety, details, ctx.now())? {
+                Taken::Created {
+                    backup,
+                    pruned: removed,
+                } => {
+                    safety_backup = Some(backup);
+                    pruned = removed;
+                }
+                Taken::Unchanged { matches } => current_save_matches = Some(matches.to_string()),
+            }
         }
     }
 
@@ -274,7 +280,7 @@ pub(crate) fn restore(
         plan,
         safety_backup,
         current_save_matches,
-        pruned: Vec::new(),
+        pruned,
     })
 }
 

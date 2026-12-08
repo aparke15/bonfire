@@ -14,7 +14,7 @@ use savecore::{
     types::{
         ActivityWarning, DetectGame, EffectiveSettingsResult, ListFoldersResult, QuickSelection,
         QuickSlotsResult, RestorePlanResult, RestorePlanWarning, ShowSnapshotResult,
-        SnapshotIntegrity, SnapshotSummary, TrashEntry,
+        SnapshotFilter, SnapshotIntegrity, SnapshotSummary, TrashEntry,
     },
 };
 use std::{
@@ -88,12 +88,13 @@ pub enum FolderView {
 
 impl FolderView {
     pub fn shows(&self, snapshot: &SnapshotSummary) -> bool {
-        match self {
-            Self::All => true,
-            Self::Unfiled => snapshot.folder.is_none(),
-            Self::Folder(name) => snapshot.folder.as_deref() == Some(name.as_str()),
-            Self::Trash => false,
-        }
+        let filter = match self {
+            Self::All => SnapshotFilter::All,
+            Self::Unfiled => SnapshotFilter::Unfiled,
+            Self::Folder(name) => SnapshotFilter::Folder(name.clone()),
+            Self::Trash => return false,
+        };
+        filter.matches(snapshot)
     }
 }
 
@@ -368,13 +369,7 @@ impl SaveUiApp {
                 }
                 Done::Backup { game, result } => match result {
                     Ok(backup) => {
-                        self.status = format!(
-                            "Backed up {game} as {}",
-                            backup
-                                .snapshot_id
-                                .as_deref()
-                                .unwrap_or(&backup.snapshot_dir)
-                        );
+                        self.status = format!("Backed up {game} as {}", backup.display_id());
                         self.deps.hub.log(LogLevel::Info, self.status.clone());
                         self.backup_label.clear();
                         self.reload_snapshots();

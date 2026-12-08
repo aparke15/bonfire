@@ -313,11 +313,10 @@ impl Worker {
         match action {
             QuickAction::Quicksave => {
                 let result = api::quicksave(&ctx, &request)?;
-                let id = result
-                    .backup
-                    .snapshot_id
-                    .unwrap_or(result.backup.snapshot_dir);
-                Ok(format!("{name}: quicksaved ({id})"))
+                Ok(format!(
+                    "{name}: quicksaved ({})",
+                    result.backup.display_id()
+                ))
             }
             QuickAction::Quickload => {
                 let result = api::quickload(&ctx, &request)?;
@@ -476,10 +475,7 @@ impl Worker {
                     }
                     AutoBackupEvent::Backup { trigger, result } => {
                         if let Some(snapshot) = &result.snapshot {
-                            let id = snapshot
-                                .snapshot_id
-                                .as_deref()
-                                .unwrap_or(&snapshot.snapshot_dir);
+                            let id = snapshot.display_id();
                             let why = match trigger {
                                 AutoTrigger::Started => "on start",
                                 AutoTrigger::SaveChanged => "save changed",

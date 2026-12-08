@@ -148,27 +148,30 @@ pub(crate) fn restore(backup_root: &Utf8Path, id: &str) -> anyhow::Result<Snapsh
 }
 
 /// Permanently deletes trashed snapshots: the given IDs, or everything in
-/// the trash of one game or all. Returns the IDs deleted.
+/// the trash of one game or all. Returns the IDs deleted, most recently
+/// trashed first; a dry run returns them without deleting anything.
 pub(crate) fn delete_forever(
     backup_root: &Utf8Path,
     game_slug: Option<&str>,
     ids: Option<&[String]>,
+    dry_run: bool,
 ) -> anyhow::Result<Vec<String>> {
-    let entries = list(backup_root, game_slug, 0)?;
-    let mut deleted = Vec::new();
-    for entry in entries {
-        if ids.is_some_and(|ids| !ids.contains(&entry.summary.id)) {
-            continue;
-        }
-        remove_trashed(backup_root, &entry.summary.id)?;
-        deleted.push(entry.summary.id);
-    }
+    let selected = list(backup_root, game_slug, 0)?
+        .into_iter()
+        .map(|entry| entry.summary.id)
+        .filter(|id| ids.is_none_or(|ids| ids.contains(id)))
+        .collect::<Vec<_>>();
     if let Some(ids) = ids
-        && let Some(missing) = ids.iter().find(|id| !deleted.contains(id))
+        && let Some(missing) = ids.iter().find(|id| !selected.contains(id))
     {
         bail!("{missing} is not in the trash");
     }
-    Ok(deleted)
+    if !dry_run {
+        for id in &selected {
+            remove_trashed(backup_root, id)?;
+        }
+    }
+    Ok(selected)
 }
 
 /// Deletes trash older than `trash_days` (0 keeps it forever). Entries

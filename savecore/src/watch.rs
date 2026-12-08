@@ -336,12 +336,16 @@ mod tests {
     }
 
     fn kinds(fixture: &Fixture) -> Vec<Option<SnapshotKind>> {
-        api::list_snapshots(&fixture.ctx(), Some("ds3"))
-            .unwrap()
-            .snapshots
-            .iter()
-            .map(|snapshot| snapshot.kind)
-            .collect()
+        api::list_snapshots(
+            &fixture.ctx(),
+            Some("ds3"),
+            &crate::types::SnapshotFilter::All,
+        )
+        .unwrap()
+        .snapshots
+        .iter()
+        .map(|snapshot| snapshot.kind)
+        .collect()
     }
 
     #[test]

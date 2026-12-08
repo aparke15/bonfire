@@ -5,7 +5,7 @@ use savecore::{
     Context, SettingsOverrides, api,
     types::{
         ActivityWarning, AutoBackupResult, BackupRequest, QuickRequest, QuickSelection,
-        RestorePlanWarning, RestoreRequest, RestoreResult, SnapshotSummary,
+        RestorePlanWarning, RestoreRequest, RestoreResult, SnapshotFilter, SnapshotSummary,
     },
     watch::{AutoBackup, AutoBackupEvent, AutoBackupOptions, AutoTrigger},
 };
@@ -292,13 +292,7 @@ fn run(cli: Cli) -> Result<()> {
             } else {
                 "created"
             };
-            println!(
-                "{verb} snapshot {}",
-                result
-                    .snapshot_id
-                    .as_deref()
-                    .unwrap_or(&result.snapshot_dir)
-            );
+            println!("{verb} snapshot {}", result.display_id());
             println!("from: {}", result.source_save_path);
             for file in &result.files {
                 println!("  {} ({} bytes)", file.path, file.size);
@@ -486,17 +480,12 @@ fn run(cli: Cli) -> Result<()> {
             folder,
             unfiled,
         } => {
-            let mut result = api::list_snapshots(&ctx, game_slug.as_deref())?;
-            if let Some(folder) = &folder {
-                let folder = folder.trim().to_lowercase();
-                result.snapshots.retain(|snapshot| {
-                    snapshot.folder.as_deref().map(str::to_lowercase) == Some(folder.clone())
-                });
-            } else if unfiled {
-                result
-                    .snapshots
-                    .retain(|snapshot| snapshot.folder.is_none());
-            }
+            let filter = match folder {
+                Some(folder) => SnapshotFilter::Folder(folder),
+                None if unfiled => SnapshotFilter::Unfiled,
+                None => SnapshotFilter::All,
+            };
+            let result = api::list_snapshots(&ctx, game_slug.as_deref(), &filter)?;
             if json {
                 return print_json(&result);
             }
@@ -555,38 +544,24 @@ fn run(cli: Cli) -> Result<()> {
             yes,
         }) => {
             let ids = (!ids.is_empty()).then_some(ids);
-            if !yes {
-                let entries = api::list_trash(&ctx, game_slug.as_deref())?.entries;
-                let doomed = entries
-                    .iter()
-                    .filter(|entry| {
-                        ids.as_ref()
-                            .is_none_or(|ids| ids.contains(&entry.summary.id))
-                    })
-                    .map(|entry| entry.summary.id.clone())
-                    .collect::<Vec<_>>();
-                if json {
-                    return print_json(
-                        &serde_json::json!({ "dry_run": true, "would_delete": doomed }),
-                    );
-                }
-                if doomed.is_empty() {
+            let result = api::empty_trash(&ctx, game_slug.as_deref(), ids.as_deref(), !yes)?;
+            if json {
+                return print_json(&result);
+            }
+            if result.dry_run {
+                if result.ids.is_empty() {
                     println!("nothing to delete");
                 }
-                for id in &doomed {
+                for id in &result.ids {
                     println!("would delete for good: {id}");
                 }
                 println!("nothing was deleted; add --yes to delete these permanently");
                 return Ok(());
             }
-            let deleted = api::empty_trash(&ctx, game_slug.as_deref(), ids.as_deref())?;
-            if json {
-                return print_json(&serde_json::json!({ "dry_run": false, "deleted": deleted }));
-            }
-            if deleted.is_empty() {
+            if result.ids.is_empty() {
                 println!("the trash was already empty");
             }
-            for id in &deleted {
+            for id in &result.ids {
                 println!("deleted for good: {id}");
             }
         }
@@ -601,29 +576,32 @@ fn run(cli: Cli) -> Result<()> {
             println!("(unfiled: {} snapshot(s))", result.unfiled_count);
         }
         Cmd::Folder(FolderCmd::Create { game_slug, name }) => {
-            let name = api::create_folder(&ctx, &game_slug, &name)?;
+            let result = api::create_folder(&ctx, &game_slug, &name)?;
             if json {
-                return print_json(&serde_json::json!({ "folder": name }));
+                return print_json(&result);
             }
-            println!("folder \"{name}\" is ready");
+            println!("folder \"{}\" is ready", result.folder);
         }
         Cmd::Folder(FolderCmd::Rename {
             game_slug,
             from,
             to,
         }) => {
-            let name = api::rename_folder(&ctx, &game_slug, &from, &to)?;
+            let result = api::rename_folder(&ctx, &game_slug, &from, &to)?;
             if json {
-                return print_json(&serde_json::json!({ "folder": name }));
+                return print_json(&result);
             }
-            println!("renamed \"{from}\" to \"{name}\"");
+            println!("renamed \"{from}\" to \"{}\"", result.folder);
         }
         Cmd::Folder(FolderCmd::Remove { game_slug, name }) => {
-            let unfiled = api::remove_folder(&ctx, &game_slug, &name)?;
+            let result = api::remove_folder(&ctx, &game_slug, &name)?;
             if json {
-                return print_json(&serde_json::json!({ "unfiled": unfiled }));
+                return print_json(&result);
             }
-            println!("removed \"{name}\"; {unfiled} snapshot(s) are now unfiled");
+            println!(
+                "removed \"{name}\"; {} snapshot(s) are now unfiled",
+                result.unfiled
+            );
         }
         Cmd::Move { snapshot, folder } => {
             let result = api::move_snapshot(&ctx, &snapshot, folder.as_deref())?;
@@ -736,13 +714,7 @@ fn print_restore(result: &RestoreResult) {
         plan.restore_destination_path.as_deref().unwrap_or("?")
     );
     if let Some(backup) = &result.safety_backup {
-        println!(
-            "previous save kept as {}",
-            backup
-                .snapshot_id
-                .as_deref()
-                .unwrap_or(&backup.snapshot_dir)
-        );
+        println!("previous save kept as {}", backup.display_id());
     } else if let Some(id) = &result.current_save_matches {
         println!("previous save was already in {id}");
     }

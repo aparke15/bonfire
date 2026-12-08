@@ -8,7 +8,7 @@ use savecore::{
     types::{
         BackupRequest, BackupResult, DetectGamesResult, EffectiveSettingsResult, ListFoldersResult,
         QuickSelection, QuickSlotsResult, RestorePlanResult, RestoreRequest, RestoreResult,
-        ShowSnapshotResult, SnapshotSummary, TrashEntry,
+        ShowSnapshotResult, SnapshotFilter, SnapshotSummary, TrashEntry,
     },
 };
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -194,7 +194,7 @@ fn run(job: Job) -> Done {
         })),
         Job::Snapshots { game } => Done::Snapshots {
             result: ctx.and_then(|ctx| {
-                let snapshots = api::list_snapshots(&ctx, Some(&game))
+                let snapshots = api::list_snapshots(&ctx, Some(&game), &SnapshotFilter::All)
                     .map_err(text)?
                     .snapshots;
                 let quick = api::quick_slots(&ctx, &game).map_err(text)?;
@@ -263,15 +263,15 @@ fn organize(ctx: &Context, game: &str, action: Organize) -> anyhow::Result<Strin
         Organize::CreateFolder { name } => {
             format!(
                 "Folder \"{}\" is ready",
-                api::create_folder(ctx, game, &name)?
+                api::create_folder(ctx, game, &name)?.folder
             )
         }
         Organize::RenameFolder { from, to } => {
-            let name = api::rename_folder(ctx, game, &from, &to)?;
+            let name = api::rename_folder(ctx, game, &from, &to)?.folder;
             format!("Renamed folder \"{from}\" to \"{name}\"")
         }
         Organize::RemoveFolder { name } => {
-            let unfiled = api::remove_folder(ctx, game, &name)?;
+            let unfiled = api::remove_folder(ctx, game, &name)?.unfiled;
             format!("Removed folder \"{name}\"; {unfiled} snapshot(s) are now unfiled")
         }
         Organize::Move { id, folder } => {
@@ -290,8 +290,8 @@ fn organize(ctx: &Context, game: &str, action: Organize) -> anyhow::Result<Strin
             format!("Restored {id} from the trash")
         }
         Organize::DeleteForever { ids } => {
-            let deleted = api::empty_trash(ctx, Some(game), ids.as_deref())?;
-            format!("Deleted {} snapshot(s) for good", deleted.len())
+            let deleted = api::empty_trash(ctx, Some(game), ids.as_deref(), false)?;
+            format!("Deleted {} snapshot(s) for good", deleted.ids.len())
         }
     })
 }

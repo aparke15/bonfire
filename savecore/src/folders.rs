@@ -73,6 +73,12 @@ fn write(backup_root: &Utf8Path, game_slug: &str, folders: &[String]) -> anyhow:
     fs::rename(&partial, &path).with_context(|| format!("failed to move {partial} into place"))
 }
 
+/// Whether two folder names are the same folder: names ignore letter case
+/// and surrounding spaces.
+pub fn same_name(left: &str, right: &str) -> bool {
+    left.trim().to_lowercase() == right.trim().to_lowercase()
+}
+
 fn position(folders: &[String], name: &str) -> Option<usize> {
     folders
         .iter()

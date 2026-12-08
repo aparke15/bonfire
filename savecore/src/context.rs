@@ -172,7 +172,7 @@ mod tests {
     use std::fs;
 
     fn load(fixture: &Fixture) -> anyhow::Result<Context> {
-        Context::load_with(SettingsOverrides::default(), &fixture.env())
+        Context::load_with(SettingsOverrides::default(), &fixture.environment())
     }
 
     fn write_override(fixture: &Fixture, json: &str) {

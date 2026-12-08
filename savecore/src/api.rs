@@ -435,11 +435,7 @@ pub fn check_game_activity(
     process::check_game_activity(ctx.manifests(), game_slug, ctx.processes())
 }
 
-// The fixture lays saves out the way Proton does. On Windows the manifests
-// resolve through the real %APPDATA% instead, which these tests must never
-// read or write, so they run on Linux (and other Unix) only until the
-// platform environment can be injected through `Context`.
-#[cfg(all(test, not(windows)))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
@@ -540,11 +536,7 @@ mod tests {
     fn backup_uses_secondary_steam_library() {
         let fixture = Fixture::ds3_in_secondary_library();
         let result = backup(&fixture);
-        assert!(
-            result
-                .source_save_path
-                .starts_with(fixture.save_dir.as_str())
-        );
+        assert!(camino::Utf8Path::new(&result.source_save_path).starts_with(&fixture.save_dir));
     }
 
     #[test]
@@ -621,8 +613,10 @@ mod tests {
             }]
         );
         assert_eq!(
-            plan.restore_destination_path.as_deref(),
-            Some(fixture.save_dir.as_str())
+            plan.restore_destination_path
+                .as_deref()
+                .map(camino::Utf8Path::new),
+            Some(fixture.save_dir.as_path())
         );
         assert!(plan.safety_backup_planned);
     }
@@ -1016,10 +1010,8 @@ mod tests {
         let fixture = Fixture::ds3();
         let settings = effective_settings(&fixture.ctx());
         assert_eq!(settings.backup_root, fixture.backup_root.to_string());
-        assert_eq!(
-            settings.steam_root_override.as_deref(),
-            Some(fixture.steam_root.as_str())
-        );
+        // The fixture's Steam root is a default root, not an override.
+        assert_eq!(settings.steam_root_override, None);
         assert!(!settings.config_loaded);
         assert_eq!(settings.retention, crate::config::Retention::default());
     }

@@ -13,12 +13,17 @@
 //!   found by name; with one, it is converted to the template's spelling.
 //!   Candidates always report the account as a decimal SteamID64.
 //! - On Windows, `%VAR%` environment variables (plus `%Documents%`), and `~`
-//!   everywhere.
+//!   everywhere. Both come from the [`Environment`], never the process.
 //!
-//! Templates use `/`. Resolved paths use the platform's separators, with
+//! Templates use `/`. Resolved paths use the host's separators, with
 //! doubled separators collapsed (see [`native_separators`]).
 
-use crate::{GameManifest, steam::SteamApp, types::ResolvedSaveCandidate};
+use crate::{
+    GameManifest,
+    config::{Environment, Os},
+    steam::SteamApp,
+    types::ResolvedSaveCandidate,
+};
 use anyhow::bail;
 use camino::Utf8PathBuf;
 use glob::Pattern;
@@ -111,71 +116,49 @@ struct SteamAccountDir {
     steam_id64: u64,
 }
 
-fn expand_for_platform(
-    template: &str,
-    vars: &HashMap<&str, String>,
-    platform: &str,
-    env_vars: &HashMap<String, String>,
-) -> Utf8PathBuf {
+fn expand(template: &str, vars: &HashMap<&str, String>, env: &Environment) -> Utf8PathBuf {
     let mut s = template.to_string();
 
     for (k, v) in vars {
         s = s.replace(&format!("{{{}}}", k), v);
     }
 
-    if platform == "windows" {
-        s = expand_windows_env_vars(&s, env_vars);
+    if env.os == Os::Windows {
+        s = expand_windows_env_vars(&s, env);
     }
 
     // `~` only: `$VAR` expansion would turn a literal `$` in a path into an
     // error, and Windows `%VAR%` is handled above.
-    Utf8PathBuf::from(shellexpand::tilde(&s).to_string())
+    Utf8PathBuf::from(env.expand_tilde(&s))
 }
 
+/// The save directories `manifest` may use on `env`'s OS, one per template
+/// and Steam account.
 pub fn resolve_save_candidates(
     manifest: &GameManifest,
     steam_app: Option<&SteamApp>,
     steam_id64: Option<&str>,
-) -> anyhow::Result<Vec<ResolvedSaveCandidate>> {
-    resolve_save_candidates_for_platform(
-        manifest,
-        steam_app,
-        steam_id64,
-        current_platform(),
-        &platform_env_vars(),
-    )
-}
-
-fn resolve_save_candidates_for_platform(
-    manifest: &GameManifest,
-    steam_app: Option<&SteamApp>,
-    steam_id64: Option<&str>,
-    platform: &str,
-    env_vars: &HashMap<String, String>,
+    env: &Environment,
 ) -> anyhow::Result<Vec<ResolvedSaveCandidate>> {
     let steam_id64 = steam_id64.map(parse_steam_id64).transpose()?;
-    let templates = platform_save_locations_for(manifest, platform);
     let mut candidates = Vec::new();
 
-    for template in templates {
+    for template in save_locations_for(manifest, env.os) {
         let Some(template) = template_with_steam_app(template, steam_app) else {
             continue;
         };
-        let expanded_template = expand_for_platform(&template, &HashMap::new(), platform, env_vars);
+        let expanded_template = expand(&template, &HashMap::new(), env);
         let accounts = steam_accounts_for_template(expanded_template.as_str(), steam_id64)?;
 
         if accounts.is_empty() {
-            candidates.push(candidate_from_template_for_platform(
-                manifest, &template, None, platform, env_vars,
-            ));
+            candidates.push(candidate_from_template(manifest, &template, None, env));
         } else {
             for account in &accounts {
-                candidates.push(candidate_from_template_for_platform(
+                candidates.push(candidate_from_template(
                     manifest,
                     &template,
                     Some(account),
-                    platform,
-                    env_vars,
+                    env,
                 ));
             }
         }
@@ -225,10 +208,10 @@ pub fn select_best_candidate(
         })
 }
 
-fn platform_save_locations_for<'a>(manifest: &'a GameManifest, platform: &str) -> &'a [String] {
-    match platform {
-        "windows" => &manifest.save_locations.windows,
-        _ => &manifest.save_locations.linux,
+fn save_locations_for(manifest: &GameManifest, os: Os) -> &[String] {
+    match os {
+        Os::Windows => &manifest.save_locations.windows,
+        Os::Linux => &manifest.save_locations.linux,
     }
 }
 
@@ -256,18 +239,19 @@ fn steam_accounts_for_template(
     Ok(vec![account])
 }
 
-fn candidate_from_template_for_platform(
+fn candidate_from_template(
     manifest: &GameManifest,
     template: &str,
     account: Option<&SteamAccountDir>,
-    platform: &str,
-    env_vars: &HashMap<String, String>,
+    env: &Environment,
 ) -> ResolvedSaveCandidate {
     let vars = account
         .map(|account| HashMap::from([(account.token.name(), account.dir_name.clone())]))
         .unwrap_or_default();
+    // Separators follow the filesystem the path is used on, which is the
+    // host's even when `env` describes another OS in a test.
     let path = Utf8PathBuf::from(native_separators(
-        expand_for_platform(template, &vars, platform, env_vars).as_str(),
+        expand(template, &vars, env).as_str(),
         cfg!(windows),
     ));
     let exists = path.is_dir();
@@ -286,22 +270,7 @@ fn candidate_from_template_for_platform(
     }
 }
 
-fn platform_env_vars() -> HashMap<String, String> {
-    let mut vars: HashMap<String, String> = std::env::vars().collect();
-    // `%Documents%` is not a real variable. Ask the OS for the folder (the
-    // Known Folder on Windows), which follows OneDrive and other
-    // redirection; `%USERPROFILE%/Documents` is only the fallback.
-    if let Some(documents) = directories::UserDirs::new().and_then(|dirs| {
-        dirs.document_dir()
-            .and_then(|dir| dir.to_str())
-            .map(str::to_owned)
-    }) {
-        vars.entry("Documents".into()).or_insert(documents);
-    }
-    vars
-}
-
-fn expand_windows_env_vars(template: &str, env_vars: &HashMap<String, String>) -> String {
+fn expand_windows_env_vars(template: &str, env: &Environment) -> String {
     let mut output = String::new();
     let mut remainder = template;
 
@@ -314,7 +283,7 @@ fn expand_windows_env_vars(template: &str, env_vars: &HashMap<String, String>) -
         };
 
         let name = &after_start[..end];
-        if let Some(value) = windows_env_value(name, env_vars) {
+        if let Some(value) = windows_env_value(name, env) {
             output.push_str(&value);
         } else {
             output.push('%');
@@ -328,25 +297,23 @@ fn expand_windows_env_vars(template: &str, env_vars: &HashMap<String, String>) -
     output
 }
 
-fn windows_env_value(name: &str, env_vars: &HashMap<String, String>) -> Option<String> {
-    let value = env_vars
-        .iter()
-        .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then(|| value.clone()));
-
-    if value.is_some() {
-        return value;
+fn windows_env_value(name: &str, env: &Environment) -> Option<String> {
+    if let Some(value) = env.var(name) {
+        return Some(value.to_string());
     }
-
+    // `%Documents%` is not a real variable: use the known folder, which
+    // follows OneDrive and other redirection, and fall back to
+    // `%USERPROFILE%/Documents`.
     if name.eq_ignore_ascii_case("documents") {
-        return env_vars
-            .iter()
-            .find_map(|(key, value)| {
-                key.eq_ignore_ascii_case("USERPROFILE")
-                    .then(|| value.clone())
-            })
-            .map(|profile| format!("{profile}/Documents"));
+        return env
+            .documents_dir
+            .as_ref()
+            .map(ToString::to_string)
+            .or_else(|| {
+                env.var("USERPROFILE")
+                    .map(|profile| format!("{profile}/Documents"))
+            });
     }
-
     None
 }
 
@@ -359,7 +326,7 @@ fn infer_steam_account_dirs(
     let Some((prefix, suffix)) = template.split_once(token.placeholder()) else {
         bail!("template does not contain {}", token.placeholder());
     };
-    let parent = Utf8PathBuf::from(shellexpand::tilde(prefix.trim_end_matches('/')).to_string());
+    let parent = Utf8PathBuf::from(prefix.trim_end_matches('/'));
 
     if !parent.is_dir() {
         return Ok(Vec::new());
@@ -430,51 +397,58 @@ pub fn is_steam_id64_dir_name(name: &str) -> bool {
     name.len() == 17 && name.chars().all(|c| c.is_ascii_digit())
 }
 
-pub fn current_platform() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "windows"
-    } else {
-        "linux"
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use camino::Utf8Path;
     use std::{fs, time::SystemTime};
 
+    fn env_for(os: Os, vars: &[(&str, &str)]) -> Environment {
+        Environment {
+            os,
+            vars: vars
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn windows_env(vars: &[(&str, &str)]) -> Environment {
+        env_for(Os::Windows, vars)
+    }
+
     #[test]
     fn expands_tilde_and_template_vars() {
-        let path = expand_for_platform(
+        let env = Environment {
+            home_dir: Some("/home/test".into()),
+            ..env_for(Os::Linux, &[])
+        };
+        let path = expand(
             "~/AppData/{steamId64}",
             &HashMap::from([("steamId64", "76561198000000000".to_string())]),
-            "linux",
-            &HashMap::new(),
+            &env,
         );
 
-        assert!(path.as_str().contains("76561198000000000"));
-        assert!(!path.as_str().contains('{'));
+        assert_eq!(path.as_str(), "/home/test/AppData/76561198000000000");
+        // `%VAR%` is only expanded on Windows, and `~` only at the start.
+        assert_eq!(
+            expand("%APPDATA%/a~/b", &HashMap::new(), &env).as_str(),
+            "%APPDATA%/a~/b"
+        );
     }
 
     #[test]
     fn expands_windows_known_env_vars_case_insensitively() {
-        let env = HashMap::from([
-            (
-                "APPDATA".to_string(),
-                "/home/test/AppData/Roaming".to_string(),
-            ),
-            (
-                "LOCALAPPDATA".to_string(),
-                "/home/test/AppData/Local".to_string(),
-            ),
-            ("USERPROFILE".to_string(), "/home/test".to_string()),
+        let mut env = windows_env(&[
+            ("APPDATA", "/home/test/AppData/Roaming"),
+            ("LOCALAPPDATA", "/home/test/AppData/Local"),
+            ("USERPROFILE", "/home/test"),
         ]);
 
-        let path = expand_for_platform(
+        let path = expand(
             "%AppData%/DarkSoulsIII/{steamId64}",
             &HashMap::from([("steamId64", "76561198000000000".to_string())]),
-            "windows",
             &env,
         );
 
@@ -485,6 +459,17 @@ mod tests {
         assert_eq!(
             expand_windows_env_vars("%Documents%/Game", &env),
             "/home/test/Documents/Game"
+        );
+        assert_eq!(
+            expand_windows_env_vars("%Unset%/Game", &env),
+            "%Unset%/Game"
+        );
+
+        // The known folder wins over the `%USERPROFILE%` guess.
+        env.documents_dir = Some("/home/test/OneDrive/Documents".into());
+        assert_eq!(
+            expand_windows_env_vars("%DOCUMENTS%/Game", &env),
+            "/home/test/OneDrive/Documents/Game"
         );
     }
 
@@ -526,10 +511,10 @@ mod tests {
     #[test]
     fn resolved_paths_use_native_separators() {
         let dir = crate::test_support::temp_dir();
-        let env = HashMap::from([("APPDATA".to_string(), format!("{}/", dir.as_str()))]);
+        let appdata = format!("{}/", dir.as_str());
+        let env = windows_env(&[("APPDATA", &appdata)]);
         let manifest = account_manifest("%AppData%//Game/saves", &["*.sav"]);
-        let candidates =
-            resolve_save_candidates_for_platform(&manifest, None, None, "windows", &env).unwrap();
+        let candidates = resolve_save_candidates(&manifest, None, None, &env).unwrap();
         let expected = native_separators(&format!("{}/Game/saves", dir.as_str()), cfg!(windows));
         assert_eq!(candidates[0].path, expected);
         let foreign = if cfg!(windows) { '/' } else { '\\' };
@@ -613,7 +598,7 @@ mod tests {
     #[test]
     fn resolves_hex_and_account_id_folders_as_steam_id64() {
         let dir = crate::test_support::temp_dir();
-        let env = HashMap::from([("APPDATA".to_string(), dir.to_string())]);
+        let env = windows_env(&[("APPDATA", dir.as_str())]);
         fs::create_dir_all(dir.join("DarkSoulsIII/01100001025e4c00")).unwrap();
         fs::write(dir.join("DarkSoulsIII/01100001025e4c00/DS30000.sl2"), b"x").unwrap();
         // A decimal-looking folder isn't a hex account folder.
@@ -622,8 +607,7 @@ mod tests {
         fs::create_dir_all(dir.join("NBGI/76561198000000000")).unwrap();
 
         let hex = account_manifest("%AppData%/DarkSoulsIII/{steamId64Hex}", &["DS3*.sl2"]);
-        let candidates =
-            resolve_save_candidates_for_platform(&hex, None, None, "windows", &env).unwrap();
+        let candidates = resolve_save_candidates(&hex, None, None, &env).unwrap();
         assert_eq!(candidates.len(), 1);
         assert_eq!(
             Utf8Path::new(&candidates[0].path),
@@ -636,8 +620,7 @@ mod tests {
         assert_eq!(candidates[0].matched_patterns, vec!["DS3*.sl2"]);
 
         let account = account_manifest("%AppData%/NBGI/{steamAccountId}", &["DRAKS*.sl2"]);
-        let candidates =
-            resolve_save_candidates_for_platform(&account, None, None, "windows", &env).unwrap();
+        let candidates = resolve_save_candidates(&account, None, None, &env).unwrap();
         assert_eq!(candidates.len(), 1);
         assert_eq!(
             Utf8Path::new(&candidates[0].path),
@@ -652,19 +635,13 @@ mod tests {
     #[test]
     fn explicit_steam_id_is_converted_to_the_template_spelling() {
         let dir = crate::test_support::temp_dir();
-        let env = HashMap::from([("APPDATA".to_string(), dir.to_string())]);
+        let env = windows_env(&[("APPDATA", dir.as_str())]);
         // Upper-case on disk: the existing folder wins over the formatted name.
         fs::create_dir_all(dir.join("DarkSoulsII/01100001025E4C00")).unwrap();
 
         let hex = account_manifest("%AppData%/DarkSoulsII/{steamId64Hex}", &["*.sl2"]);
-        let candidates = resolve_save_candidates_for_platform(
-            &hex,
-            None,
-            Some("76561198000000000"),
-            "windows",
-            &env,
-        )
-        .unwrap();
+        let candidates =
+            resolve_save_candidates(&hex, None, Some("76561198000000000"), &env).unwrap();
         assert_eq!(
             Utf8Path::new(&candidates[0].path),
             dir.join("DarkSoulsII/01100001025E4C00")
@@ -672,14 +649,8 @@ mod tests {
         assert!(candidates[0].exists);
 
         let account = account_manifest("%AppData%/NBGI/{steamAccountId}", &["*.sl2"]);
-        let candidates = resolve_save_candidates_for_platform(
-            &account,
-            None,
-            Some("76561198000000001"),
-            "windows",
-            &env,
-        )
-        .unwrap();
+        let candidates =
+            resolve_save_candidates(&account, None, Some("76561198000000001"), &env).unwrap();
         assert_eq!(
             Utf8Path::new(&candidates[0].path),
             dir.join("NBGI/39734273")
@@ -690,9 +661,7 @@ mod tests {
             Some("76561198000000001")
         );
 
-        let err =
-            resolve_save_candidates_for_platform(&account, None, Some("39734273"), "windows", &env)
-                .unwrap_err();
+        let err = resolve_save_candidates(&account, None, Some("39734273"), &env).unwrap_err();
         assert!(format!("{err}").contains("not a SteamID64"));
     }
 
@@ -714,21 +683,13 @@ mod tests {
             install_dir,
         };
 
-        let candidates = resolve_save_candidates_for_platform(
-            &manifest,
-            Some(&app),
-            None,
-            "windows",
-            &HashMap::new(),
-        )
-        .unwrap();
+        let candidates =
+            resolve_save_candidates(&manifest, Some(&app), None, &windows_env(&[])).unwrap();
         assert_eq!(candidates.len(), 1);
         assert_eq!(Utf8Path::new(&candidates[0].path), save_dir);
         assert_eq!(candidates[0].matched_patterns, vec!["*.sav"]);
 
-        let candidates =
-            resolve_save_candidates_for_platform(&manifest, None, None, "windows", &HashMap::new())
-                .unwrap();
+        let candidates = resolve_save_candidates(&manifest, None, None, &windows_env(&[])).unwrap();
         assert!(candidates.is_empty());
     }
 
@@ -756,14 +717,8 @@ mod tests {
             install_dir: steamapps.join("common/DARK SOULS III"),
         };
 
-        let candidates = resolve_save_candidates_for_platform(
-            &manifest,
-            Some(&app),
-            None,
-            "linux",
-            &HashMap::new(),
-        )
-        .unwrap();
+        let candidates =
+            resolve_save_candidates(&manifest, Some(&app), None, &env_for(Os::Linux, &[])).unwrap();
 
         assert_eq!(candidates.len(), 1);
         assert_eq!(
@@ -857,12 +812,12 @@ mod tests {
                 .find(|(game, _, _)| *game == manifest.slug)
                 .unwrap_or_else(|| panic!("no fixture for {}", manifest.slug));
 
-            for platform in ["windows", "linux"] {
+            for os in [Os::Windows, Os::Linux] {
                 let dir = crate::test_support::temp_dir();
                 let app = fake_app(&dir, appid);
-                let user_dir = match platform {
-                    "windows" => dir.join("Users/test"),
-                    _ => app
+                let user_dir = match os {
+                    Os::Windows => dir.join("Users/test"),
+                    Os::Linux => app
                         .steamapps_dir
                         .join(format!("compatdata/{appid}/pfx/drive_c/users/steamuser")),
                 };
@@ -870,28 +825,18 @@ mod tests {
                 fs::create_dir_all(&save_dir).unwrap();
                 fs::write(save_dir.join(file), b"save").unwrap();
                 fs::write(save_dir.join("steam_autocloud.vdf"), b"").unwrap();
-                let env = HashMap::from([
-                    (
-                        "APPDATA".to_string(),
-                        user_dir.join("AppData/Roaming").to_string(),
-                    ),
-                    (
-                        "LOCALAPPDATA".to_string(),
-                        user_dir.join("AppData/Local").to_string(),
-                    ),
-                    ("USERPROFILE".to_string(), user_dir.to_string()),
-                ]);
+                let env = env_for(
+                    os,
+                    &[
+                        ("APPDATA", user_dir.join("AppData/Roaming").as_str()),
+                        ("LOCALAPPDATA", user_dir.join("AppData/Local").as_str()),
+                        ("USERPROFILE", user_dir.as_str()),
+                    ],
+                );
 
-                let candidates = resolve_save_candidates_for_platform(
-                    manifest,
-                    Some(&app),
-                    None,
-                    platform,
-                    &env,
-                )
-                .unwrap();
+                let candidates = resolve_save_candidates(manifest, Some(&app), None, &env).unwrap();
 
-                let context = format!("{} on {platform}: {candidates:?}", manifest.slug);
+                let context = format!("{} on {os:?}: {candidates:?}", manifest.slug);
                 let best = select_best_candidate(&candidates).expect(&context);
                 assert_eq!(Utf8Path::new(&best.path), save_dir, "{context}");
                 assert_eq!(

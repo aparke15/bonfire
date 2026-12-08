@@ -2,7 +2,7 @@
 
 use crate::{
     Shared, WindowCommand,
-    app_config::{AppSettings, ConfigFile, EditableConfig},
+    app_config::{self, AppSettings},
     autostart,
     hotkeys::Hotkeys,
     hub::{AutoStatus, Hub, HubCommand, LogEntry, LogLevel, QuickAction},
@@ -10,6 +10,7 @@ use crate::{
 };
 use eframe::egui::{self, Color32, RichText};
 use savecore::{
+    config::{ConfigDocument, CoreConfig},
     snapshot::SnapshotKind,
     types::{
         ActivityWarning, DetectGame, EffectiveSettingsResult, ListFoldersResult, QuickSelection,
@@ -106,9 +107,38 @@ struct Preview {
 }
 
 struct SettingsForm {
-    file: ConfigFile,
-    config: EditableConfig,
+    doc: ConfigDocument,
+    /// The core sections, or the core's error, in which case the core
+    /// fields are read-only until the file is fixed.
+    core: Result<CoreConfig, String>,
+    /// `paths.backup_root` and `paths.steam_root_override` as typed; empty
+    /// removes the key.
+    backup_root: String,
+    steam_root_override: String,
+    app: AppSettings,
     error: Option<String>,
+}
+
+impl SettingsForm {
+    fn new(doc: ConfigDocument) -> Self {
+        let core = doc.core().map_err(|error| format!("{error:#}"));
+        let path = |value: Option<&String>| value.cloned().unwrap_or_default();
+        let (backup_root, steam_root_override) = match &core {
+            Ok(core) => (
+                path(core.paths.backup_root.as_ref()),
+                path(core.paths.steam_root_override.as_ref()),
+            ),
+            Err(_) => Default::default(),
+        };
+        Self {
+            app: app_config::app_settings(&doc),
+            doc,
+            core,
+            backup_root,
+            steam_root_override,
+            error: None,
+        }
+    }
 }
 
 pub struct SaveUiApp {
@@ -241,12 +271,13 @@ impl SaveUiApp {
     fn update_app_settings(&mut self, change: impl FnOnce(&mut AppSettings)) {
         let result = (|| -> anyhow::Result<()> {
             let path = self.config_path()?;
-            let mut file = ConfigFile::load(&path)?;
-            let mut config = file.editable();
-            change(&mut config.app);
-            file.apply(&config)?;
-            file.save()?;
-            *self.deps.hub.settings.lock().unwrap() = config.app;
+            // Only `[app]` changes: the core sections are left as written.
+            let mut doc = ConfigDocument::load(&path)?;
+            let mut settings = app_config::app_settings(&doc);
+            change(&mut settings);
+            app_config::set_app_settings(&mut doc, &settings)?;
+            doc.save()?;
+            *self.deps.hub.settings.lock().unwrap() = settings;
             Ok(())
         })();
         match result {
@@ -1349,15 +1380,11 @@ impl SaveUiApp {
 
     fn settings_view(&mut self, ui: &mut egui::Ui) {
         if self.settings_form.is_none() {
-            match self.config_path().and_then(|path| ConfigFile::load(&path)) {
-                Ok(file) => {
-                    let config = file.editable();
-                    self.settings_form = Some(SettingsForm {
-                        file,
-                        config,
-                        error: None,
-                    });
-                }
+            match self
+                .config_path()
+                .and_then(|path| ConfigDocument::load(&path))
+            {
+                Ok(doc) => self.settings_form = Some(SettingsForm::new(doc)),
                 Err(error) => {
                     ui.colored_label(RED, format!("Can't open the settings file: {error:#}"));
                     return;
@@ -1366,39 +1393,53 @@ impl SaveUiApp {
         }
         let form = self.settings_form.as_mut().expect("loaded above");
         ui.heading("Settings");
-        ui.label(RichText::new(format!("Saved to {}", form.file.path)).weak());
+        ui.label(RichText::new(format!("Saved to {}", form.doc.path())).weak());
         ui.add_space(6.0);
+        if let Err(error) = &form.core {
+            ui.colored_label(RED, format!("{error}\nThe folder and retention settings are read-only until this is fixed in the file."));
+            ui.add_space(6.0);
+        }
+        let core_ok = form.core.is_ok();
         egui::Grid::new("settings").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-            let config = &mut form.config;
             ui.label("Backup folder");
-            ui.add(egui::TextEdit::singleline(&mut config.backup_root).hint_text(
+            ui.add_enabled(core_ok, egui::TextEdit::singleline(&mut form.backup_root).hint_text(
                 self.core_settings.as_ref().map(|s| s.backup_root.as_str()).unwrap_or("default"),
             ).desired_width(420.0));
             ui.end_row();
             ui.label("Steam folder");
-            ui.add(egui::TextEdit::singleline(&mut config.steam_root_override).hint_text("detect automatically").desired_width(420.0));
+            ui.add_enabled(core_ok, egui::TextEdit::singleline(&mut form.steam_root_override).hint_text("detect automatically").desired_width(420.0));
             ui.end_row();
-            ui.label("Keep per game");
-            ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut config.retention.quick).range(0..=500).prefix("quick "));
-                ui.add(egui::DragValue::new(&mut config.retention.auto).range(0..=500).prefix("auto "));
-                ui.add(egui::DragValue::new(&mut config.retention.safety).range(0..=500).prefix("safety "));
-                ui.label(RichText::new("(0 keeps all; manual, labeled and filed snapshots are never removed)").weak());
-            });
-            ui.end_row();
-            ui.label("Trash");
-            ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut config.retention.trash_days).range(0..=3650).prefix("keep deleted snapshots ").suffix(" days"));
-                ui.label(RichText::new("(0 keeps them until you empty the trash)").weak());
-            });
-            ui.end_row();
+            match &mut form.core {
+                Ok(core) => {
+                    let retention = &mut core.retention;
+                    ui.label("Keep per game");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut retention.quick).range(0..=500).prefix("quick "));
+                        ui.add(egui::DragValue::new(&mut retention.auto).range(0..=500).prefix("auto "));
+                        ui.add(egui::DragValue::new(&mut retention.safety).range(0..=500).prefix("safety "));
+                        ui.label(RichText::new("(0 keeps all; manual, labeled and filed snapshots are never removed)").weak());
+                    });
+                    ui.end_row();
+                    ui.label("Trash");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut retention.trash_days).range(0..=3650).prefix("keep deleted snapshots ").suffix(" days"));
+                        ui.label(RichText::new("(0 keeps them until you empty the trash)").weak());
+                    });
+                    ui.end_row();
+                }
+                Err(_) => {
+                    ui.label("Keep per game");
+                    ui.label(RichText::new("unavailable (see the error above)").weak());
+                    ui.end_row();
+                }
+            }
             ui.label("Hotkeys");
             ui.horizontal(|ui| {
-                ui.checkbox(&mut config.app.hotkeys_enabled, "on");
+                ui.checkbox(&mut form.app.hotkeys_enabled, "on");
                 ui.label("quicksave");
-                ui.add(egui::TextEdit::singleline(&mut config.app.quicksave_key).desired_width(90.0));
+                ui.add(egui::TextEdit::singleline(&mut form.app.quicksave_key).desired_width(90.0));
                 ui.label("quickload");
-                ui.add(egui::TextEdit::singleline(&mut config.app.quickload_key).desired_width(90.0));
+                ui.add(egui::TextEdit::singleline(&mut form.app.quickload_key).desired_width(90.0));
             });
             ui.end_row();
             ui.label("");
@@ -1406,15 +1447,15 @@ impl SaveUiApp {
             ui.end_row();
             ui.label("Notifications");
             ui.vertical(|ui| {
-                ui.checkbox(&mut config.app.notifications, "after quicksave and quickload");
-                ui.checkbox(&mut config.app.sounds, "play a sound too (fullscreen games hide notifications)");
+                ui.checkbox(&mut form.app.notifications, "after quicksave and quickload");
+                ui.checkbox(&mut form.app.sounds, "play a sound too (fullscreen games hide notifications)");
             });
             ui.end_row();
             ui.label("Window");
             ui.vertical(|ui| {
-                ui.checkbox(&mut config.app.close_to_tray, "closing keeps the app running in the tray");
-                ui.checkbox(&mut config.app.start_minimized, "start in the tray");
-                ui.checkbox(&mut config.app.start_on_login, "start when I log in");
+                ui.checkbox(&mut form.app.close_to_tray, "closing keeps the app running in the tray");
+                ui.checkbox(&mut form.app.start_minimized, "start in the tray");
+                ui.checkbox(&mut form.app.start_on_login, "start when I log in");
             });
             ui.end_row();
         });
@@ -1441,21 +1482,27 @@ impl SaveUiApp {
             return;
         };
         let before = self.deps.hub.settings.lock().unwrap().clone();
-        let config = form.config.clone();
-        let result = form
-            .file
-            .apply(&config)
-            .and_then(|()| form.file.save())
+        let settings = form.app.clone();
+        // The core sections are only written when they could be read.
+        if let Ok(core) = &form.core {
+            let path = |text: &str| Some(text.trim().to_string()).filter(|text| !text.is_empty());
+            let mut core = core.clone();
+            core.paths.backup_root = path(&form.backup_root);
+            core.paths.steam_root_override = path(&form.steam_root_override);
+            form.doc.set_core(&core);
+        }
+        let result = app_config::set_app_settings(&mut form.doc, &settings)
+            .and_then(|()| form.doc.save())
             .and_then(|()| {
-                if config.app.start_on_login != before.start_on_login {
-                    autostart::set_enabled(config.app.start_on_login)?;
+                if settings.start_on_login != before.start_on_login {
+                    autostart::set_enabled(settings.start_on_login)?;
                 }
                 Ok(())
             });
         match result {
             Ok(()) => {
-                *self.deps.hub.settings.lock().unwrap() = config.app.clone();
-                self.deps.hotkeys.borrow_mut().apply(&config.app);
+                *self.deps.hub.settings.lock().unwrap() = settings.clone();
+                self.deps.hotkeys.borrow_mut().apply(&settings);
                 self.deps.hub.send(HubCommand::ReloadSettings);
                 self.settings_form = None;
                 self.view = View::Game;

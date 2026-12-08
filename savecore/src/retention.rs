@@ -5,32 +5,32 @@
 //! counted: manual snapshots, labeled snapshots, snapshots filed in a
 //! folder, the current quicksave (whatever its kind), and anything whose
 //! metadata can't be read (incomplete or from another version).
+//!
+//! Rotated snapshots are deleted permanently, skipping the trash (see
+//! `docs/adr/0001-retention-skips-the-trash.md`).
 
 use crate::{
     config::Retention,
     quick,
-    snapshot::{self, SnapshotKind},
+    snapshot::SnapshotKind,
+    store::{Location, LockedSnapshotStore, SnapshotStore, StoredSnapshot},
     types::SnapshotSummary,
 };
-use anyhow::{Context as _, bail};
-use camino::{Utf8Path, Utf8PathBuf};
-use std::{collections::HashMap, fs};
+use std::collections::HashMap;
 
-/// Removes (or with `dry_run`, lists) the snapshots of `game_slug` that
-/// retention no longer keeps, considering only `kinds`. The caller holds the
-/// backup-root lock unless `dry_run`.
-pub(crate) fn prune(
-    backup_root: &Utf8Path,
+/// The snapshots of `game_slug` that retention no longer keeps,
+/// considering only `kinds`.
+pub(crate) fn rotated(
+    store: &SnapshotStore<'_>,
     game_slug: &str,
     retention: &Retention,
     kinds: &[SnapshotKind],
-    dry_run: bool,
-) -> anyhow::Result<Vec<SnapshotSummary>> {
-    let protected = quick::current(backup_root, game_slug)?;
+) -> anyhow::Result<Vec<StoredSnapshot>> {
+    let protected = quick::current(store, game_slug)?;
     let mut seen = HashMap::<SnapshotKind, usize>::new();
-    let mut removed = Vec::new();
-    for (summary, metadata) in snapshot::list_with_metadata(backup_root, Some(game_slug))? {
-        let Some(metadata) = metadata else {
+    let mut rotated = Vec::new();
+    for entry in store.list(Some(game_slug), Location::Live)? {
+        let Some(metadata) = &entry.metadata else {
             continue;
         };
         let user_label = metadata.label.as_deref().is_some_and(|label| {
@@ -47,29 +47,28 @@ pub(crate) fn prune(
         };
         let count = seen.entry(kind).or_default();
         *count += 1;
-        if *count <= keep || protected.as_deref() == Some(summary.id.as_str()) {
+        if *count <= keep || protected.as_ref() == Some(&entry.id) {
             continue;
         }
-        if !dry_run {
-            remove_snapshot_dir(backup_root, game_slug, &summary)?;
-        }
-        removed.push(summary);
+        rotated.push(entry);
     }
-    Ok(removed)
+    Ok(rotated)
 }
 
-fn remove_snapshot_dir(
-    backup_root: &Utf8Path,
+/// Permanently deletes the snapshots of `game_slug` that retention no
+/// longer keeps, considering only `kinds`, and returns them.
+pub(crate) fn prune(
+    store: &LockedSnapshotStore<'_>,
     game_slug: &str,
-    summary: &SnapshotSummary,
-) -> anyhow::Result<()> {
-    let dir = Utf8PathBuf::from(&summary.dir);
-    // Listing only yields `<root>/<game>/<name>`; check anyway before a
-    // recursive delete.
-    if dir.parent() != Some(backup_root.join(game_slug).as_path()) {
-        bail!("refusing to delete {dir}: not a snapshot directory of {game_slug}");
+    retention: &Retention,
+    kinds: &[SnapshotKind],
+) -> anyhow::Result<Vec<SnapshotSummary>> {
+    let mut removed = Vec::new();
+    for entry in rotated(store, game_slug, retention, kinds)? {
+        store.remove_permanently(&entry.id, Location::Live)?;
+        removed.push(entry.summary);
     }
-    fs::remove_dir_all(&dir).with_context(|| format!("failed to delete snapshot {}", summary.id))
+    Ok(removed)
 }
 
 pub(crate) const AUTOMATIC_KINDS: [SnapshotKind; 3] = [

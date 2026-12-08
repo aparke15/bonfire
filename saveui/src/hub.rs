@@ -635,10 +635,6 @@ mod tests {
         );
     }
 
-    // The fixture lays saves out the way Proton does; on Windows the
-    // manifests resolve through the real %APPDATA% instead, which tests must
-    // never touch (see savecore's api tests).
-    #[cfg(not(windows))]
     mod with_fixture {
         use super::*;
         use savecore::test_support::{Fixture, SharedProcesses};

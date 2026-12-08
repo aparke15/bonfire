@@ -2,11 +2,12 @@ use serde::{Deserialize, Serialize};
 
 pub mod api;
 pub mod archive;
+pub mod atomic;
 mod backup;
+pub mod clock;
 pub mod config;
 pub mod context;
 pub mod folders;
-pub mod lock;
 pub mod manifest;
 pub mod process;
 mod quick;
@@ -16,6 +17,7 @@ mod retention;
 pub mod snapshot;
 pub mod stable;
 pub mod steam;
+mod store;
 mod trash;
 pub mod types;
 pub mod watch;
@@ -23,8 +25,11 @@ pub mod watch;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
-pub use config::{Environment, Settings, SettingsOverrides};
+pub use config::{Environment, Os, Settings, SettingsOverrides};
 pub use context::Context;
+/// The `toml_edit` that [`config::ConfigDocument`] uses, for frontends that
+/// edit their own tables of `config.toml`.
+pub use toml_edit;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GameManifest {

@@ -1,13 +1,12 @@
 //! Shared fixtures for tests, here and (with the `test-support` feature) in
 //! other crates. Everything lives in a temporary directory that is removed
-//! on drop; nothing reads the real config, env vars or Steam.
-
-// `Fixture` is only used by the API tests, which don't run on Windows.
-#![cfg_attr(windows, allow(dead_code, unused_imports))]
+//! on drop; nothing reads the real config, env vars, home directory,
+//! registry or Steam.
 
 use crate::{
     GameIds, GameManifest, SaveLocations,
-    config::{Environment, SettingsOverrides},
+    clock::TestClock,
+    config::{Environment, Os, SettingsOverrides},
     context::Context,
     process::{ProcessInfo, ProcessProvider},
     snapshot::METADATA_FILE,
@@ -23,7 +22,7 @@ use std::{
 pub const STEAM_ID: &str = "76561198000000000";
 /// [`STEAM_ID`] as Dark Souls III spells its save folder (hex SteamID64).
 pub const STEAM_ID_HEX: &str = "01100001025e4c00";
-const DS3_SAVE_SUBDIR: &str =
+const DS3_PROTON_SAVE_SUBDIR: &str =
     "compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII";
 const DS3_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"374320\"\n  \"name\" \"DARK SOULS III\"\n  \"installdir\" \"DARK SOULS III\"\n}\n";
 
@@ -91,61 +90,63 @@ fn process_named(exe: &str) -> ProcessInfo {
     }
 }
 
-/// A fake Steam install with Dark Souls III and one save file, plus a backup
-/// root, all inside a temporary directory.
+/// A fake host with a Steam install holding Dark Souls III, one save file
+/// and a backup root, all inside a temporary directory. The save is laid out
+/// the way the host OS keeps it: under the fake `%APPDATA%` on Windows,
+/// inside the Proton prefix on Linux.
 pub struct Fixture {
     pub dir: TestDir,
     pub steam_root: Utf8PathBuf,
     pub save_dir: Utf8PathBuf,
     pub backup_root: Utf8PathBuf,
+    /// The clock of every context the fixture builds.
+    pub clock: TestClock,
 }
 
 impl Fixture {
     pub fn ds3() -> Self {
-        let dir = temp_dir();
-        let steam_root = dir.join("steam");
-        let steamapps = steam_root.join("steamapps");
-        let save_dir = steamapps.join(DS3_SAVE_SUBDIR).join(STEAM_ID_HEX);
-        fs::create_dir_all(&save_dir).unwrap();
-        fs::write(
-            steamapps.join("libraryfolders.vdf"),
-            "\"libraryfolders\"\n{\n}\n",
-        )
-        .unwrap();
-        fs::write(steamapps.join("appmanifest_374320.acf"), DS3_APP_MANIFEST).unwrap();
-        fs::write(save_dir.join("DS30000.sl2"), b"fake save").unwrap();
-        let backup_root = dir.join("data/backups");
-        Self {
-            dir,
-            steam_root,
-            save_dir,
-            backup_root,
-        }
+        Self::ds3_in_library(None)
     }
 
     /// DS3 installed in a second library listed in `libraryfolders.vdf`.
     pub fn ds3_in_secondary_library() -> Self {
+        Self::ds3_in_library(Some("library2"))
+    }
+
+    fn ds3_in_library(secondary: Option<&str>) -> Self {
         let dir = temp_dir();
         let steam_root = dir.join("steam");
-        let secondary = dir.join("library2");
         fs::create_dir_all(steam_root.join("steamapps")).unwrap();
-        fs::write(
-            steam_root.join("steamapps/libraryfolders.vdf"),
-            format!(
-                "\"libraryfolders\"\n{{\n  \"1\"\n  {{\n    \"path\" \"{secondary}\"\n  }}\n}}\n"
-            ),
-        )
-        .unwrap();
-        let save_dir = secondary
-            .join("steamapps")
-            .join(DS3_SAVE_SUBDIR)
-            .join(STEAM_ID_HEX);
+        let library = match secondary {
+            Some(name) => {
+                let library = dir.join(name);
+                fs::write(
+                    steam_root.join("steamapps/libraryfolders.vdf"),
+                    format!(
+                        "\"libraryfolders\"\n{{\n  \"1\"\n  {{\n    \"path\" \"{library}\"\n  }}\n}}\n"
+                    ),
+                )
+                .unwrap();
+                library
+            }
+            None => {
+                fs::write(
+                    steam_root.join("steamapps/libraryfolders.vdf"),
+                    "\"libraryfolders\"\n{\n}\n",
+                )
+                .unwrap();
+                steam_root.clone()
+            }
+        };
+        let steamapps = library.join("steamapps");
+        fs::create_dir_all(&steamapps).unwrap();
+        fs::write(steamapps.join("appmanifest_374320.acf"), DS3_APP_MANIFEST).unwrap();
+        let save_parent = match Os::host() {
+            Os::Windows => app_data(&dir).join("DarkSoulsIII"),
+            Os::Linux => steamapps.join(DS3_PROTON_SAVE_SUBDIR),
+        };
+        let save_dir = save_parent.join(STEAM_ID_HEX);
         fs::create_dir_all(&save_dir).unwrap();
-        fs::write(
-            secondary.join("steamapps/appmanifest_374320.acf"),
-            DS3_APP_MANIFEST,
-        )
-        .unwrap();
         fs::write(save_dir.join("DS30000.sl2"), b"fake save").unwrap();
         let backup_root = dir.join("data/backups");
         Self {
@@ -153,6 +154,7 @@ impl Fixture {
             steam_root,
             save_dir,
             backup_root,
+            clock: test_clock(),
         }
     }
 
@@ -170,12 +172,29 @@ impl Fixture {
         dir
     }
 
-    pub fn env(&self) -> Environment {
+    /// A fake host shaped like the real one (same [`Os`]), whose home
+    /// directory, `%APPDATA%`, Documents and Steam roots all point into the
+    /// fixture's temporary directory.
+    pub fn environment(&self) -> Environment {
+        let home = home(&self.dir);
         Environment {
             config_dir: Some(self.dir.join("config")),
             data_dir: Some(self.dir.join("data")),
-            steam_root: Some(self.steam_root.to_string()),
+            steam_root: None,
             current_dir: Some(self.dir.join("cwd")),
+            os: Os::host(),
+            vars: [
+                ("HOME", home.clone()),
+                ("USERPROFILE", home.clone()),
+                ("APPDATA", app_data(&self.dir)),
+                ("LOCALAPPDATA", home.join("AppData/Local")),
+            ]
+            .into_iter()
+            .map(|(name, path)| (name.to_string(), path.into_string()))
+            .collect(),
+            documents_dir: Some(home.join("Documents")),
+            home_dir: Some(home),
+            steam_roots: vec![self.steam_root.clone()],
         }
     }
 
@@ -190,9 +209,10 @@ impl Fixture {
     /// A context for the fixture that sees `processes` as the process table
     /// (say, [`SharedProcesses`] the test changes).
     pub fn ctx_with(&self, processes: impl ProcessProvider + 'static) -> Context {
-        Context::load_with(SettingsOverrides::default(), &self.env())
+        Context::load_with(SettingsOverrides::default(), &self.environment())
             .unwrap()
             .with_process_provider(processes)
+            .with_clock(self.clock.clone())
             .with_stable_read(crate::stable::FAST)
     }
 
@@ -214,6 +234,25 @@ impl Fixture {
             .into();
         fs::write(path, serde_json::to_vec(&metadata).unwrap()).unwrap();
     }
+}
+
+/// A [`TestClock`] at a fixed start time.
+pub fn test_clock() -> TestClock {
+    TestClock::at(
+        chrono::DateTime::parse_from_rfc3339("2026-01-01T12:00:00Z")
+            .unwrap()
+            .to_utc(),
+    )
+}
+
+/// The fake home directory of a fixture in `dir`.
+fn home(dir: &Utf8Path) -> Utf8PathBuf {
+    dir.join("home")
+}
+
+/// The fake `%APPDATA%` of a fixture in `dir`.
+fn app_data(dir: &Utf8Path) -> Utf8PathBuf {
+    home(dir).join("AppData/Roaming")
 }
 
 pub fn manifest(slug: &str) -> GameManifest {

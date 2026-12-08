@@ -6,7 +6,6 @@ mod backup;
 pub mod config;
 pub mod context;
 pub mod folders;
-pub mod lock;
 pub mod manifest;
 pub mod process;
 mod quick;

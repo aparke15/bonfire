@@ -5,13 +5,11 @@
 use crate::{
     GameManifest,
     config::{self, Environment, Settings, SettingsOverrides},
-    load_manifests,
-    lock::BackupRootLock,
-    manifest,
+    load_manifests, manifest,
     process::{PlatformProcessProvider, ProcessProvider},
     stable::StableReadPolicy,
     steam::{self, SteamApp, SteamInstall},
-    store::SnapshotStore,
+    store::{LockedSnapshotStore, SnapshotStore},
 };
 use anyhow::bail;
 use std::{fmt, sync::Arc, time::Duration};
@@ -129,8 +127,10 @@ impl Context {
         SnapshotStore::new(&self.settings.backup_root)
     }
 
-    pub(crate) fn lock_backup_root(&self) -> anyhow::Result<BackupRootLock> {
-        BackupRootLock::acquire(&self.settings.backup_root, LOCK_TIMEOUT)
+    /// Locks the backup root for writing; the guard is the only way to
+    /// write snapshots.
+    pub(crate) fn lock_backup_root(&self) -> anyhow::Result<LockedSnapshotStore<'_>> {
+        LockedSnapshotStore::acquire(&self.settings.backup_root, LOCK_TIMEOUT)
     }
 }
 

@@ -25,10 +25,19 @@ use anyhow::{Context as _, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
-use std::{fs, io};
+use std::{
+    fs::{self, File, TryLockError},
+    io,
+    ops::Deref,
+    thread,
+    time::{Duration, Instant},
+};
 
 /// How many snapshots of one game can be created in the same millisecond.
 const MAX_SAME_MILLISECOND: u32 = 100;
+
+/// The backup-root lock file (see [`LockedSnapshotStore`]).
+const LOCK_FILE: &str = ".lock";
 
 /// Where the trashed snapshots of a game live, inside the game's directory.
 /// The dot keeps it out of live listings and out of snapshot IDs.
@@ -84,7 +93,8 @@ impl Trashed {
     }
 }
 
-/// Read access to the backup root.
+/// Read access to the backup root. Writes go through
+/// [`LockedSnapshotStore`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SnapshotStore<'a> {
     root: &'a Utf8Path,
@@ -250,6 +260,72 @@ impl<'a> SnapshotStore<'a> {
         SnapshotId::new(game, &name_for(now, 0))
     }
 
+    fn sidecar_path<S: Sidecar>(&self, game: &str) -> Utf8PathBuf {
+        self.game_dir(game).join(S::FILE_NAME)
+    }
+
+    /// Reads the game's sidecar `S`; `None` if it has none.
+    pub fn read_sidecar<S: Sidecar>(&self, game: &str) -> anyhow::Result<Option<S>> {
+        sidecar::read(&self.sidecar_path::<S>(game))
+    }
+}
+
+/// The backup-root lock, held for the duration of anything that writes
+/// snapshots or save files, so the desktop app, the CLI and auto-backup
+/// never interleave writes. It is the only way to write to the store, and
+/// reads through it like a [`SnapshotStore`].
+///
+/// The lock is an OS file lock on `<backup root>/.lock`; it is released
+/// when the guard drops or the process exits, so a crash can't leave it
+/// stuck.
+#[derive(Debug)]
+pub(crate) struct LockedSnapshotStore<'a> {
+    store: SnapshotStore<'a>,
+    _lock: File,
+}
+
+impl<'a> Deref for LockedSnapshotStore<'a> {
+    type Target = SnapshotStore<'a>;
+
+    fn deref(&self) -> &SnapshotStore<'a> {
+        &self.store
+    }
+}
+
+impl<'a> LockedSnapshotStore<'a> {
+    /// Locks the backup root at `root`, creating it if needed. Waits up to
+    /// `timeout` for another process to finish.
+    pub fn acquire(root: &'a Utf8Path, timeout: Duration) -> anyhow::Result<Self> {
+        fs::create_dir_all(root).with_context(|| format!("failed to create backup root {root}"))?;
+        let path = root.join(LOCK_FILE);
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("failed to open {path}"))?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            match file.try_lock() {
+                Ok(()) => {
+                    return Ok(Self {
+                        store: SnapshotStore::new(root),
+                        _lock: file,
+                    });
+                }
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                Err(TryLockError::WouldBlock) => bail!(
+                    "another soft-souls process is writing to {root}; try again once it finishes"
+                ),
+                Err(TryLockError::Error(error)) => {
+                    return Err(error).with_context(|| format!("failed to lock {path}"));
+                }
+            }
+        }
+    }
+
     /// Creates a snapshot of `game` made at `now`, with a new ID: the
     /// payload is written from `contents`, then `metadata` (with the
     /// payload's checksum filled in) last.
@@ -285,15 +361,6 @@ impl<'a> SnapshotStore<'a> {
             }
         }
         bail!("could not find a free snapshot name under {game_dir}")
-    }
-
-    fn sidecar_path<S: Sidecar>(&self, game: &str) -> Utf8PathBuf {
-        self.game_dir(game).join(S::FILE_NAME)
-    }
-
-    /// Reads the game's sidecar `S`; `None` if it has none.
-    pub fn read_sidecar<S: Sidecar>(&self, game: &str) -> anyhow::Result<Option<S>> {
-        sidecar::read(&self.sidecar_path::<S>(game))
     }
 
     /// Replaces the game's sidecar `S` atomically.
@@ -456,7 +523,11 @@ mod tests {
         }
     }
 
-    fn create(store: &SnapshotStore<'_>, now: DateTime<Utc>) -> SnapshotId {
+    fn lock(root: &Utf8Path) -> LockedSnapshotStore<'_> {
+        LockedSnapshotStore::acquire(root, Duration::ZERO).unwrap()
+    }
+
+    fn create(store: &LockedSnapshotStore<'_>, now: DateTime<Utc>) -> SnapshotId {
         let contents = vec![("DS30000.sl2".to_string(), b"save".to_vec())];
         store
             .create("ds3", now, &contents, metadata("ds3"))
@@ -467,7 +538,7 @@ mod tests {
     #[test]
     fn names_are_unique_within_the_same_millisecond() {
         let root = crate::test_support::temp_dir();
-        let store = SnapshotStore::new(&root);
+        let store = lock(&root);
         let now = Utc::now();
         let ids = (0..12).map(|_| create(&store, now)).collect::<Vec<_>>();
         assert!(ids[1].name().ends_with("-01"));
@@ -479,7 +550,7 @@ mod tests {
     #[test]
     fn id_order_is_creation_order() {
         let root = crate::test_support::temp_dir();
-        let store = SnapshotStore::new(&root);
+        let store = lock(&root);
         let start = Utc::now();
         // Past the tenth same-millisecond snapshot, and across seconds.
         let mut ids = (0..12).map(|_| create(&store, start)).collect::<Vec<_>>();
@@ -499,7 +570,7 @@ mod tests {
     #[test]
     fn preview_id_agrees_with_create() {
         let root = crate::test_support::temp_dir();
-        let store = SnapshotStore::new(&root);
+        let store = lock(&root);
         let now = Utc::now();
         let preview = store.preview_id("ds3", now).unwrap();
         assert!(!root.join("ds3").exists(), "preview creates nothing");
@@ -509,7 +580,7 @@ mod tests {
     #[test]
     fn created_snapshots_are_complete() {
         let root = crate::test_support::temp_dir();
-        let store = SnapshotStore::new(&root);
+        let store = lock(&root);
         let id = create(&store, Utc::now());
         let loaded = store.load(&id).unwrap();
         assert_eq!(
@@ -521,7 +592,7 @@ mod tests {
     #[test]
     fn ids_are_unique_across_live_and_trash() {
         let root = crate::test_support::temp_dir();
-        let store = SnapshotStore::new(&root);
+        let store = lock(&root);
         let now = Utc::now();
         let first = create(&store, now);
         store.trash(&first, now).unwrap();
@@ -538,7 +609,7 @@ mod tests {
     #[test]
     fn trashed_snapshots_keep_their_id_and_record_when() {
         let root = crate::test_support::temp_dir();
-        let store = SnapshotStore::new(&root);
+        let store = lock(&root);
         let now = Utc::now();
         let id = create(&store, now);
         store.trash(&id, now).unwrap();
@@ -568,6 +639,18 @@ mod tests {
         store.remove_permanently(&id, Location::Live).unwrap();
         assert!(store.list(None, Location::Live).unwrap().is_empty());
         assert!(store.remove_permanently(&id, Location::Live).is_err());
+    }
+
+    #[test]
+    fn a_second_lock_holder_times_out_until_the_first_is_dropped() {
+        let root = crate::test_support::temp_dir();
+        let first = lock(&root);
+
+        let err = LockedSnapshotStore::acquire(&root, Duration::from_millis(100)).unwrap_err();
+        assert!(err.to_string().contains("another soft-souls process"));
+
+        drop(first);
+        lock(&root);
     }
 
     #[test]

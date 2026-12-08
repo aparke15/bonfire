@@ -3,7 +3,7 @@ use crate::{
     process, resolve,
     snapshot::{self, FORMAT_VERSION, PAYLOAD_FILE, SnapshotMetadata},
     stable::{self, StableFiles},
-    store::Location,
+    store::{Location, LockedSnapshotStore},
     types::{BackupRequest, BackupResult, ResolvedSaveCandidate},
 };
 use anyhow::{Context as _, bail};
@@ -16,12 +16,17 @@ use walkdir::WalkDir;
 /// Prefix of the temporary files restore writes into a save directory.
 pub(crate) const TEMP_PREFIX: &str = ".soft-souls-";
 
-/// Backs up the game's save files. The caller holds the backup-root lock.
-pub(crate) fn backup(ctx: &Context, request: &BackupRequest) -> anyhow::Result<BackupResult> {
+/// Backs up the game's save files. `store` is the backup-root lock, which
+/// every backup but a dry run needs.
+pub(crate) fn backup(
+    ctx: &Context,
+    store: Option<&LockedSnapshotStore<'_>>,
+    request: &BackupRequest,
+) -> anyhow::Result<BackupResult> {
     let game = ctx.game(&request.game_slug)?;
     let (selected, candidates) = resolve_source(&game, request.steam_id64.as_deref())?;
     let current = read_current(ctx, &game, &selected)?;
-    write_snapshot(ctx, &game, &selected, &candidates, request, current)
+    write_snapshot(ctx, store, &game, &selected, &candidates, request, current)
 }
 
 /// Picks the save directory to back up from: the existing candidate with
@@ -71,6 +76,7 @@ pub(crate) fn read_current(
 /// `candidates`).
 pub(crate) fn write_snapshot(
     ctx: &Context,
+    store: Option<&LockedSnapshotStore<'_>>,
     game: &Game<'_>,
     source: &ResolvedSaveCandidate,
     candidates: &[ResolvedSaveCandidate],
@@ -97,21 +103,25 @@ pub(crate) fn write_snapshot(
         activity_warnings,
     };
 
-    let store = ctx.snapshots();
-    if request.dry_run {
-        match &request.out_dir {
-            Some(out) => result.snapshot_dir = out.clone(),
-            None => {
-                let id = store.preview_id(&manifest.slug, now)?;
-                result.snapshot_dir = store.dir(&id, Location::Live).to_string();
-                result.snapshot_id = Some(id.to_string());
+    let store = match (request.dry_run, store) {
+        (true, _) => {
+            match &request.out_dir {
+                Some(out) => result.snapshot_dir = out.clone(),
+                None => {
+                    let store = ctx.snapshots();
+                    let id = store.preview_id(&manifest.slug, now)?;
+                    result.snapshot_dir = store.dir(&id, Location::Live).to_string();
+                    result.snapshot_id = Some(id.to_string());
+                }
             }
+            return Ok(result);
         }
-        return Ok(result);
-    }
+        (false, Some(store)) => store,
+        (false, None) => bail!("writing a snapshot needs the backup-root lock"),
+    };
 
     let folder = match (&request.folder, &request.out_dir) {
-        (Some(folder), None) => Some(crate::folders::ensure(&store, &manifest.slug, folder)?),
+        (Some(folder), None) => Some(crate::folders::ensure(store, &manifest.slug, folder)?),
         (Some(folder), Some(_)) => Some(crate::folders::normalize_name(folder)?),
         (None, _) => None,
     };

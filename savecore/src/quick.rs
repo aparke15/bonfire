@@ -16,7 +16,10 @@
 
 use crate::{
     snapshot::SnapshotKind,
-    store::{Location, Sidecar, SnapshotId, SnapshotRef, SnapshotStore, StoredSnapshot},
+    store::{
+        Location, LockedSnapshotStore, Sidecar, SnapshotId, SnapshotRef, SnapshotStore,
+        StoredSnapshot,
+    },
     types::QuickSelection,
 };
 use anyhow::{Context as _, bail};
@@ -55,7 +58,7 @@ fn read_pointer(store: &SnapshotStore<'_>, game_slug: &str) -> anyhow::Result<Op
 }
 
 /// Points the quick slot of the snapshot's game at it.
-pub(crate) fn set_current(store: &SnapshotStore<'_>, id: &SnapshotId) -> anyhow::Result<()> {
+pub(crate) fn set_current(store: &LockedSnapshotStore<'_>, id: &SnapshotId) -> anyhow::Result<()> {
     store.write_sidecar(
         id.game(),
         &Pointer {
@@ -81,7 +84,10 @@ pub(crate) fn current(
 
 /// Forgets the quickload slot if it is `id` (which is going away), so
 /// quickload falls back to the newest quicksave.
-pub(crate) fn clear_if_current(store: &SnapshotStore<'_>, id: &SnapshotId) -> anyhow::Result<()> {
+pub(crate) fn clear_if_current(
+    store: &LockedSnapshotStore<'_>,
+    id: &SnapshotId,
+) -> anyhow::Result<()> {
     if read_pointer(store, id.game()).ok().flatten().as_ref() == Some(id) {
         store.remove_sidecar::<Pointer>(id.game())?;
     }

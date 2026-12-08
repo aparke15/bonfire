@@ -7,7 +7,7 @@
 //! order; a folder a snapshot names that is missing from the list still
 //! shows up. Filed snapshots are never pruned by retention.
 
-use crate::store::{Location, Sidecar, SnapshotId, SnapshotStore};
+use crate::store::{Location, LockedSnapshotStore, Sidecar, SnapshotId, SnapshotStore};
 use anyhow::bail;
 use serde::{Deserialize, Serialize};
 
@@ -48,7 +48,11 @@ pub(crate) fn read(store: &SnapshotStore<'_>, game_slug: &str) -> anyhow::Result
         .unwrap_or_default())
 }
 
-fn write(store: &SnapshotStore<'_>, game_slug: &str, folders: &[String]) -> anyhow::Result<()> {
+fn write(
+    store: &LockedSnapshotStore<'_>,
+    game_slug: &str,
+    folders: &[String],
+) -> anyhow::Result<()> {
     store.write_sidecar(
         game_slug,
         &FolderList {
@@ -91,7 +95,7 @@ pub(crate) fn list(
 /// Adds a folder (no-op when it exists, in any letter case) and returns its
 /// name as stored.
 pub(crate) fn ensure(
-    store: &SnapshotStore<'_>,
+    store: &LockedSnapshotStore<'_>,
     game_slug: &str,
     name: &str,
 ) -> anyhow::Result<String> {
@@ -113,7 +117,7 @@ pub(crate) fn ensure(
 
 /// Files a snapshot in `folder` (created if needed), or unfiles it.
 pub(crate) fn move_snapshot(
-    store: &SnapshotStore<'_>,
+    store: &LockedSnapshotStore<'_>,
     id: &SnapshotId,
     folder: Option<&str>,
 ) -> anyhow::Result<crate::types::SnapshotSummary> {
@@ -129,7 +133,7 @@ pub(crate) fn move_snapshot(
 /// Renames a folder and refiles its snapshots. Renaming onto another
 /// existing folder merges the two.
 pub(crate) fn rename(
-    store: &SnapshotStore<'_>,
+    store: &LockedSnapshotStore<'_>,
     game_slug: &str,
     from: &str,
     to: &str,
@@ -172,7 +176,7 @@ pub(crate) fn rename(
 
 /// Removes a folder. Its snapshots stay, unfiled. Returns how many there were.
 pub(crate) fn remove(
-    store: &SnapshotStore<'_>,
+    store: &LockedSnapshotStore<'_>,
     game_slug: &str,
     name: &str,
 ) -> anyhow::Result<usize> {
@@ -215,7 +219,7 @@ mod tests {
     #[test]
     fn ensure_is_case_insensitive_and_keeps_order() {
         let root = crate::test_support::temp_dir();
-        let root = &SnapshotStore::new(&root);
+        let root = &LockedSnapshotStore::acquire(&root, std::time::Duration::ZERO).unwrap();
         assert_eq!(ensure(root, "ds3", "Bosses").unwrap(), "Bosses");
         assert_eq!(ensure(root, "ds3", "Any%").unwrap(), "Any%");
         assert_eq!(ensure(root, "ds3", "bosses").unwrap(), "Bosses");

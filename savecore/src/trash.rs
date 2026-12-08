@@ -8,7 +8,7 @@
 
 use crate::{
     quick,
-    store::{Location, SnapshotId, SnapshotStore},
+    store::{Location, LockedSnapshotStore, SnapshotId, SnapshotStore},
     types::{SnapshotSummary, TrashEntry},
 };
 use anyhow::bail;
@@ -17,7 +17,7 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 /// Moves a live snapshot to the trash. If it was the quickload slot,
 /// quickload falls back to the newest quicksave.
 pub(crate) fn move_to_trash(
-    store: &SnapshotStore<'_>,
+    store: &LockedSnapshotStore<'_>,
     id: &SnapshotId,
     now: DateTime<Utc>,
 ) -> anyhow::Result<SnapshotSummary> {
@@ -63,7 +63,7 @@ fn rfc3339(at: DateTime<Utc>) -> String {
 /// Permanently deletes trashed snapshots: the given IDs, or everything in
 /// the trash of one game or all. Returns the IDs deleted.
 pub(crate) fn delete_forever(
-    store: &SnapshotStore<'_>,
+    store: &LockedSnapshotStore<'_>,
     game_slug: Option<&str>,
     ids: Option<&[SnapshotId]>,
 ) -> anyhow::Result<Vec<SnapshotId>> {
@@ -88,7 +88,7 @@ pub(crate) fn delete_forever(
 /// Deletes trash older than `trash_days` (0 keeps it forever). Entries
 /// without a readable trash date are kept.
 pub(crate) fn purge_expired(
-    store: &SnapshotStore<'_>,
+    store: &LockedSnapshotStore<'_>,
     game_slug: Option<&str>,
     trash_days: u32,
     now: DateTime<Utc>,

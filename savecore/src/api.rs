@@ -6,7 +6,7 @@ use crate::{
     context::Context,
     folders, process, quick, resolve, restore, retention,
     snapshot::{self, SnapshotKind},
-    store::{Location, SnapshotId},
+    store::{Location, LockedSnapshotStore, SnapshotId},
     trash,
     types::*,
 };
@@ -36,10 +36,10 @@ pub fn detect_games(ctx: &Context) -> anyhow::Result<DetectGamesResult> {
 }
 
 pub fn backup_game(ctx: &Context, request: &BackupRequest) -> anyhow::Result<BackupResult> {
-    let _lock = (!request.dry_run)
+    let store = (!request.dry_run)
         .then(|| ctx.lock_backup_root())
         .transpose()?;
-    backup::backup(ctx, request)
+    backup::backup(ctx, store.as_ref(), request)
 }
 
 pub fn plan_restore(ctx: &Context, request: &RestoreRequest) -> anyhow::Result<RestorePlanResult> {
@@ -54,18 +54,21 @@ pub fn restore_game(
     request: &RestoreRequest,
     dry_run: bool,
 ) -> anyhow::Result<RestoreResult> {
-    let _lock = (!dry_run).then(|| ctx.lock_backup_root()).transpose()?;
-    restore_locked(ctx, request, dry_run)
+    let store = (!dry_run).then(|| ctx.lock_backup_root()).transpose()?;
+    restore_with(ctx, store.as_ref(), request)
 }
 
-fn restore_locked(
+/// Restores with the backup-root lock `store`, or as a dry run without it.
+fn restore_with(
     ctx: &Context,
+    store: Option<&LockedSnapshotStore<'_>>,
     request: &RestoreRequest,
-    dry_run: bool,
 ) -> anyhow::Result<RestoreResult> {
-    let mut result = restore::restore(ctx, request, dry_run)?;
-    if result.safety_backup.is_some() {
-        result.pruned = prune_after_write(ctx, &request.game_slug, SnapshotKind::Safety)?;
+    let mut result = restore::restore(ctx, store, request)?;
+    if let Some(store) = store
+        && result.safety_backup.is_some()
+    {
+        result.pruned = prune_after_write(ctx, store, &request.game_slug, SnapshotKind::Safety)?;
     }
     Ok(result)
 }
@@ -74,17 +77,17 @@ fn restore_locked(
 /// so a failure says so.
 fn prune_after_write(
     ctx: &Context,
+    store: &LockedSnapshotStore<'_>,
     game_slug: &str,
     kind: SnapshotKind,
 ) -> anyhow::Result<Vec<String>> {
     let settings = ctx.settings();
-    let store = ctx.snapshots();
-    let removed = retention::prune(&store, game_slug, &settings.retention, &[kind], false)
+    let removed = retention::prune(store, game_slug, &settings.retention, &[kind])
         .context("the snapshot was written, but pruning old snapshots failed")?;
     // Best effort: an old trash entry that can't be deleted now will be
     // tried again next time.
     let _ = trash::purge_expired(
-        &store,
+        store,
         Some(game_slug),
         settings.retention.trash_days,
         chrono::Utc::now(),
@@ -96,9 +99,10 @@ fn prune_after_write(
 /// slot. Works while the game is running (the read waits for the files to
 /// settle). Older quicksaves beyond `[retention] quick` are pruned.
 pub fn quicksave(ctx: &Context, request: &QuickRequest) -> anyhow::Result<QuicksaveResult> {
-    let _lock = ctx.lock_backup_root()?;
+    let store = ctx.lock_backup_root()?;
     let backup = backup::backup(
         ctx,
+        Some(&store),
         &BackupRequest {
             game_slug: request.game_slug.clone(),
             steam_id64: request.steam_id64.clone(),
@@ -110,8 +114,8 @@ pub fn quicksave(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quicks
         .snapshot_id
         .as_deref()
         .context("quicksave was not written to the backup root")?;
-    quick::set_current(&ctx.snapshots(), &SnapshotId::parse(id)?)?;
-    let pruned = prune_after_write(ctx, &request.game_slug, SnapshotKind::Quick)?;
+    quick::set_current(&store, &SnapshotId::parse(id)?)?;
+    let pruned = prune_after_write(ctx, &store, &request.game_slug, SnapshotKind::Quick)?;
     Ok(QuicksaveResult { backup, pruned })
 }
 
@@ -122,8 +126,7 @@ pub fn quicksave(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quicks
 /// request names one.
 pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<QuickloadResult> {
     ctx.game(&request.game_slug)?;
-    let _lock = ctx.lock_backup_root()?;
-    let store = ctx.snapshots();
+    let store = ctx.lock_backup_root()?;
     let snapshot_id = quick::current(&store, &request.game_slug)?.with_context(|| {
         format!(
             "no quicksave for {} yet; quicksave first",
@@ -134,15 +137,15 @@ pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quickl
         format!("the current quicksave {snapshot_id} can't be used; quicksave or select another")
     })?;
     let snapshot_id = snapshot_id.to_string();
-    let restore = restore_locked(
+    let restore = restore_with(
         ctx,
+        Some(&store),
         &RestoreRequest {
             game_slug: request.game_slug.clone(),
             snapshot: snapshot_id.clone(),
             steam_id64: request.steam_id64.clone().or(loaded.metadata.steam_id64),
             allow_while_running: true,
         },
-        false,
     )?;
     Ok(QuickloadResult {
         snapshot_id,
@@ -172,10 +175,10 @@ pub fn select_quick(
     selection: &QuickSelection,
 ) -> anyhow::Result<QuickSlotsResult> {
     ctx.game(game_slug)?;
-    let _lock = ctx.lock_backup_root()?;
-    let store = ctx.snapshots();
+    let store = ctx.lock_backup_root()?;
     let id = quick::resolve_selection(&store, game_slug, selection)?;
     quick::set_current(&store, &id)?;
+    drop(store);
     quick_slots(ctx, game_slug)
 }
 
@@ -184,13 +187,10 @@ pub fn select_quick(
 /// pruned. [`crate::watch::AutoBackup`] calls this.
 pub fn auto_backup(ctx: &Context, request: &AutoBackupRequest) -> anyhow::Result<AutoBackupResult> {
     let game = ctx.game(&request.game_slug)?;
-    let _lock = ctx.lock_backup_root()?;
+    let store = ctx.lock_backup_root()?;
     let (source, candidates) = backup::resolve_source(&game, request.steam_id64.as_deref())?;
     let current = backup::read_current(ctx, &game, &source)?;
-    if let Some(id) = ctx
-        .snapshots()
-        .find_matching(&request.game_slug, &current.files)?
-    {
+    if let Some(id) = store.find_matching(&request.game_slug, &current.files)? {
         return Ok(AutoBackupResult {
             snapshot: None,
             unchanged_since: Some(id.to_string()),
@@ -199,6 +199,7 @@ pub fn auto_backup(ctx: &Context, request: &AutoBackupRequest) -> anyhow::Result
     }
     let snapshot = backup::write_snapshot(
         ctx,
+        Some(&store),
         &game,
         &source,
         &candidates,
@@ -209,7 +210,7 @@ pub fn auto_backup(ctx: &Context, request: &AutoBackupRequest) -> anyhow::Result
         },
         current,
     )?;
-    let pruned = prune_after_write(ctx, &request.game_slug, SnapshotKind::Auto)?;
+    let pruned = prune_after_write(ctx, &store, &request.game_slug, SnapshotKind::Auto)?;
     Ok(AutoBackupResult {
         snapshot: Some(snapshot),
         unchanged_since: None,
@@ -227,23 +228,31 @@ pub fn prune(ctx: &Context, game_slug: Option<&str>, dry_run: bool) -> anyhow::R
             .map(|manifest| manifest.slug.clone())
             .collect(),
     };
-    let _lock = (!dry_run).then(|| ctx.lock_backup_root()).transpose()?;
     let settings = ctx.settings();
-    let store = ctx.snapshots();
     let mut removed = Vec::new();
-    for slug in slugs {
-        removed.extend(retention::prune(
-            &store,
-            &slug,
-            &settings.retention,
-            &retention::AUTOMATIC_KINDS,
-            dry_run,
-        )?);
-    }
-    let purged_trash = if dry_run {
-        Vec::new()
+    let mut purged_trash = Vec::new();
+    if dry_run {
+        let store = ctx.snapshots();
+        for slug in slugs {
+            let rotated = retention::rotated(
+                &store,
+                &slug,
+                &settings.retention,
+                &retention::AUTOMATIC_KINDS,
+            )?;
+            removed.extend(rotated.into_iter().map(|entry| entry.summary));
+        }
     } else {
-        trash::purge_expired(
+        let store = ctx.lock_backup_root()?;
+        for slug in slugs {
+            removed.extend(retention::prune(
+                &store,
+                &slug,
+                &settings.retention,
+                &retention::AUTOMATIC_KINDS,
+            )?);
+        }
+        purged_trash = trash::purge_expired(
             &store,
             game_slug,
             settings.retention.trash_days,
@@ -251,8 +260,8 @@ pub fn prune(ctx: &Context, game_slug: Option<&str>, dry_run: bool) -> anyhow::R
         )?
         .iter()
         .map(ToString::to_string)
-        .collect()
-    };
+        .collect();
+    }
     Ok(PruneResult {
         dry_run,
         retention: settings.retention,
@@ -266,8 +275,7 @@ pub fn prune(ctx: &Context, game_slug: Option<&str>, dry_run: bool) -> anyhow::R
 /// quicksave.
 pub fn delete_snapshot(ctx: &Context, id: &str) -> anyhow::Result<SnapshotSummary> {
     let id = SnapshotId::parse(id)?;
-    let _lock = ctx.lock_backup_root()?;
-    trash::move_to_trash(&ctx.snapshots(), &id, chrono::Utc::now())
+    trash::move_to_trash(&ctx.lock_backup_root()?, &id, chrono::Utc::now())
 }
 
 /// Lists the trash of one game or all, most recently deleted first.
@@ -286,8 +294,7 @@ pub fn list_trash(ctx: &Context, game_slug: Option<&str>) -> anyhow::Result<List
 /// Moves a snapshot from the trash back into the backup root.
 pub fn restore_from_trash(ctx: &Context, id: &str) -> anyhow::Result<SnapshotSummary> {
     let id = SnapshotId::parse(id)?;
-    let _lock = ctx.lock_backup_root()?;
-    ctx.snapshots().untrash(&id)
+    ctx.lock_backup_root()?.untrash(&id)
 }
 
 /// Deletes trashed snapshots for good: `ids`, or the whole trash of one game
@@ -307,9 +314,8 @@ pub fn empty_trash(
                 .collect::<anyhow::Result<Vec<_>>>()
         })
         .transpose()?;
-    let _lock = ctx.lock_backup_root()?;
     Ok(
-        trash::delete_forever(&ctx.snapshots(), game_slug, ids.as_deref())?
+        trash::delete_forever(&ctx.lock_backup_root()?, game_slug, ids.as_deref())?
             .iter()
             .map(ToString::to_string)
             .collect(),
@@ -342,8 +348,7 @@ pub fn list_folders(ctx: &Context, game_slug: &str) -> anyhow::Result<ListFolder
 /// Creates a folder (or finds it, ignoring letter case) and returns its name.
 pub fn create_folder(ctx: &Context, game_slug: &str, name: &str) -> anyhow::Result<String> {
     let slug = ctx.game(game_slug)?.manifest.slug.clone();
-    let _lock = ctx.lock_backup_root()?;
-    folders::ensure(&ctx.snapshots(), &slug, name)
+    folders::ensure(&ctx.lock_backup_root()?, &slug, name)
 }
 
 /// Renames a folder, refiling its snapshots; renaming onto an existing
@@ -355,15 +360,13 @@ pub fn rename_folder(
     to: &str,
 ) -> anyhow::Result<String> {
     let slug = ctx.game(game_slug)?.manifest.slug.clone();
-    let _lock = ctx.lock_backup_root()?;
-    folders::rename(&ctx.snapshots(), &slug, from, to)
+    folders::rename(&ctx.lock_backup_root()?, &slug, from, to)
 }
 
 /// Removes a folder; its snapshots stay, unfiled. Returns how many.
 pub fn remove_folder(ctx: &Context, game_slug: &str, name: &str) -> anyhow::Result<usize> {
     let slug = ctx.game(game_slug)?.manifest.slug.clone();
-    let _lock = ctx.lock_backup_root()?;
-    folders::remove(&ctx.snapshots(), &slug, name)
+    folders::remove(&ctx.lock_backup_root()?, &slug, name)
 }
 
 /// Files a snapshot in a folder (created if needed), or with `None` unfiles it.
@@ -373,8 +376,7 @@ pub fn move_snapshot(
     folder: Option<&str>,
 ) -> anyhow::Result<SnapshotSummary> {
     let id = SnapshotId::parse(id)?;
-    let _lock = ctx.lock_backup_root()?;
-    folders::move_snapshot(&ctx.snapshots(), &id, folder)
+    folders::move_snapshot(&ctx.lock_backup_root()?, &id, folder)
 }
 
 /// Sets or (with `None` or an empty label) clears a snapshot's label.
@@ -388,9 +390,8 @@ pub fn label_snapshot(
         .map(str::trim)
         .filter(|label| !label.is_empty())
         .map(str::to_string);
-    let _lock = ctx.lock_backup_root()?;
     Ok(ctx
-        .snapshots()
+        .lock_backup_root()?
         .update_metadata(&id, |metadata| metadata.label = label)?
         .summary)
 }
@@ -1378,9 +1379,8 @@ mod tests {
                 .is_empty()
         );
         let ctx = fixture.ctx();
-        let root = ctx.snapshots();
         let purged = crate::trash::purge_expired(
-            &root,
+            &ctx.lock_backup_root().unwrap(),
             None,
             30,
             chrono::Utc::now() + chrono::Duration::days(31),
@@ -1392,7 +1392,7 @@ mod tests {
         delete_snapshot(&fixture.ctx(), &id).unwrap();
         let far = chrono::Utc::now() + chrono::Duration::days(10_000);
         assert!(
-            crate::trash::purge_expired(&root, None, 0, far)
+            crate::trash::purge_expired(&ctx.lock_backup_root().unwrap(), None, 0, far)
                 .unwrap()
                 .is_empty()
         );

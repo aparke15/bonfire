@@ -14,6 +14,7 @@ use crate::{
     context::{Context, Game},
     process, resolve,
     snapshot::{self, LoadedSnapshot, SnapshotKind, SnapshotMetadata},
+    store::LockedSnapshotStore,
     types::*,
 };
 use anyhow::{Context as _, bail};
@@ -162,11 +163,12 @@ fn target_warnings(
     warnings
 }
 
-/// Restores a snapshot. The caller holds the backup-root lock.
+/// Restores a snapshot. `store` is the backup-root lock; without it this is
+/// a dry run.
 pub(crate) fn restore(
     ctx: &Context,
+    store: Option<&LockedSnapshotStore<'_>>,
     request: &RestoreRequest,
-    dry_run: bool,
 ) -> anyhow::Result<RestoreResult> {
     let Planned {
         game,
@@ -183,15 +185,15 @@ pub(crate) fn restore(
         bail!("restore blocked: {}", reasons.join("; "));
     }
     let target = target.context("restore destination was not resolved")?;
-    if dry_run {
+    let Some(store) = store else {
         return Ok(RestoreResult {
-            dry_run,
+            dry_run: true,
             plan,
             safety_backup: None,
             current_save_matches: None,
             pruned: Vec::new(),
         });
-    }
+    };
 
     // Read and check everything before touching the save directory.
     let names = plan
@@ -230,7 +232,7 @@ pub(crate) fn restore(
         current_save_matches = if snapshot.metadata.files == current.files {
             Some(plan.snapshot.id.clone())
         } else {
-            ctx.snapshots()
+            store
                 .find_matching(&game.manifest.slug, &current.files)?
                 .map(|id| id.to_string())
         };
@@ -245,6 +247,7 @@ pub(crate) fn restore(
             };
             safety_backup = Some(backup::write_snapshot(
                 ctx,
+                Some(store),
                 &game,
                 &target,
                 &plan.resolved_candidates,
@@ -266,7 +269,7 @@ pub(crate) fn restore(
     })?;
 
     Ok(RestoreResult {
-        dry_run,
+        dry_run: false,
         plan,
         safety_backup,
         current_save_matches,

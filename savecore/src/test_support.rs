@@ -168,6 +168,7 @@ impl Fixture {
         let dir = temp_dir();
         let steam_root = dir.join("steam");
         let steamapps = steam_root.join("steamapps");
+        fs::create_dir_all(&steamapps).unwrap();
         let save_parent = match Os::host() {
             Os::Windows => app_data(&dir).join("EldenRing"),
             Os::Linux => steamapps.join(ER_PROTON_SAVE_SUBDIR),

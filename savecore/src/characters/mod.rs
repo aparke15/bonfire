@@ -556,7 +556,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(copied.name.as_deref(), Some("Second"));
-        assert_eq!(copied.save_dir, second_dir.as_str());
+        assert!(
+            copied.save_dir.ends_with(&FRIEND.to_string()),
+            "{}",
+            copied.save_dir
+        );
+        let second = fs::read(second_dir.join("ER0000.sl2")).unwrap();
+        let second = super::elden_ring::read(&second).unwrap();
+        assert_eq!(second.slots[1].name.as_deref(), Some("Second"));
         assert_eq!(live(&fixture), first);
     }
 

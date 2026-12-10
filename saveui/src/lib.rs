@@ -11,6 +11,8 @@
 pub mod app;
 pub mod app_config;
 pub mod autostart;
+#[cfg(target_os = "linux")]
+mod color_scheme;
 pub mod hotkeys;
 pub mod hub;
 pub mod instance;
@@ -19,6 +21,7 @@ mod jobs;
 mod keyhook;
 pub mod notify;
 pub mod theme;
+mod theme_settings;
 pub mod tray;
 
 use eframe::egui;
@@ -56,6 +59,9 @@ pub struct Shared {
     /// A tray host is showing our icon, so closing the window can keep the
     /// app running.
     pub tray_available: Arc<AtomicBool>,
+    /// The desktop asks for light windows, where egui can't tell by itself
+    /// (Linux; see `color_scheme`).
+    pub prefers_light: Arc<AtomicBool>,
 }
 
 impl Shared {
@@ -127,6 +133,8 @@ pub fn run() -> anyhow::Result<()> {
         let wake = shared.clone();
         hub.set_repaint(Some(Box::new(move || wake.wake())));
     }
+    #[cfg(target_os = "linux")]
+    color_scheme::watch(shared.clone());
     #[cfg(target_os = "linux")]
     let _tray = tray::spawn(window_sender.clone(), hub.sender(), shared.clone());
 

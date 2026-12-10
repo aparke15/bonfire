@@ -7,6 +7,7 @@ All notable changes to Soft Souls Saver are recorded here. The format follows [K
 Fixes from beta testing on Windows.
 
 ### Added
+- Themes: 13 dark and 13 light ones, or **System**, which follows the desktop's light or dark mode. Pick one in **Settings**; it applies and is saved right away.
 - Folders: one level of folders per game to organize snapshots (`savectl folder`, `move`, `backup --folder`, `list-snapshots --folder`; a folder bar in the app). Filing a snapshot never moves its files.
 - Trash: deleting a snapshot (`savectl delete`, **Delete** in the app) moves it to the game's trash, from which it can be restored. Trash older than `[retention] trash_days` (default 30; 0 keeps it) is emptied automatically; `savectl trash empty --yes` or the app's **Empty trash** does it now.
 - Dark Souls II (the original release, `ds2`). It shares its save folder and executable name with Scholar of the First Sin; save file patterns and the install folder keep them apart.
@@ -15,6 +16,8 @@ Fixes from beta testing on Windows.
 - Running games are marked in the game list (a green name and a RUNNING tag), checked every 2 seconds instead of only on Refresh.
 
 ### Changed
+- On Linux the app now follows a desktop set to light mode. It was always dark before; pick a dark theme in **Settings** to keep that.
+- Warnings, errors and the running game's name have more contrast, in light mode above all.
 - The Steam account picked per game is core config (`[steam_ids]` in `config.toml`), so `savectl` uses it too when no `--steam-id64` is given. An older `[app].steam_ids` is still read, and moved to `[steam_ids]` when the app next saves its settings.
 - Retention no longer removes labeled snapshots or snapshots in a folder, and doesn't count them toward the limits.
 - Safety snapshots record "before restoring …" in their notes instead of their label, so they still rotate.

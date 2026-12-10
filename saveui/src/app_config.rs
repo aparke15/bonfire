@@ -4,6 +4,7 @@
 //! `[app]` through it. The Steam account per game is core config
 //! (`[steam_ids]`), edited through [`CoreConfig`].
 
+use crate::theme;
 use anyhow::{Context as _, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use savecore::{
@@ -28,6 +29,9 @@ pub struct AppSettings {
     pub close_to_tray: bool,
     pub start_minimized: bool,
     pub start_on_login: bool,
+    /// `system`, or the id of a built-in theme. Kept as written when it's
+    /// neither, such as one from a newer version.
+    pub theme: String,
     /// Games whose saves are backed up automatically while the app runs.
     pub auto_backup: Vec<String>,
     /// The game hotkeys act on when no supported game is running.
@@ -45,6 +49,7 @@ impl Default for AppSettings {
             close_to_tray: true,
             start_minimized: false,
             start_on_login: false,
+            theme: theme::SYSTEM.into(),
             auto_backup: Vec::new(),
             active_game: None,
         }
@@ -75,6 +80,7 @@ pub fn app_settings(doc: &ConfigDocument) -> AppSettings {
         close_to_tray: bool_or("close_to_tray", defaults.close_to_tray),
         start_minimized: bool_or("start_minimized", defaults.start_minimized),
         start_on_login: bool_or("start_on_login", defaults.start_on_login),
+        theme: string_or("theme", &defaults.theme),
         auto_backup: app
             .get("auto_backup")
             .and_then(Item::as_array)
@@ -91,6 +97,11 @@ pub fn app_settings(doc: &ConfigDocument) -> AppSettings {
             .filter(|game| !game.is_empty())
             .map(str::to_string),
     }
+}
+
+/// Writes only the theme in `settings` into `[app]`.
+pub fn set_theme(doc: &mut ConfigDocument, settings: &AppSettings) {
+    set_value(doc.table_mut("app"), "theme", settings.theme.as_str());
 }
 
 /// Writes `settings` into `[app]`, after checking the hotkeys. Touches no
@@ -111,6 +122,7 @@ pub fn set_app_settings(doc: &mut ConfigDocument, settings: &AppSettings) -> any
         bail!("quicksave and quickload need different keys");
     }
 
+    set_theme(doc, settings);
     let app = doc.table_mut("app");
     set_value(app, "hotkeys_enabled", settings.hotkeys_enabled);
     set_value(app, "quicksave_key", settings.quicksave_key.trim());
@@ -240,6 +252,28 @@ mod tests {
             app_settings(&ConfigDocument::load(&path).unwrap()),
             settings
         );
+    }
+
+    #[test]
+    fn theme_is_written_alone_and_unknown_ones_survive() {
+        let (_dir, path) =
+            temp_config("[app]\nquicksave_key = \"oops\"\ntheme = \"ember\" # cozy\n");
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        let mut settings = app_settings(&doc);
+        assert_eq!(settings.theme, "ember");
+        settings.theme = "from-the-future".into();
+        set_theme(&mut doc, &settings);
+        doc.save().unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[app]\nquicksave_key = \"oops\"\ntheme = \"from-the-future\" # cozy\n"
+        );
+
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        let mut settings = app_settings(&doc);
+        settings.quicksave_key = "F5".into();
+        set_app_settings(&mut doc, &settings).unwrap();
+        assert_eq!(app_settings(&doc).theme, "from-the-future");
     }
 
     #[test]

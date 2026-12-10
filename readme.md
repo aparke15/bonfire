@@ -130,6 +130,17 @@ cargo run -p savectl -- folder rename elden-ring "Any%" Speedruns    # onto an e
 cargo run -p savectl -- folder remove elden-ring Speedruns           # its snapshots become unfiled
 ```
 
+Move characters between saves (Elden Ring; the game must be closed, and the live save is kept as a safety snapshot first):
+
+```sh
+cargo run -p savectl -- characters elden-ring                                  # slots of the live save
+cargo run -p savectl -- characters elden-ring --snapshot elden-ring/<timestamp>
+cargo run -p savectl -- copy-character elden-ring --from-slot 1 --to-slot 3     # duplicate within the save
+cargo run -p savectl -- copy-character elden-ring --from-snapshot elden-ring/<timestamp> --from-slot 2 --to-slot 2 --replace
+```
+
+A character from another Steam account's save gets the live save's account ID. Seamless Co-op files: `--file` / `--from-file` / `--to-file ER0000.co2`. The format notes are in [`savecore/src/characters/elden_ring.rs`](savecore/src/characters/elden_ring.rs).
+
 Delete a snapshot to the trash, and get it back (trash older than `[retention] trash_days` is emptied by retention):
 
 ```sh

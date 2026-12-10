@@ -4,12 +4,12 @@
 //! `[app]` through it. The Steam account per game is core config
 //! (`[steam_ids]`), edited through [`CoreConfig`].
 
-use crate::theme;
+use crate::theme::{self, CustomTheme, ThemeColors};
 use anyhow::{Context as _, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use savecore::{
     config::{ConfigDocument, CoreConfig, set_value},
-    toml_edit::{self, Item},
+    toml_edit::{self, Item, TableLike},
 };
 
 pub const DEFAULT_QUICKSAVE_KEY: &str = "F5";
@@ -29,9 +29,13 @@ pub struct AppSettings {
     pub close_to_tray: bool,
     pub start_minimized: bool,
     pub start_on_login: bool,
-    /// `system`, or the id of a built-in theme. Kept as written when it's
-    /// neither, such as one from a newer version.
+    /// `system`, the id of a built-in theme, or the name of one in `themes`.
+    /// Kept as written when it's none of them, such as one from a newer
+    /// version.
     pub theme: String,
+    /// The player's own themes, by name. Read here, but changed only through
+    /// [`save_custom_theme`] and [`delete_custom_theme`].
+    pub themes: Vec<CustomTheme>,
     /// Games whose saves are backed up automatically while the app runs.
     pub auto_backup: Vec<String>,
     /// The game hotkeys act on when no supported game is running.
@@ -50,6 +54,7 @@ impl Default for AppSettings {
             start_minimized: false,
             start_on_login: false,
             theme: theme::SYSTEM.into(),
+            themes: Vec::new(),
             auto_backup: Vec::new(),
             active_game: None,
         }
@@ -81,6 +86,7 @@ pub fn app_settings(doc: &ConfigDocument) -> AppSettings {
         start_minimized: bool_or("start_minimized", defaults.start_minimized),
         start_on_login: bool_or("start_on_login", defaults.start_on_login),
         theme: string_or("theme", &defaults.theme),
+        themes: custom_themes(doc).0,
         auto_backup: app
             .get("auto_backup")
             .and_then(Item::as_array)
@@ -99,13 +105,128 @@ pub fn app_settings(doc: &ConfigDocument) -> AppSettings {
     }
 }
 
-/// Writes only the theme in `settings` into `[app]`.
-pub fn set_theme(doc: &mut ConfigDocument, settings: &AppSettings) {
-    set_value(doc.table_mut("app"), "theme", settings.theme.as_str());
+/// The player's themes in `[app.themes]`, and what's wrong with those that
+/// can't be used. Nothing is done to the latter in the file.
+pub fn custom_themes(doc: &ConfigDocument) -> (Vec<CustomTheme>, Vec<String>) {
+    let mut themes = Vec::new();
+    let mut problems = Vec::new();
+    if let Some(table) = themes_table(doc) {
+        for (name, item) in table.iter() {
+            match theme_colors(item) {
+                Ok(colors) => themes.push(CustomTheme {
+                    name: name.to_string(),
+                    colors,
+                }),
+                Err(problem) => problems.push(format!("Theme \"{name}\" can't be used. {problem}")),
+            }
+        }
+    }
+    (themes, problems)
+}
+
+fn themes_table(doc: &ConfigDocument) -> Option<&dyn TableLike> {
+    doc.table("app")?.get("themes")?.as_table_like()
+}
+
+fn theme_colors(item: &Item) -> Result<ThemeColors, String> {
+    let color = |key: &str| {
+        let value = item.get(key).ok_or(format!("It has no `{key}` color."))?;
+        value
+            .as_str()
+            .and_then(theme::parse_hex)
+            .ok_or(format!("Its `{key}` isn't a color like \"#1a2b3c\"."))
+    };
+    let colors = ThemeColors {
+        background: color("background")?,
+        text: color("text")?,
+        accent: color("accent")?,
+    };
+    match colors.problems() {
+        problems if problems.is_empty() => Ok(colors),
+        problems => Err(problems.join(" ")),
+    }
+}
+
+/// Switches to the theme `id`.
+pub fn set_theme(doc: &mut ConfigDocument, id: &str) {
+    set_value(doc.table_mut("app"), "theme", id);
+}
+
+/// Adds the player's theme, or replaces the one called `original`, and
+/// switches to it.
+pub fn save_custom_theme(
+    doc: &mut ConfigDocument,
+    original: Option<&str>,
+    theme: &CustomTheme,
+) -> anyhow::Result<()> {
+    let name = theme.name.trim();
+    // A theme may keep a name that a newer version made a built-in one's.
+    if original != Some(name)
+        && let Some(problem) = theme::name_problem(name)
+    {
+        bail!(problem);
+    }
+    if let Some(problem) = theme.colors.problems().first() {
+        bail!(problem.clone());
+    }
+    // Also the ones that can't be used: they're still in the file.
+    let taken = themes_table(doc).is_some_and(|table| {
+        table.iter().any(|(other, _)| {
+            original != Some(other) && other.to_lowercase() == name.to_lowercase()
+        })
+    });
+    if taken {
+        bail!("There is already a theme called \"{name}\".");
+    }
+
+    let app = doc.table_mut("app");
+    let themes = app
+        .entry("themes")
+        .or_insert_with(|| {
+            let mut table = toml_edit::Table::new();
+            // No empty `[app.themes]` header.
+            table.set_implicit(true);
+            Item::Table(table)
+        })
+        .as_table_like_mut()
+        .context("`app.themes` in the settings file isn't a table")?;
+    if let Some(original) = original.filter(|original| *original != name) {
+        themes.remove(original);
+    }
+    if themes.get(name).is_none() {
+        themes.insert(name, toml_edit::table());
+    }
+    let entry = themes
+        .get_mut(name)
+        .and_then(Item::as_table_like_mut)
+        .context("the theme in the settings file isn't a table")?;
+    for (key, color) in [
+        ("background", theme.colors.background),
+        ("text", theme.colors.text),
+        ("accent", theme.colors.accent),
+    ] {
+        set_value(entry, key, theme::to_hex(color));
+    }
+    set_theme(doc, name);
+    Ok(())
+}
+
+/// Removes the player's theme, and switches to System if it was in use.
+pub fn delete_custom_theme(doc: &mut ConfigDocument, name: &str) {
+    let app = doc.table_mut("app");
+    if let Some(themes) = app.get_mut("themes").and_then(Item::as_table_like_mut) {
+        themes.remove(name);
+        if themes.is_empty() {
+            app.remove("themes");
+        }
+    }
+    if app.get("theme").and_then(Item::as_str) == Some(name) {
+        set_theme(doc, theme::SYSTEM);
+    }
 }
 
 /// Writes `settings` into `[app]`, after checking the hotkeys. Touches no
-/// other table, and leaves an older `[app].steam_ids` for
+/// other table, leaves the player's themes alone, and leaves an older `[app].steam_ids` for
 /// [`ConfigDocument::set_core`] to move.
 pub fn set_app_settings(doc: &mut ConfigDocument, settings: &AppSettings) -> anyhow::Result<()> {
     for key in [&settings.quicksave_key, &settings.quickload_key] {
@@ -122,7 +243,7 @@ pub fn set_app_settings(doc: &mut ConfigDocument, settings: &AppSettings) -> any
         bail!("quicksave and quickload need different keys");
     }
 
-    set_theme(doc, settings);
+    set_theme(doc, &settings.theme);
     let app = doc.table_mut("app");
     set_value(app, "hotkeys_enabled", settings.hotkeys_enabled);
     set_value(app, "quicksave_key", settings.quicksave_key.trim());
@@ -259,10 +380,8 @@ mod tests {
         let (_dir, path) =
             temp_config("[app]\nquicksave_key = \"oops\"\ntheme = \"ember\" # cozy\n");
         let mut doc = ConfigDocument::load(&path).unwrap();
-        let mut settings = app_settings(&doc);
-        assert_eq!(settings.theme, "ember");
-        settings.theme = "from-the-future".into();
-        set_theme(&mut doc, &settings);
+        assert_eq!(app_settings(&doc).theme, "ember");
+        set_theme(&mut doc, "from-the-future");
         doc.save().unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
@@ -274,6 +393,111 @@ mod tests {
         settings.quicksave_key = "F5".into();
         set_app_settings(&mut doc, &settings).unwrap();
         assert_eq!(app_settings(&doc).theme, "from-the-future");
+    }
+
+    fn custom(name: &str, background: &str) -> CustomTheme {
+        CustomTheme {
+            name: name.into(),
+            colors: ThemeColors {
+                background: theme::parse_hex(background).unwrap(),
+                text: theme::parse_hex("#f5e6e0").unwrap(),
+                accent: theme::parse_hex("#e5484d").unwrap(),
+            },
+        }
+    }
+
+    #[test]
+    fn custom_themes_are_added_edited_renamed_and_deleted() {
+        let (_dir, path) = temp_config("# mine\n[app]\nsounds = true # beep\n");
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        let moon = custom("Blood moon", "#1a0808");
+        save_custom_theme(&mut doc, None, &moon).unwrap();
+        doc.save().unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "# mine\n[app]\nsounds = true # beep\ntheme = \"Blood moon\"\n\n\
+             [app.themes.\"Blood moon\"]\nbackground = \"#1a0808\"\ntext = \"#f5e6e0\"\naccent = \"#e5484d\"\n"
+        );
+
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        assert_eq!(app_settings(&doc).themes, std::slice::from_ref(&moon));
+        let other = custom("Other", "#000000");
+        save_custom_theme(&mut doc, None, &other).unwrap();
+        let eclipse = custom(" Eclipse ", "#100404");
+        save_custom_theme(&mut doc, Some("Blood moon"), &eclipse).unwrap();
+        let settings = app_settings(&doc);
+        assert_eq!(settings.theme, "Eclipse");
+        assert_eq!(settings.themes, [other, custom("Eclipse", "#100404")]);
+
+        // Another setting doesn't touch them.
+        set_app_settings(&mut doc, &settings).unwrap();
+        assert_eq!(app_settings(&doc), settings);
+
+        delete_custom_theme(&mut doc, "Other");
+        assert_eq!(app_settings(&doc).theme, "Eclipse");
+        delete_custom_theme(&mut doc, "Eclipse");
+        assert_eq!(app_settings(&doc).theme, theme::SYSTEM);
+        assert!(doc.table("app").unwrap().get("themes").is_none());
+    }
+
+    #[test]
+    fn custom_themes_can_be_inline() {
+        let (_dir, path) = temp_config(
+            "[app]\nthemes = { a = { background = \"#1a0808\", text = \"#f5e6e0\", accent = \"#e5484d\" } }\n",
+        );
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        save_custom_theme(&mut doc, None, &custom("b", "#000000")).unwrap();
+        doc.save().unwrap();
+        assert_eq!(
+            app_settings(&ConfigDocument::load(&path).unwrap()).themes,
+            [custom("a", "#1a0808"), custom("b", "#000000")]
+        );
+    }
+
+    #[test]
+    fn unusable_themes_are_explained_and_kept() {
+        let broken = "[app.themes.faint]\nbackground = \"#777777\"\ntext = \"#888888\"\naccent = \"#ffffff\"\n\n\
+                      [app.themes.half]\nbackground = \"#000000\"\n\n\
+                      [app.themes.red]\nbackground = \"#000000\"\ntext = \"red\"\naccent = \"#ffffff\"\n";
+        let (_dir, path) = temp_config(broken);
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        let (themes, problems) = custom_themes(&doc);
+        assert!(themes.is_empty());
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert!(problems[0].contains("faint") && problems[0].contains("hard to read"));
+        assert!(problems[1].contains("no `text`"), "{problems:?}");
+        assert!(problems[2].contains("`text` isn't a color"), "{problems:?}");
+
+        save_custom_theme(&mut doc, None, &custom("fine", "#000000")).unwrap();
+        delete_custom_theme(&mut doc, "fine");
+        let settings = app_settings(&doc);
+        set_app_settings(&mut doc, &settings).unwrap();
+        doc.save().unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains(broken));
+    }
+
+    #[test]
+    fn bad_custom_themes_are_refused_and_change_nothing() {
+        let (_dir, path) = temp_config("[app.themes.Half]\nbackground = \"#000000\"\n");
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        save_custom_theme(&mut doc, None, &custom("Mine", "#000000")).unwrap();
+        let before = app_settings(&doc);
+        let mut faint = custom("New", "#000000");
+        faint.colors.text = theme::parse_hex("#333333").unwrap();
+        for (theme, why) in [
+            (custom("", "#000000"), "name"),
+            (custom("navy", "#000000"), "built-in"),
+            (custom("mine", "#000000"), "already"),
+            (custom("half", "#000000"), "already"),
+            (faint, "hard to read"),
+        ] {
+            let error = save_custom_theme(&mut doc, None, &theme).unwrap_err();
+            assert!(error.to_string().contains(why), "{error}");
+        }
+        assert_eq!(app_settings(&doc), before);
+        // Only its own name's capitals change.
+        save_custom_theme(&mut doc, Some("Mine"), &custom("MINE", "#000000")).unwrap();
+        assert_eq!(app_settings(&doc).themes, [custom("MINE", "#000000")]);
     }
 
     #[test]

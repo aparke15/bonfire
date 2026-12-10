@@ -8,6 +8,7 @@ Fixes from beta testing on Windows.
 
 ### Added
 - Themes: 13 dark and 13 light ones, or **System**, which follows the desktop's light or dark mode. Pick one in **Settings**; it applies and is saved right away.
+- A theme builder: **New theme** in **Settings** makes a theme from a background, a text and an accent color. Hard-to-read combinations are refused.
 - Folders: one level of folders per game to organize snapshots (`savectl folder`, `move`, `backup --folder`, `list-snapshots --folder`; a folder bar in the app). Filing a snapshot never moves its files.
 - Trash: deleting a snapshot (`savectl delete`, **Delete** in the app) moves it to the game's trash, from which it can be restored. Trash older than `[retention] trash_days` (default 30; 0 keeps it) is emptied automatically; `savectl trash empty --yes` or the app's **Empty trash** does it now.
 - Dark Souls II (the original release, `ds2`). It shares its save folder and executable name with Scholar of the First Sin; save file patterns and the install folder keep them apart.

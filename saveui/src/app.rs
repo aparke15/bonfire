@@ -8,7 +8,7 @@ use crate::{
     hub::{AutoStatus, Hub, HubCommand, LogEntry, LogLevel, QuickAction},
     jobs::{Done, Job, Jobs, Organize, PlanKey},
     theme::{self, ThemeColors},
-    theme_settings,
+    theme_settings::{ThemeChange, ThemeSettings, Themes},
 };
 use eframe::egui::{self, RichText};
 use savecore::{
@@ -165,6 +165,7 @@ pub struct SaveUiApp {
     backup_label: String,
     preview: Option<Preview>,
     settings_form: Option<SettingsForm>,
+    theme_settings: ThemeSettings,
     /// The theme on the window; `Some(None)` is **System**.
     shown_theme: Option<Option<ThemeColors>>,
     error: Option<String>,
@@ -209,6 +210,7 @@ impl SaveUiApp {
             backup_label: String::new(),
             preview: None,
             settings_form: None,
+            theme_settings: ThemeSettings::default(),
             shown_theme: None,
             error,
             status: "Loading games".into(),
@@ -311,39 +313,64 @@ impl SaveUiApp {
         }
     }
 
-    /// Puts the theme in the settings on the window, if it isn't there yet.
-    /// The settings also change when the hub rereads the file.
+    /// Puts the theme in the settings on the window, or the one being made in
+    /// the builder, if it isn't there yet. The settings also change when the
+    /// hub rereads the file.
     fn show_theme(&mut self, ctx: &egui::Context) {
-        let colors = theme::built_in(&self.deps.hub.settings.lock().unwrap().theme)
-            .map(|theme| theme.colors);
+        let colors = if self.view == View::Settings && self.theme_settings.building() {
+            // Unreadable colors aren't put on; the last readable ones stay.
+            let Some(draft) = self.theme_settings.draft() else {
+                return;
+            };
+            Some(draft)
+        } else {
+            let settings = self.deps.hub.settings.lock().unwrap();
+            theme::find(&settings.theme, &settings.themes)
+        };
         if self.shown_theme != Some(colors) {
             theme::apply(ctx, colors.as_ref());
             self.shown_theme = Some(colors);
         }
     }
 
-    /// Switches to a theme and saves it right away, unlike the rest of the
-    /// Settings screen.
-    fn set_theme(&mut self, theme: String) {
+    /// Changes themes and saves right away, unlike the rest of the Settings
+    /// screen.
+    fn change_theme(&mut self, change: &ThemeChange) {
+        let edit = |doc: &mut ConfigDocument| -> anyhow::Result<()> {
+            match change {
+                ThemeChange::Pick(id) => app_config::set_theme(doc, id),
+                ThemeChange::Save { original, theme } => {
+                    app_config::save_custom_theme(doc, original.as_deref(), theme)?;
+                }
+                ThemeChange::Delete(name) => app_config::delete_custom_theme(doc, name),
+            }
+            Ok(())
+        };
         let result = (|| -> anyhow::Result<AppSettings> {
             let mut doc = ConfigDocument::load(&self.config_path()?)?;
-            let mut settings = app_config::app_settings(&doc);
-            settings.theme = theme;
-            app_config::set_theme(&mut doc, &settings);
+            edit(&mut doc)?;
             doc.save()?;
-            Ok(settings)
+            // The open form holds its own copy of the file, which its Save
+            // would put back.
+            if let Some(form) = &mut self.settings_form {
+                edit(&mut form.doc)?;
+                form.app.theme = app_config::app_settings(&form.doc).theme;
+            }
+            Ok(app_config::app_settings(&doc))
         })();
         match result {
             Ok(saved) => {
-                // The open form holds its own copy of the file, which its
-                // Save would put back.
-                if let Some(form) = &mut self.settings_form {
-                    form.app.theme = saved.theme.clone();
-                    app_config::set_theme(&mut form.doc, &saved);
-                }
-                self.deps.hub.settings.lock().unwrap().theme = saved.theme;
+                self.theme_settings.saved();
+                let mut settings = self.deps.hub.settings.lock().unwrap();
+                settings.theme = saved.theme;
+                settings.themes = saved.themes;
             }
-            Err(error) => self.error = Some(format!("couldn't save the theme: {error:#}")),
+            Err(error) => {
+                let error = format!("couldn't save the theme: {error:#}");
+                if let Some(error) = self.theme_settings.failed(error) {
+                    self.error = Some(error);
+                }
+            }
         }
     }
 
@@ -593,6 +620,7 @@ impl SaveUiApp {
                     View::Settings
                 };
                 self.settings_form = None;
+                self.theme_settings = ThemeSettings::default();
             }
             if self.jobs.busy() || self.deps.hub.state.lock().unwrap().busy {
                 ui.spinner();
@@ -1460,10 +1488,19 @@ impl SaveUiApp {
         }
         ui.heading("Settings");
         ui.add_space(6.0);
-        let current = self.settings().theme;
-        if let Some(theme) = theme_settings::show(ui, &current) {
-            self.set_theme(theme);
-            self.show_theme(ui.ctx());
+        let settings = self.settings();
+        let form = self.settings_form.as_ref().expect("loaded above");
+        let themes = Themes {
+            current: &settings.theme,
+            custom: &settings.themes,
+            problems: &app_config::custom_themes(&form.doc).1,
+        };
+        if let Some(change) = self.theme_settings.show(ui, &themes) {
+            self.change_theme(&change);
+        }
+        self.show_theme(ui.ctx());
+        if self.theme_settings.building() {
+            return;
         }
         ui.separator();
         let form = self.settings_form.as_mut().expect("loaded above");

@@ -86,6 +86,10 @@ impl BuiltIn {
             colors: ThemeColors::new(background, text, accent),
         }
     }
+
+    pub fn is_called(&self, name: &str) -> bool {
+        self.id.eq_ignore_ascii_case(name) || self.label.eq_ignore_ascii_case(name)
+    }
 }
 
 /// The built-in themes, dark ones first. The espresso to cocoa and cream to
@@ -136,6 +140,46 @@ pub fn system_colors(scheme: egui::Theme) -> ThemeColors {
         egui::Theme::Light => SYSTEM_LIGHT,
     };
     built_in(id).expect("system themes are built in").colors
+}
+
+/// A theme the player made, named by them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomTheme {
+    pub name: String,
+    pub colors: ThemeColors,
+}
+
+pub const MAX_NAME_CHARS: usize = 40;
+
+/// Why a new theme can't be called `name`; `None` when it can. Built-in
+/// names are taken, so `config.toml` never means two themes with one word.
+pub fn name_problem(name: &str) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Some("Give the theme a name.".into());
+    }
+    if name.chars().count() > MAX_NAME_CHARS {
+        return Some(format!(
+            "Use at most {MAX_NAME_CHARS} characters for the name."
+        ));
+    }
+    if name.eq_ignore_ascii_case(SYSTEM) || BUILT_IN.iter().any(|theme| theme.is_called(name)) {
+        return Some(format!(
+            "\"{name}\" is a built-in theme. Pick another name."
+        ));
+    }
+    None
+}
+
+/// The colors `id` stands for in the settings; `None` for [`SYSTEM`] and for
+/// a theme that doesn't exist. The player's own come first, in case a newer
+/// version adds a built-in theme with the same name.
+pub fn find(id: &str, custom: &[CustomTheme]) -> Option<ThemeColors> {
+    custom
+        .iter()
+        .find(|theme| theme.name == id)
+        .map(|theme| theme.colors)
+        .or_else(|| built_in(id).map(|theme| theme.colors))
 }
 
 /// Everything text is drawn on.
@@ -331,6 +375,19 @@ const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
+/// Reads `#rrggbb`.
+pub fn parse_hex(text: &str) -> Option<Color32> {
+    let digits = text.trim().strip_prefix('#')?;
+    if digits.len() != 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(digits, 16).ok().map(rgb)
+}
+
+pub fn to_hex(color: Color32) -> String {
+    format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b())
+}
+
 /// `a` moved `t` (0 to 1) of the way toward `b`, per sRGB channel.
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let channel = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
@@ -401,6 +458,41 @@ mod tests {
         assert_eq!(mix(Color32::BLACK, Color32::WHITE, 0.5), rgb(0x808080));
         assert_eq!(black_or_white_on(rgb(0xa3e635)), Color32::BLACK);
         assert_eq!(black_or_white_on(rgb(0x15803d)), Color32::WHITE);
+    }
+
+    #[test]
+    fn hex_colors() {
+        assert_eq!(parse_hex(" #A3e635 "), Some(rgb(0xa3e635)));
+        assert_eq!(to_hex(rgb(0x0a0b0c)), "#0a0b0c");
+        for bad in ["", "a3e635", "#fff", "#+12345", "#12345g", "#1234567"] {
+            assert_eq!(parse_hex(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn names_are_short_and_not_built_in() {
+        assert_eq!(name_problem("Blood moon"), None);
+        for bad in ["", "  ", "SYSTEM", "Ember", "contrast", "high contrast"] {
+            assert!(name_problem(bad).is_some(), "{bad}");
+        }
+        assert_eq!(name_problem(&"é".repeat(MAX_NAME_CHARS)), None);
+        assert!(name_problem(&"é".repeat(MAX_NAME_CHARS + 1)).is_some());
+    }
+
+    #[test]
+    fn the_players_theme_wins_over_a_built_in_with_its_name() {
+        let colors = ThemeColors::new(0x1a0808, 0xf5e6e0, 0xe5484d);
+        let custom = [CustomTheme {
+            name: "ember".into(),
+            colors,
+        }];
+        assert_eq!(find("ember", &custom), Some(colors));
+        assert_eq!(
+            find("navy", &custom),
+            Some(built_in("navy").unwrap().colors)
+        );
+        assert_eq!(find(SYSTEM, &custom), None);
+        assert_eq!(find("gone", &custom), None);
     }
 
     #[test]

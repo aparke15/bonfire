@@ -18,6 +18,7 @@ mod jobs;
 #[cfg(windows)]
 mod keyhook;
 pub mod notify;
+pub mod theme;
 pub mod tray;
 
 use eframe::egui;

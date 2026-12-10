@@ -7,8 +7,9 @@ use crate::{
     hotkeys::Hotkeys,
     hub::{AutoStatus, Hub, HubCommand, LogEntry, LogLevel, QuickAction},
     jobs::{Done, Job, Jobs, Organize, PlanKey},
+    theme,
 };
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use savecore::{
     config::{ConfigDocument, CoreConfig},
     snapshot::SnapshotKind,
@@ -24,10 +25,6 @@ use std::{
     sync::{atomic::Ordering, mpsc::Receiver, mpsc::Sender},
     time::Duration,
 };
-
-const RED: Color32 = Color32::from_rgb(200, 60, 60);
-const AMBER: Color32 = Color32::from_rgb(200, 140, 40);
-const GREEN: Color32 = Color32::from_rgb(70, 160, 90);
 
 pub struct AppDeps {
     pub hub: Hub,
@@ -177,6 +174,7 @@ pub struct SaveUiApp {
 impl SaveUiApp {
     pub fn new(cc: &eframe::CreationContext<'_>, deps: AppDeps) -> Self {
         *deps.shared.ctx.lock().unwrap() = Some(cc.egui_ctx.clone());
+        theme::apply_system(&cc.egui_ctx);
         #[cfg(windows)]
         let tray = crate::tray::build(
             deps.window_sender.clone(),
@@ -492,6 +490,11 @@ impl SaveUiApp {
 }
 
 impl eframe::App for SaveUiApp {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        // What shows before the first frame and while resizing.
+        visuals.panel_fill.to_normalized_gamma_f32()
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_window_commands(ctx);
         self.handle_finished_jobs();
@@ -573,6 +576,7 @@ impl SaveUiApp {
     }
 
     fn log_panel(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::tokens(ui.ctx());
         let log = self.deps.hub.state.lock().unwrap().log.clone();
         ui.horizontal(|ui| {
             ui.strong("Activity");
@@ -600,7 +604,7 @@ impl SaveUiApp {
         });
         if let Some(error) = self.error.clone() {
             ui.horizontal(|ui| {
-                ui.colored_label(RED, &error);
+                ui.colored_label(colors.bad, &error);
                 if ui.small_button("Dismiss").clicked() {
                     self.error = None;
                 }
@@ -618,8 +622,8 @@ impl SaveUiApp {
                 for (i, entry) in log.iter().enumerate() {
                     let color = match entry.level {
                         LogLevel::Info => ui.visuals().text_color(),
-                        LogLevel::Warning => AMBER,
-                        LogLevel::Error => RED,
+                        LogLevel::Warning => colors.warn,
+                        LogLevel::Error => colors.bad,
                     };
                     let newline = if i + 1 < log.len() { "\n" } else { "" };
                     job.append(
@@ -640,6 +644,7 @@ impl SaveUiApp {
     }
 
     fn games_panel(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::tokens(ui.ctx());
         ui.heading("Games");
         ui.add_space(4.0);
         if self.games.is_empty() {
@@ -657,7 +662,7 @@ impl SaveUiApp {
             let is_running = running.contains(&game.slug);
             let mut name = RichText::new(&game.name).strong();
             if is_running && !selected {
-                name = name.color(GREEN);
+                name = name.color(colors.good);
             }
             let response = ui.selectable_label(selected, name);
             ui.horizontal(|ui| {
@@ -667,8 +672,8 @@ impl SaveUiApp {
                         RichText::new("RUNNING")
                             .small()
                             .strong()
-                            .color(Color32::BLACK)
-                            .background_color(GREEN),
+                            .color(colors.on_good)
+                            .background_color(colors.good),
                     )
                     .on_hover_text("Hotkeys act on this game while it's the only one running.");
                 }
@@ -680,7 +685,7 @@ impl SaveUiApp {
                         ui.label(RichText::new("auto-backup").weak());
                     }
                     Some(AutoStatus::Failed(reason)) => {
-                        ui.colored_label(AMBER, "auto-backup off")
+                        ui.colored_label(colors.warn, "auto-backup off")
                             .on_hover_text(reason);
                     }
                     None => {}
@@ -855,6 +860,7 @@ impl SaveUiApp {
     }
 
     fn snapshot_browser(&mut self, ui: &mut egui::Ui, game: &DetectGame) {
+        let colors = theme::tokens(ui.ctx());
         ui.horizontal(|ui| {
             ui.strong("Snapshots");
             ui.separator();
@@ -899,7 +905,7 @@ impl SaveUiApp {
                         }
                         let mut rich = RichText::new(text);
                         if !snapshot.warnings.is_empty() {
-                            rich = rich.color(AMBER);
+                            rich = rich.color(colors.warn);
                         }
                         if ui.selectable_label(selected, rich).clicked() {
                             self.select_snapshot(Some(snapshot.id.clone()));
@@ -1032,6 +1038,7 @@ impl SaveUiApp {
     }
 
     fn trash_browser(&mut self, ui: &mut egui::Ui, game: &DetectGame) {
+        let colors = theme::tokens(ui.ctx());
         let days = self
             .core_settings
             .as_ref()
@@ -1109,7 +1116,7 @@ impl SaveUiApp {
                     if ui
                         .add_enabled(
                             self.confirm_forever,
-                            egui::Button::new(RichText::new("Delete for good").color(RED)),
+                            egui::Button::new(RichText::new("Delete for good").color(colors.bad)),
                         )
                         .clicked()
                     {
@@ -1134,7 +1141,7 @@ impl SaveUiApp {
                             self.confirm_forever,
                             egui::Button::new(
                                 RichText::new(format!("Empty trash ({})", entries.len()))
-                                    .color(RED),
+                                    .color(colors.bad),
                             ),
                         )
                         .clicked()
@@ -1152,6 +1159,7 @@ impl SaveUiApp {
     }
 
     fn details_pane(&mut self, ui: &mut egui::Ui, game: &DetectGame) {
+        let colors = theme::tokens(ui.ctx());
         let Some(details) = self.details.clone() else {
             ui.label(if self.selected_snapshot.is_some() {
                 "Loading…"
@@ -1165,13 +1173,15 @@ impl SaveUiApp {
         ui.label(RichText::new(&summary.id).weak());
         ui.label(format!("Kind: {}", kind_name(summary)));
         ui.label(match summary.integrity {
-            SnapshotIntegrity::Verified => RichText::new("Archive checksum verified").color(GREEN),
+            SnapshotIntegrity::Verified => {
+                RichText::new("Archive checksum verified").color(colors.good)
+            }
             SnapshotIntegrity::Mismatch => {
-                RichText::new("Archive doesn't match its checksum").color(RED)
+                RichText::new("Archive doesn't match its checksum").color(colors.bad)
             }
             SnapshotIntegrity::Unchecked => RichText::new("Not checked"),
             SnapshotIntegrity::Unavailable => {
-                RichText::new("Incomplete or unreadable snapshot").color(AMBER)
+                RichText::new("Incomplete or unreadable snapshot").color(colors.warn)
             }
         });
         if let Some(metadata) = &details.metadata {
@@ -1189,7 +1199,7 @@ impl SaveUiApp {
             }
         }
         for warning in &summary.warnings {
-            ui.colored_label(AMBER, format!("{warning:?}"));
+            ui.colored_label(colors.warn, format!("{warning:?}"));
         }
         ui.horizontal(|ui| {
             ui.add(
@@ -1272,6 +1282,7 @@ impl SaveUiApp {
     }
 
     fn restore_section(&mut self, ui: &mut egui::Ui, game: &DetectGame, summary: &SnapshotSummary) {
+        let colors = theme::tokens(ui.ctx());
         let running = self
             .deps
             .hub
@@ -1330,9 +1341,9 @@ impl SaveUiApp {
             .filter(|warning| **warning != RestorePlanWarning::GameRunning)
         {
             let color = if warning.blocks_restore_execution() {
-                RED
+                colors.bad
             } else {
-                AMBER
+                colors.warn
             };
             ui.colored_label(color, warning.message());
         }
@@ -1343,7 +1354,7 @@ impl SaveUiApp {
                 .map(|p| p.executable.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            ui.colored_label(AMBER, format!("Running: {names}"));
+            ui.colored_label(colors.warn, format!("Running: {names}"));
         }
         let mut replan = None;
         if plan.warnings.contains(&RestorePlanWarning::GameRunning)
@@ -1361,7 +1372,7 @@ impl SaveUiApp {
                 });
             }
             if !at_title {
-                ui.colored_label(RED, RestorePlanWarning::GameRunning.message());
+                ui.colored_label(colors.bad, RestorePlanWarning::GameRunning.message());
             }
         }
         let restorable = plan.blocking_warnings.is_empty();
@@ -1388,6 +1399,7 @@ impl SaveUiApp {
     }
 
     fn settings_view(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::tokens(ui.ctx());
         if self.settings_form.is_none() {
             match self
                 .config_path()
@@ -1395,7 +1407,10 @@ impl SaveUiApp {
             {
                 Ok(doc) => self.settings_form = Some(SettingsForm::new(doc)),
                 Err(error) => {
-                    ui.colored_label(RED, format!("Can't open the settings file: {error:#}"));
+                    ui.colored_label(
+                        colors.bad,
+                        format!("Can't open the settings file: {error:#}"),
+                    );
                     return;
                 }
             }
@@ -1405,7 +1420,7 @@ impl SaveUiApp {
         ui.label(RichText::new(format!("Saved to {}", form.doc.path())).weak());
         ui.add_space(6.0);
         if let Err(error) = &form.core {
-            ui.colored_label(RED, format!("{error}\nThe folder and retention settings are read-only until this is fixed in the file."));
+            ui.colored_label(colors.bad, format!("{error}\nThe folder and retention settings are read-only until this is fixed in the file."));
             ui.add_space(6.0);
         }
         let core_ok = form.core.is_ok();
@@ -1469,7 +1484,7 @@ impl SaveUiApp {
             ui.end_row();
         });
         if let Some(error) = &form.error {
-            ui.colored_label(RED, error);
+            ui.colored_label(colors.bad, error);
         }
         ui.add_space(8.0);
         let mut save = false;

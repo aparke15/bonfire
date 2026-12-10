@@ -303,7 +303,7 @@ After each quicksave or quickload a desktop notification says what happened (tur
 
 **Tray and window.** On Linux, closing the window keeps the app running only while a tray is available (KDE, waybar's `tray` module, GNOME with the AppIndicator extension); without one, closing quits, and "start in the tray" opens the window anyway. On Windows, closing hides the window to the tray; Windows puts new tray icons in the overflow (^) area, so drag it out to keep it visible. Left-click the icon to show the window; its menu also has Quicksave, Quickload and Quit.
 
-**One instance.** Launching the app again just brings the running one's window forward. **Start on login** adds an XDG autostart entry on Linux or a `Run` registry value on Windows, starting in the tray.
+**One instance.** Launching the app again just brings the running one's window forward. On Windows, launching it as administrator replaces a running one that isn't: hotkeys can't reach the app from a game that runs as administrator unless the app does too. **Start on login** adds an XDG autostart entry on Linux or a `Run` registry value on Windows, starting in the tray.
 
 For Linux desktop integration, install [`packaging/linux/io.github.aparke15.SoftSoulsSaver.desktop`](packaging/linux/io.github.aparke15.SoftSoulsSaver.desktop) into `~/.local/share/applications/` (adjust `Exec` if `saveui` isn't on your `PATH`); the file name matches the app's Wayland app ID.
 

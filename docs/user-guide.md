@@ -129,6 +129,8 @@ While the app runs it takes these keys for itself, so other programs won't see t
 
 Hotkeys work while any game has focus, including Dark Souls III and Sekiro, which block ordinary hotkeys: the app also watches the keyboard directly.
 
+The exception is a game that runs as administrator, which it also does when Steam does. Windows hides its key presses from programs that aren't administrator. The app marks such a game **hotkeys blocked** in the game list and says so in the activity log. Either start Steam and the game normally, or right-click Soft Souls Saver and choose **Run as administrator**; a copy already running in the tray quits and the new one takes over.
+
 If a key press arrives through more than one of these, it still counts once. The hotkey line at the top of the app shows what's registered; hover over it for details.
 
 ## The tray icon
@@ -207,7 +209,7 @@ Add `--json` to any command for machine-readable output. The README has the full
 - **"Several save directories exist."** More than one Steam account has saves on this computer. Pick the account in the game's header.
 - **Quickload didn't take.** You were probably past the point where the game writes its save. Quit to the title screen, quickload, then continue.
 - **"The game is running" when restoring.** Quit to the title screen and use quickload. Or tick that the game is at the title screen, or close the game first.
-- **Hotkeys do nothing.** Check the hotkey line at the top of the app. Another program may already use the key: pick another in **Settings**. On Wayland, see [Linux and Wayland](#linux-and-wayland).
+- **Hotkeys do nothing.** Check the hotkey line at the top of the app. Another program may already use the key: pick another in **Settings**. If the game says **hotkeys blocked**, see [Windows](#windows). On Wayland, see [Linux and Wayland](#linux-and-wayland).
 - **A save from another Steam account.** The restore preview warns about it. The game may refuse to load a save that belongs to a different account.
 
 Problems and requests: open an issue on the project's GitHub page. Include `saveui.log` and what `savectl detect` and `savectl show-config` print, which you can trim of anything personal.

@@ -7,7 +7,8 @@ use crate::{
     hotkeys::Hotkeys,
     hub::{AutoStatus, Hub, HubCommand, LogEntry, LogLevel, QuickAction},
     jobs::{Done, Job, Jobs, Organize, PlanKey},
-    theme,
+    theme::{self, ThemeColors},
+    theme_settings,
 };
 use eframe::egui::{self, RichText};
 use savecore::{
@@ -164,6 +165,8 @@ pub struct SaveUiApp {
     backup_label: String,
     preview: Option<Preview>,
     settings_form: Option<SettingsForm>,
+    /// The theme on the window; `Some(None)` is **System**.
+    shown_theme: Option<Option<ThemeColors>>,
     error: Option<String>,
     status: String,
     seen_changes: u64,
@@ -174,7 +177,7 @@ pub struct SaveUiApp {
 impl SaveUiApp {
     pub fn new(cc: &eframe::CreationContext<'_>, deps: AppDeps) -> Self {
         *deps.shared.ctx.lock().unwrap() = Some(cc.egui_ctx.clone());
-        theme::apply_system(&cc.egui_ctx);
+        follow_system_theme(&cc.egui_ctx, &deps.shared);
         #[cfg(windows)]
         let tray = crate::tray::build(
             deps.window_sender.clone(),
@@ -206,12 +209,14 @@ impl SaveUiApp {
             backup_label: String::new(),
             preview: None,
             settings_form: None,
+            shown_theme: None,
             error,
             status: "Loading games".into(),
             seen_changes: 0,
             #[cfg(windows)]
             _tray: tray,
         };
+        app.show_theme(&cc.egui_ctx);
         app.jobs.spawn(Job::Refresh);
         app
     }
@@ -303,6 +308,42 @@ impl SaveUiApp {
         match result {
             Ok(()) => self.deps.hub.send(HubCommand::ReloadSettings),
             Err(error) => self.error = Some(format!("couldn't save settings: {error:#}")),
+        }
+    }
+
+    /// Puts the theme in the settings on the window, if it isn't there yet.
+    /// The settings also change when the hub rereads the file.
+    fn show_theme(&mut self, ctx: &egui::Context) {
+        let colors = theme::built_in(&self.deps.hub.settings.lock().unwrap().theme)
+            .map(|theme| theme.colors);
+        if self.shown_theme != Some(colors) {
+            theme::apply(ctx, colors.as_ref());
+            self.shown_theme = Some(colors);
+        }
+    }
+
+    /// Switches to a theme and saves it right away, unlike the rest of the
+    /// Settings screen.
+    fn set_theme(&mut self, theme: String) {
+        let result = (|| -> anyhow::Result<AppSettings> {
+            let mut doc = ConfigDocument::load(&self.config_path()?)?;
+            let mut settings = app_config::app_settings(&doc);
+            settings.theme = theme;
+            app_config::set_theme(&mut doc, &settings);
+            doc.save()?;
+            Ok(settings)
+        })();
+        match result {
+            Ok(saved) => {
+                // The open form holds its own copy of the file, which its
+                // Save would put back.
+                if let Some(form) = &mut self.settings_form {
+                    form.app.theme = saved.theme.clone();
+                    app_config::set_theme(&mut form.doc, &saved);
+                }
+                self.deps.hub.settings.lock().unwrap().theme = saved.theme;
+            }
+            Err(error) => self.error = Some(format!("couldn't save the theme: {error:#}")),
         }
     }
 
@@ -496,6 +537,8 @@ impl eframe::App for SaveUiApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        follow_system_theme(ctx, &self.deps.shared);
+        self.show_theme(ctx);
         self.handle_window_commands(ctx);
         self.handle_finished_jobs();
         let changes = self.deps.hub.state.lock().unwrap().snapshots_changed;
@@ -1415,8 +1458,15 @@ impl SaveUiApp {
                 }
             }
         }
-        let form = self.settings_form.as_mut().expect("loaded above");
         ui.heading("Settings");
+        ui.add_space(6.0);
+        let current = self.settings().theme;
+        if let Some(theme) = theme_settings::show(ui, &current) {
+            self.set_theme(theme);
+            self.show_theme(ui.ctx());
+        }
+        ui.separator();
+        let form = self.settings_form.as_mut().expect("loaded above");
         ui.label(RichText::new(format!("Saved to {}", form.doc.path())).weak());
         ui.add_space(6.0);
         if let Err(error) = &form.core {
@@ -1537,6 +1587,16 @@ impl SaveUiApp {
             Err(error) => form.error = Some(format!("{error:#}")),
         }
     }
+}
+
+/// Tells egui what the desktop asks for where it can't tell by itself.
+fn follow_system_theme(ctx: &egui::Context, shared: &Shared) {
+    let scheme = if shared.prefers_light.load(Ordering::SeqCst) {
+        egui::Theme::Light
+    } else {
+        egui::Theme::Dark
+    };
+    ctx.options_mut(|options| options.fallback_theme = scheme);
 }
 
 /// Creation time in local time, or the ID for snapshots without metadata.

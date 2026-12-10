@@ -63,10 +63,80 @@ impl ThemeColors {
     }
 }
 
-/// What **System** uses on a dark desktop.
-pub const SYSTEM_DARK: ThemeColors = ThemeColors::new(0x18181b, 0xf4f4f5, 0xa3e635);
-/// What **System** uses on a light desktop.
-pub const SYSTEM_LIGHT: ThemeColors = ThemeColors::new(0xffffff, 0x18181b, 0x15803d);
+/// A theme that ships with the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuiltIn {
+    /// What `config.toml` calls it.
+    pub id: &'static str,
+    pub label: &'static str,
+    pub colors: ThemeColors,
+}
+
+impl BuiltIn {
+    const fn new(
+        id: &'static str,
+        label: &'static str,
+        background: u32,
+        text: u32,
+        accent: u32,
+    ) -> Self {
+        Self {
+            id,
+            label,
+            colors: ThemeColors::new(background, text, accent),
+        }
+    }
+}
+
+/// The built-in themes, dark ones first. The espresso to cocoa and cream to
+/// wheat ones are after gruvbox's palette.
+#[rustfmt::skip]
+pub const BUILT_IN: &[BuiltIn] = &[
+    BuiltIn::new("midnight", "Midnight", 0x000000, 0xfafafa, 0xa3e635),
+    BuiltIn::new("graphite", "Graphite", 0x18181b, 0xf4f4f5, 0xa3e635),
+    BuiltIn::new("navy", "Navy", 0x0b1220, 0xe8eefc, 0x5eead4),
+    BuiltIn::new("forest", "Forest", 0x0b1510, 0xe7f3ec, 0x6ee7b7),
+    BuiltIn::new("plum", "Plum", 0x150c1d, 0xf4ecfb, 0xf0abfc),
+    BuiltIn::new("ember", "Ember", 0x17100d, 0xfaeee7, 0xfb923c),
+    BuiltIn::new("espresso", "Espresso", 0x1d2021, 0xebdbb2, 0xb8bb26),
+    BuiltIn::new("walnut", "Walnut", 0x282828, 0xebdbb2, 0xb8bb26),
+    BuiltIn::new("cocoa", "Cocoa", 0x32302f, 0xebdbb2, 0xb8bb26),
+    BuiltIn::new("wine", "Wine", 0x2a0e1c, 0xfbeaf0, 0xf9a8d4),
+    BuiltIn::new("rosewood", "Rosewood", 0x2b1411, 0xfbecea, 0xfda4af),
+    BuiltIn::new("cherry", "Cherry", 0x260a10, 0xffeef0, 0xfb7185),
+    BuiltIn::new("contrast", "High contrast", 0x000000, 0xffffff, 0x22d3ee),
+    BuiltIn::new("paper", "Paper", 0xffffff, 0x18181b, 0x15803d),
+    BuiltIn::new("sand", "Sand", 0xfbf7f0, 0x292017, 0x3f7d20),
+    BuiltIn::new("mist", "Mist", 0xf5f8fc, 0x0f1a2b, 0x0f766e),
+    BuiltIn::new("sage", "Sage", 0xf4f7f2, 0x18241b, 0x2f6b3a),
+    BuiltIn::new("blush", "Blush", 0xfff7f9, 0x2b1219, 0xbe185d),
+    BuiltIn::new("lilac", "Lilac", 0xf9f7fe, 0x1d1631, 0x6d28d9),
+    BuiltIn::new("cream", "Cream", 0xf9f5d7, 0x3c3836, 0x79740e),
+    BuiltIn::new("parchment", "Parchment", 0xfbf1c7, 0x3c3836, 0x79740e),
+    BuiltIn::new("wheat", "Wheat", 0xf2e5bc, 0x3c3836, 0x79740e),
+    BuiltIn::new("rose", "Rose", 0xfff5f6, 0x2a0f15, 0xbe123c),
+    BuiltIn::new("petal", "Petal", 0xfdf4fb, 0x2a0f26, 0xa21caf),
+    BuiltIn::new("peony", "Peony", 0xfbf3f7, 0x2b1020, 0x9d174d),
+    BuiltIn::new("daylight", "Daylight", 0xffffff, 0x000000, 0x1d4ed8),
+];
+
+/// The setting that follows the system's light or dark mode.
+pub const SYSTEM: &str = "system";
+const SYSTEM_DARK: &str = "graphite";
+const SYSTEM_LIGHT: &str = "paper";
+
+pub fn built_in(id: &str) -> Option<&'static BuiltIn> {
+    BUILT_IN.iter().find(|theme| theme.id == id)
+}
+
+/// The theme **System** uses on a desktop in `scheme`.
+pub fn system_colors(scheme: egui::Theme) -> ThemeColors {
+    let id = match scheme {
+        egui::Theme::Dark => SYSTEM_DARK,
+        egui::Theme::Light => SYSTEM_LIGHT,
+    };
+    built_in(id).expect("system themes are built in").colors
+}
 
 /// Everything text is drawn on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,26 +292,36 @@ fn applied_id() -> egui::Id {
     egui::Id::unique("soft_souls_theme")
 }
 
-/// Follows the system's light or dark mode with [`SYSTEM_DARK`] and
-/// [`SYSTEM_LIGHT`].
-pub fn apply_system(ctx: &egui::Context) {
-    let dark = Tokens::derive(&SYSTEM_DARK);
-    let light = Tokens::derive(&SYSTEM_LIGHT);
-    ctx.set_visuals_of(egui::Theme::Dark, dark.visuals(egui::Theme::Dark));
-    ctx.set_visuals_of(egui::Theme::Light, light.visuals(egui::Theme::Light));
-    ctx.data_mut(|data| data.insert_temp(applied_id(), Applied { dark, light }));
-    ctx.set_theme(egui::ThemePreference::System);
+/// Puts a theme on the window: `colors`, or with `None` whatever the system's
+/// light or dark mode asks for.
+pub fn apply(ctx: &egui::Context, colors: Option<&ThemeColors>) {
+    let of = |scheme| {
+        let colors = colors.copied().unwrap_or_else(|| system_colors(scheme));
+        let tokens = Tokens::derive(&colors);
+        ctx.set_visuals_of(scheme, tokens.visuals(colors.scheme()));
+        tokens
+    };
+    let applied = Applied {
+        dark: of(egui::Theme::Dark),
+        light: of(egui::Theme::Light),
+    };
+    ctx.data_mut(|data| data.insert_temp(applied_id(), applied));
+    // Also what egui tells the title bar to look like.
+    ctx.set_theme(match colors.map(ThemeColors::scheme) {
+        None => egui::ThemePreference::System,
+        Some(egui::Theme::Dark) => egui::ThemePreference::Dark,
+        Some(egui::Theme::Light) => egui::ThemePreference::Light,
+    });
 }
 
 /// The colors on screen now. Most are in egui's visuals already; this is for
 /// the ones that aren't.
 pub fn tokens(ctx: &egui::Context) -> Tokens {
-    let applied = ctx.data(|data| data.get_temp::<Applied>(applied_id()));
-    match (applied, ctx.theme()) {
-        (Some(applied), egui::Theme::Dark) => applied.dark,
-        (Some(applied), egui::Theme::Light) => applied.light,
-        (None, egui::Theme::Dark) => Tokens::derive(&SYSTEM_DARK),
-        (None, egui::Theme::Light) => Tokens::derive(&SYSTEM_LIGHT),
+    let scheme = ctx.theme();
+    match ctx.data(|data| data.get_temp::<Applied>(applied_id())) {
+        Some(applied) if scheme == egui::Theme::Dark => applied.dark,
+        Some(applied) => applied.light,
+        None => Tokens::derive(&system_colors(scheme)),
     }
 }
 
@@ -324,24 +404,39 @@ mod tests {
     }
 
     #[test]
-    fn system_themes_are_readable() {
-        for (name, colors, scheme) in [
-            ("dark", SYSTEM_DARK, egui::Theme::Dark),
-            ("light", SYSTEM_LIGHT, egui::Theme::Light),
-        ] {
-            assert_eq!(colors.scheme(), scheme);
-            assert_eq!(colors.problems(), Vec::<String>::new(), "{name}");
-            assert_readable(name, &colors);
+    fn built_in_themes_are_readable() {
+        for theme in BUILT_IN {
+            assert_eq!(
+                theme.colors.problems(),
+                Vec::<String>::new(),
+                "{}",
+                theme.id
+            );
+            assert_readable(theme.id, &theme.colors);
         }
+    }
+
+    #[test]
+    fn built_in_themes_are_dark_then_light_with_their_own_names() {
+        let (dark, light) = BUILT_IN.split_at(13);
+        for (themes, scheme) in [(dark, egui::Theme::Dark), (light, egui::Theme::Light)] {
+            assert_eq!(themes.len(), 13);
+            for theme in themes {
+                assert_eq!(theme.colors.scheme(), scheme, "{}", theme.id);
+                assert_eq!(built_in(theme.id), Some(theme));
+            }
+            assert_eq!(system_colors(scheme).scheme(), scheme);
+        }
+        assert_eq!(built_in(SYSTEM), None);
     }
 
     /// Pins the recipe's results, so a change to it is a decision.
     #[test]
     fn recipe_results() {
-        let dark = Tokens::derive(&SYSTEM_DARK);
+        let dark = Tokens::derive(&built_in("graphite").unwrap().colors);
         assert_eq!(dark.good, rgb(0x4ade80));
         assert_eq!(dark.bad, rgb(0xf78b8b));
-        let light = Tokens::derive(&SYSTEM_LIGHT);
+        let light = Tokens::derive(&built_in("paper").unwrap().colors);
         assert_eq!(light.good, rgb(0x166b36));
         assert_eq!(light.warn, rgb(0x95470d));
     }
@@ -391,22 +486,26 @@ mod tests {
     }
 
     #[test]
-    fn system_fills_both_schemes_and_follows() {
+    fn system_follows_and_a_picked_theme_stays() {
         let ctx = egui::Context::default();
-        apply_system(&ctx);
-        assert_eq!(
-            ctx.options(|options| options.theme_preference),
-            egui::ThemePreference::System
-        );
-        for (scheme, colors) in [
-            (egui::Theme::Dark, SYSTEM_DARK),
-            (egui::Theme::Light, SYSTEM_LIGHT),
-        ] {
-            let visuals = &ctx.style_of(scheme).visuals;
+        let see = |scheme| ctx.options_mut(|options| options.fallback_theme = scheme);
+        apply(&ctx, None);
+        for scheme in [egui::Theme::Dark, egui::Theme::Light] {
+            see(scheme);
+            let colors = system_colors(scheme);
+            assert_eq!(tokens(&ctx), Tokens::derive(&colors));
+            let visuals = &ctx.global_style().visuals;
             assert_eq!(visuals.panel_fill, colors.background);
             assert_eq!(visuals.strong_text_color(), colors.text);
-            ctx.options_mut(|options| options.fallback_theme = scheme);
-            assert_eq!(tokens(&ctx), Tokens::derive(&colors));
         }
+
+        let ember = built_in("ember").unwrap().colors;
+        apply(&ctx, Some(&ember));
+        see(egui::Theme::Light);
+        assert_eq!(ctx.theme(), egui::Theme::Dark);
+        assert_eq!(tokens(&ctx), Tokens::derive(&ember));
+
+        apply(&ctx, None);
+        assert_eq!(ctx.theme(), egui::Theme::Light);
     }
 }

@@ -123,6 +123,12 @@ Closing the window keeps the app running in the tray, so hotkeys and auto-backup
 
 Running the app again while it's already running just brings its window forward. In **Settings** you can also start it in the tray, start it when you log in, or make closing the window quit.
 
+## Themes
+
+Pick a theme at the top of **Settings**. It applies right away and is saved as you pick it, so you can try a few with the list open.
+
+**System** (the default) follows your desktop's light or dark mode. On Linux that needs a desktop with a settings portal, which KDE and GNOME have; without one, System is dark. There are 13 dark and 13 light themes, with a high-contrast one of each (**High contrast** and **Daylight**).
+
 ## Notifications and sounds
 
 After every quicksave and quickload the app shows a notification and plays a short sound: the default beep when it worked, the error sound when it didn't. Windows holds notifications back while a fullscreen game runs (they wait in the notification center), so in-game the sound is what tells you it worked. Both can be turned off in **Settings**. On Linux the sound needs `canberra-gtk-play` (libcanberra), which most desktops have.

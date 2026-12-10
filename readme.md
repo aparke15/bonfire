@@ -338,7 +338,7 @@ To cut a release:
 
 The Windows builds are not code-signed; the user guide explains the SmartScreen prompt.
 
-The app icon is drawn in `saveui/assets/icon/icon.svg`; `scripts/render-icon.sh` (needs `rsvg-convert` and ImageMagick) renders the committed PNG, ICO and raw RGBA files from it.
+The app icon is the Sunlight emblem from Dark Souls, in `saveui/assets/icon/icon.svg`; `scripts/render-icon.sh` (needs `rsvg-convert` and ImageMagick) renders the committed PNG, ICO and raw RGBA files from it.
 
 ## Windows Manual Testing
 
@@ -361,5 +361,7 @@ Licensed under either of
 - MIT license ([LICENSE-MIT](LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
 
 at your option.
+
+The app icon is the exception: it is the Sunlight emblem from Dark Souls, © FromSoftware / Bandai Namco Entertainment, and isn't covered by these licenses. This is an unofficial fan project, not affiliated with or endorsed by either company.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this project by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

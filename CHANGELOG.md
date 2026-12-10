@@ -23,6 +23,7 @@ Fixes from beta testing on Windows.
 - The Steam account picked per game is core config (`[steam_ids]` in `config.toml`), so `savectl` uses it too when no `--steam-id64` is given. An older `[app].steam_ids` is still read, and moved to `[steam_ids]` when the app next saves its settings.
 - Retention no longer removes labeled snapshots or snapshots in a folder, and doesn't count them toward the limits.
 - Safety snapshots record "before restoring …" in their notes instead of their label, so they still rotate.
+- A new app icon: the Sunlight emblem from Dark Souls.
 
 ### Fixed
 - Hotkeys didn't fire while Dark Souls III or Sekiro had focus on Windows. A low-level keyboard hook now catches them alongside the registered hotkeys.

@@ -129,6 +129,17 @@ Pick a theme at the top of **Settings**. It applies right away and is saved as y
 
 **System** (the default) follows your desktop's light or dark mode. On Linux that needs a desktop with a settings portal, which KDE and GNOME have; without one, System is dark. There are 13 dark and 13 light themes, with a high-contrast one of each (**High contrast** and **Daylight**).
 
+To make your own, choose **New theme**. Give it a name and pick three colors: background, text and accent. The app works out the rest (buttons, lines, secondary text, warnings) and shows it as you go. Colors that would be hard to read can't be saved, and the builder says what's wrong. **Start from** copies the colors of another theme.
+
+**Edit** and **Delete** appear next to the picker while one of your own themes is in use. They're kept in `config.toml`, so you can copy one to another computer or send it to someone:
+
+```toml
+[app.themes."Blood moon"]
+background = "#1a0808"
+text = "#f5e6e0"
+accent = "#e5484d"
+```
+
 ## Notifications and sounds
 
 After every quicksave and quickload the app shows a notification and plays a short sound: the default beep when it worked, the error sound when it didn't. Windows holds notifications back while a fullscreen game runs (they wait in the notification center), so in-game the sound is what tells you it worked. Both can be turned off in **Settings**. On Linux the sound needs `canberra-gtk-play` (libcanberra), which most desktops have.

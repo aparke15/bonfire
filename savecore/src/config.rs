@@ -17,6 +17,8 @@ use std::{
 use toml_edit::{DocumentMut, Item, Table, TableLike};
 
 pub const STEAM_ROOT_ENV: &str = "soft_souls_steam_root";
+// From the app's first name, Soft Souls Saver. Renaming it would lose sight of
+// existing backups and settings.
 const APP_DIR_NAME: &str = "soft-souls";
 const CONFIG_FILE_NAME: &str = "config.toml";
 const BACKUPS_DIR_NAME: &str = "backups";

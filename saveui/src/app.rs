@@ -707,7 +707,14 @@ impl eframe::App for SaveUiApp {
 impl SaveUiApp {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.heading("Soft Souls Saver");
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.horizontal(|ui| {
+                    ui.heading(crate::APP_NAME);
+                    ui.label(RichText::new(crate::APP_SUBTITLE).weak());
+                });
+                ui.label(RichText::new(crate::APP_TAGLINE).small().italics().weak());
+            });
             ui.separator();
             if ui
                 .add_enabled(!self.jobs.busy(), egui::Button::new("Refresh"))

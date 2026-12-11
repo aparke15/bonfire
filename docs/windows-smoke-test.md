@@ -4,7 +4,7 @@ This checklist is for a real Windows Steam machine. It does not require an insta
 
 ## Setup
 
-1. Unzip `soft-souls-saver-windows-x86_64.zip` into a writable folder, for example `C:\Users\<you>\Downloads\soft-souls-saver`.
+1. Unzip `bonfire-windows-x86_64.zip` into a writable folder, for example `C:\Users\<you>\Downloads\bonfire`.
 2. Open PowerShell in the unzipped folder.
 3. Make sure Steam is installed and at least one supported game is installed:
    - Elden Ring

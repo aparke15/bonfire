@@ -1,4 +1,6 @@
-# Soft Souls Saver
+# Bonfire
+
+**Soulslike Save Hub.** _You can rest here a while._
 
 Save manager for Souls and Souls-like games, with a command-line tool and a native desktop app.
 
@@ -332,8 +334,8 @@ To cut a release:
 
 `.github/workflows/release.yml` then checks that the tag is `v` plus that version, builds `savectl` and `saveui` in release mode, and publishes a GitHub Release (tags with a `-`, like `v1.0.0-beta.1`, are marked as pre-releases) with:
 
-- `soft-souls-saver-<tag>-x86_64-unknown-linux-gnu.tar.gz`: both programs, `install.sh` (per-user install with an app-menu entry and icon), the user guide, readme, changelog and licenses.
-- `soft-souls-saver-<tag>-x86_64-pc-windows-msvc.zip`: both programs (with the app icon embedded), the same documents.
+- `bonfire-<tag>-x86_64-unknown-linux-gnu.tar.gz`: both programs, `install.sh` (per-user install with an app-menu entry and icon), the user guide, readme, changelog and licenses.
+- `bonfire-<tag>-x86_64-pc-windows-msvc.zip`: both programs (with the app icon embedded), the same documents.
 - A `.sha256` per archive and a combined `SHA256SUMS`.
 
 The Windows builds are not code-signed; the user guide explains the SmartScreen prompt.

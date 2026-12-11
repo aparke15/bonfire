@@ -63,7 +63,7 @@ mod linux {
             APP_ID.into()
         }
         fn title(&self) -> String {
-            "Soft Souls Saver".into()
+            crate::APP_NAME.into()
         }
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
             let (rgba, width, height) = super::icon_rgba(32);
@@ -202,7 +202,7 @@ mod windows {
             .with_menu(Box::new(menu))
             // Left click shows the window; right click opens the menu.
             .with_menu_on_left_click(false)
-            .with_tooltip("Soft Souls Saver")
+            .with_tooltip(crate::APP_NAME)
             .with_icon(icon)
             .build()
             .map_err(|error| eprintln!("tray unavailable: {error}"))

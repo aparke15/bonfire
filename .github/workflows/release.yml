@@ -50,7 +50,7 @@ jobs:
             os: windows-latest
     runs-on: ${{ matrix.os }}
     env:
-      PACKAGE: soft-souls-saver-${{ github.ref_name }}-${{ matrix.target }}
+      PACKAGE: bonfire-${{ github.ref_name }}-${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:

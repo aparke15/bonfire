@@ -1,6 +1,6 @@
-# Soft Souls Saver User Guide
+# Bonfire User Guide
 
-Soft Souls Saver backs up your saves and turns them into practice checkpoints: quicksave before a boss, quickload after you die, without touching files by hand. It works with these Steam games on Windows and on Linux through Proton:
+Bonfire backs up your saves and turns them into practice checkpoints: quicksave before a boss, quickload after you die, without touching files by hand. It works with these Steam games on Windows and on Linux through Proton:
 
 Dark Souls Remastered, Dark Souls II, Dark Souls II: Scholar of the First Sin, Dark Souls III, Sekiro, Elden Ring (including Seamless Co-op), Armored Core VI, Elden Ring Nightreign and Lies of P.
 
@@ -12,7 +12,7 @@ Download the archive for your system from the project's GitHub Releases page, pl
 
 ### Windows
 
-1. Unzip it somewhere permanent, for example `C:\Program Files\Soft Souls Saver` or `%LOCALAPPDATA%\Programs\Soft Souls Saver`. Don't run it from Downloads: Windows remembers tray-icon and startup choices per program location.
+1. Unzip it somewhere permanent, for example `C:\Program Files\Bonfire` or `%LOCALAPPDATA%\Programs\Bonfire`. Don't run it from Downloads: Windows remembers tray-icon and startup choices per program location.
 2. Run `saveui.exe`.
 
 The builds aren't code-signed yet, so Windows SmartScreen may say it "protected your PC". Choose **More info**, then **Run anyway**. If Windows blocked the zip itself, right-click it before unzipping, choose **Properties**, and tick **Unblock**.
@@ -20,8 +20,8 @@ The builds aren't code-signed yet, so Windows SmartScreen may say it "protected 
 ### Linux
 
 ```sh
-tar -xzf soft-souls-saver-<version>-x86_64-unknown-linux-gnu.tar.gz
-cd soft-souls-saver-<version>-x86_64-unknown-linux-gnu
+tar -xzf bonfire-<version>-x86_64-unknown-linux-gnu.tar.gz
+cd bonfire-<version>-x86_64-unknown-linux-gnu
 ./install.sh
 ```
 
@@ -41,6 +41,8 @@ Your snapshots are kept in:
 | --- | --- | --- |
 | Snapshots | `~/.local/share/soft-souls/backups` | `%LOCALAPPDATA%\soft-souls\data\backups` |
 | Settings | `~/.config/soft-souls/config.toml` | `%APPDATA%\soft-souls\config\config.toml` |
+
+The folders are called `soft-souls` because the app used to be Soft Souls Saver.
 
 You can change the snapshot folder in **Settings**.
 

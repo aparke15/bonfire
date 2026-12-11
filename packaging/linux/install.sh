@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs Soft Souls Saver for the current user (no root needed):
+# Installs Bonfire for the current user (no root needed):
 #   ~/.local/bin/saveui and savectl
 #   ~/.local/share/applications/io.github.aparke15.SoftSoulsSaver.desktop
 #   ~/.local/share/icons/hicolor/{256x256,scalable}/apps/io.github.aparke15.SoftSoulsSaver.*
@@ -18,7 +18,7 @@ $DATA/icons/hicolor/256x256/apps/$APP_ID.png $DATA/icons/hicolor/scalable/apps/$
 
 if [ "${1:-}" = "--uninstall" ]; then
     for file in $files; do rm -f "$file"; done
-    echo "Removed Soft Souls Saver. Backups and settings were left in place."
+    echo "Removed Bonfire. Backups and settings were left in place."
     exit 0
 fi
 
@@ -29,5 +29,5 @@ sed "s|^Exec=saveui$|Exec=\"$BIN/saveui\"|" "$HERE/share/applications/$APP_ID.de
 install -m 644 "$HERE/share/icons/hicolor/256x256/apps/$APP_ID.png" "$DATA/icons/hicolor/256x256/apps/"
 install -m 644 "$HERE/share/icons/hicolor/scalable/apps/$APP_ID.svg" "$DATA/icons/hicolor/scalable/apps/"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$DATA/applications" || true
-echo "Installed Soft Souls Saver to $BIN. Launch it from your app menu or run saveui."
+echo "Installed Bonfire to $BIN. Launch it from your app menu or run saveui."
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "Note: $BIN is not on your PATH (only matters for savectl)." ;; esac

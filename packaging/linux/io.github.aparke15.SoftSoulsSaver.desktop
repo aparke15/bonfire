@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Soft Souls Saver
-GenericName=Save Manager
+Name=Bonfire
+GenericName=Soulslike Save Hub
 Comment=Back up saves and practice with quicksave/quickload for Souls-like games
 Exec=saveui
 Icon=io.github.aparke15.SoftSoulsSaver

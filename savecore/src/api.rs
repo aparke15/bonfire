@@ -1507,15 +1507,40 @@ mod tests {
     }
 
     #[test]
-    fn a_corrupt_quick_pointer_is_reported() {
+    fn a_corrupt_quick_slot_is_reported() {
         let fixture = Fixture::ds3();
         quicksave_with(&fixture, b"one");
         fs::write(fixture.backup_root.join("ds3/quick.json"), b"{").unwrap();
         let err = quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap_err();
         assert!(format!("{err:#}").contains("quick.json"), "{err:#}");
+        for selection in [QuickSelection::Older, QuickSelection::Newer] {
+            let err = select_quick(&fixture.ctx(), "ds3", &selection).unwrap_err();
+            assert!(format!("{err:#}").contains("quick.json"), "{err:#}");
+        }
         // Quicksave replaces it.
         quicksave_with(&fixture, b"two");
         quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
+    }
+
+    #[test]
+    fn selecting_a_snapshot_or_newest_replaces_a_corrupt_quick_slot() {
+        let fixture = Fixture::ds3();
+        let manual = backup(&fixture).snapshot_id.unwrap();
+        let newest = quicksave_with(&fixture, b"one");
+        let ctx = fixture.ctx();
+        let path = fixture.backup_root.join("ds3/quick.json");
+
+        for (selection, expected) in [
+            (QuickSelection::Snapshot(manual.clone()), manual),
+            (QuickSelection::Newest, newest),
+        ] {
+            fs::write(&path, b"{").unwrap();
+            let slots = select_quick(&ctx, "ds3", &selection).unwrap();
+            assert_eq!(slots.current.as_ref(), Some(&expected));
+            assert!(path.is_file());
+            let loaded = quickload(&ctx, &QuickRequest::new("ds3")).unwrap();
+            assert_eq!(loaded.snapshot_id, expected);
+        }
     }
 
     #[test]

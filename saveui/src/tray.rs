@@ -45,7 +45,7 @@ impl Targets {
     }
 
     fn quick(&self, action: QuickAction) {
-        let _ = self.hub.send(HubCommand::Quick(action));
+        let _ = self.hub.send(HubCommand::quick(action));
     }
 }
 

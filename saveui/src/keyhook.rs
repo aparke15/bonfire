@@ -151,7 +151,7 @@ fn key_down(vk: u32) {
         .iter()
         .find(|binding| u32::from(binding.vk) == vk && binding.mods == mods)
     {
-        let _ = state.hub.send(HubCommand::Quick(binding.action));
+        let _ = state.hub.send(HubCommand::quick(binding.action));
     }
 }
 

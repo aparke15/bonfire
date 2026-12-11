@@ -13,6 +13,7 @@ pub mod app_config;
 pub mod autostart;
 #[cfg(target_os = "linux")]
 mod color_scheme;
+mod elevation;
 pub mod hotkeys;
 pub mod hub;
 pub mod instance;
@@ -31,7 +32,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc, Mutex,
-        atomic::AtomicBool,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver},
     },
 };
@@ -96,8 +97,16 @@ pub fn run() -> anyhow::Result<()> {
         Some(dir) => {
             let sender = window_sender.clone();
             let wake = shared.clone();
-            match instance::acquire(&dir, move || {
-                let _ = sender.send(WindowCommand::Show);
+            match instance::acquire(&dir, elevation::app_is_admin(), move |request| {
+                let command = match request {
+                    instance::Request::Show => WindowCommand::Show,
+                    instance::Request::Quit => {
+                        // Keeps closing from hiding the window in the tray.
+                        wake.quitting.store(true, Ordering::SeqCst);
+                        WindowCommand::Quit
+                    }
+                };
+                let _ = sender.send(command);
                 wake.wake();
             })? {
                 instance::Instance::Secondary => return Ok(()),
@@ -162,7 +171,6 @@ pub fn run() -> anyhow::Result<()> {
 
 #[cfg(not(windows))]
 fn run_windows(runtime: &Runtime, start_hidden: bool) -> anyhow::Result<()> {
-    use std::sync::atomic::Ordering;
     // Starting hidden only makes sense with a tray icon to bring it back.
     let mut show =
         !start_hidden || !wait_for_tray(&runtime.shared, std::time::Duration::from_secs(3));
@@ -194,7 +202,6 @@ fn run_windows(runtime: &Runtime, start_hidden: bool) -> anyhow::Result<()> {
 
 #[cfg(not(windows))]
 fn wait_for_tray(shared: &Shared, timeout: std::time::Duration) -> bool {
-    use std::sync::atomic::Ordering;
     let deadline = std::time::Instant::now() + timeout;
     while std::time::Instant::now() < deadline {
         if shared.tray_available.load(Ordering::SeqCst) {

@@ -5,15 +5,15 @@
 
 use crate::{
     app_config::{self, AppSettings},
-    notify,
+    elevation, notify,
 };
 use savecore::{
     Context, api,
-    types::{QuickRequest, RestorePlanWarning},
+    types::{QuickRequest, RestorePlanWarning, RunningProcess},
     watch::{AutoBackup, AutoBackupEvent, AutoBackupOptions, AutoTrigger},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex,
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -36,6 +36,11 @@ const AUTO_RETRY: Duration = Duration::from_secs(30);
 /// How often the running games are checked, for the window's indicator.
 const RUNNING_POLL: Duration = Duration::from_secs(2);
 
+/// What to do about [`HubState::keys_hidden`].
+pub const KEYS_HIDDEN_HELP: &str = "Hotkeys can't reach Soft Souls Saver while the game has focus. \
+     Start Soft Souls Saver as administrator too (it takes over from this one), \
+     or start Steam and the game without administrator rights.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuickAction {
     Quicksave,
@@ -53,8 +58,9 @@ impl QuickAction {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HubCommand {
-    /// From a hotkey or the tray: acts on the target game.
-    Quick(QuickAction),
+    /// From a hotkey or the tray: acts on the target game. `at` is when the
+    /// key was pressed; see [`HubCommand::quick`].
+    Quick { action: QuickAction, at: Instant },
     /// From the window: acts on a specific game.
     QuickFor { action: QuickAction, game: String },
     /// Settings changed on disk: rebuild the [`Context`], restart
@@ -62,6 +68,16 @@ pub enum HubCommand {
     ReloadSettings,
     /// Stop auto-backup (finishing any write in progress) and exit.
     Shutdown,
+}
+
+impl HubCommand {
+    /// A hotkey or tray action happening now.
+    pub fn quick(action: QuickAction) -> Self {
+        Self::Quick {
+            action,
+            at: Instant::now(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +110,10 @@ pub struct HubState {
     pub stopped: bool,
     /// Slugs of the supported games running now (checked every
     /// [`RUNNING_POLL`]).
-    pub running: std::collections::BTreeSet<String>,
+    pub running: BTreeSet<String>,
+    /// Those of `running` that Windows hides key presses from the app for
+    /// (see [`crate::elevation`]), so hotkeys don't work in them.
+    pub keys_hidden: BTreeSet<String>,
 }
 
 /// Cloneable handle: send commands, read state, register a repaint hook.
@@ -245,6 +264,8 @@ struct Worker {
     failed_autos: BTreeMap<String, Instant>,
     last_quick: Option<(QuickAction, Instant)>,
     last_running_check: Option<Instant>,
+    /// Whether Windows hides a process's key presses from the app.
+    hides_keys: fn(u32) -> bool,
 }
 
 impl Worker {
@@ -255,6 +276,7 @@ impl Worker {
             failed_autos: BTreeMap::new(),
             last_running_check: None,
             last_quick: None,
+            hides_keys: elevation::hides_keys,
         }
     }
 
@@ -280,15 +302,16 @@ impl Worker {
 
     fn handle(&mut self, command: HubCommand) {
         match command {
-            HubCommand::Quick(action) => {
-                let now = Instant::now();
-                if self
-                    .last_quick
-                    .is_some_and(|(last, at)| last == action && now - at < DUPLICATE_WINDOW)
-                {
+            HubCommand::Quick { action, at } => {
+                // Compares when the keys were pressed, not when the commands
+                // are handled: a duplicate waits here while the first one is
+                // carried out, often for longer than the window.
+                if self.last_quick.is_some_and(|(last, previous)| {
+                    last == action && at.saturating_duration_since(previous) < DUPLICATE_WINDOW
+                }) {
                     return;
                 }
-                self.last_quick = Some((action, now));
+                self.last_quick = Some((action, at));
                 self.quick(action, None);
             }
             HubCommand::QuickFor { action, game } => self.quick(action, Some(game)),
@@ -378,14 +401,46 @@ impl Worker {
         let Ok(activity) = api::check_game_activity(&ctx, None) else {
             return;
         };
-        let running = activity
-            .games
-            .into_iter()
-            .filter(|game| !game.running_processes.is_empty())
-            .map(|game| game.game_slug)
-            .collect();
-        if self.hub.state.lock().unwrap().running != running {
-            self.hub.update(|state| state.running = running);
+        let mut running = BTreeSet::new();
+        let mut keys_hidden = BTreeSet::new();
+        let mut newly_hidden = Vec::new();
+        let before = self.hub.state.lock().unwrap().keys_hidden.clone();
+        for game in activity.games {
+            if game.running_processes.is_empty() {
+                continue;
+            }
+            let hidden = |process: &RunningProcess| (self.hides_keys)(process.pid);
+            if game.running_processes.iter().any(hidden) {
+                if !before.contains(&game.game_slug) {
+                    newly_hidden.push(game.game_name);
+                }
+                keys_hidden.insert(game.game_slug.clone());
+            }
+            running.insert(game.game_slug);
+        }
+        let state = self.hub.state.lock().unwrap();
+        let changed = state.running != running || state.keys_hidden != keys_hidden;
+        drop(state);
+        if changed {
+            self.hub.update(|state| {
+                state.running = running;
+                state.keys_hidden = keys_hidden;
+            });
+        }
+        for game in newly_hidden {
+            self.warn_keys_hidden(&game);
+        }
+    }
+
+    fn warn_keys_hidden(&self, game: &str) {
+        let settings = self.settings();
+        if !settings.hotkeys_enabled {
+            return;
+        }
+        let message = format!("{game} runs as administrator. {KEYS_HIDDEN_HELP}");
+        self.hub.log(LogLevel::Warning, &message);
+        if settings.notifications {
+            notify::show("Hotkeys won't work in the game", &message);
         }
     }
 
@@ -630,7 +685,10 @@ mod tests {
 
     mod with_fixture {
         use super::*;
-        use savecore::test_support::{Fixture, SharedProcesses};
+        use savecore::{
+            stable::StableReadPolicy,
+            test_support::{Fixture, SharedProcesses},
+        };
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         const DS3_EXE: &str = "DarkSoulsIII.exe";
@@ -702,6 +760,40 @@ mod tests {
             assert_eq!(quicksaves(&setup), 1);
         }
 
+        /// One press reaches the hub through two listeners. The second copy
+        /// waits in the inbox while the first is carried out, which for a
+        /// large save takes longer than the duplicate window.
+        #[test]
+        fn one_press_counts_once_even_when_the_action_is_slow() {
+            let fixture = Arc::new(Fixture::ds3());
+            fixture.write_config("[app]\nnotifications = false\nsounds = false\n");
+            let loader: ContextLoader = {
+                let fixture = fixture.clone();
+                Box::new(move || {
+                    let slow = StableReadPolicy {
+                        retry_delay: DUPLICATE_WINDOW + Duration::from_millis(200),
+                        timeout: Duration::from_secs(10),
+                    };
+                    Ok(fixture
+                        .ctx_with(SharedProcesses::running(DS3_EXE))
+                        .with_stable_read(slow))
+                })
+            };
+            let (hub, inbox) = Hub::new(AppSettings::default(), loader);
+            hub.send(HubCommand::quick(QuickAction::Quicksave));
+            hub.send(HubCommand::quick(QuickAction::Quicksave));
+            // A real second press, later.
+            hub.send(HubCommand::Quick {
+                action: QuickAction::Quicksave,
+                at: Instant::now() + DUPLICATE_WINDOW * 2,
+            });
+            hub.send(HubCommand::Shutdown);
+            Worker::new(hub).run(inbox);
+
+            let saves = api::quick_slots(&fixture.ctx(), "ds3").unwrap().quicksaves;
+            assert_eq!(saves.len(), 2);
+        }
+
         #[test]
         fn the_poll_tracks_running_games() {
             let setup = setup();
@@ -723,6 +815,39 @@ mod tests {
             worker.last_running_check = None;
             worker.check_running();
             assert!(running().is_empty());
+        }
+
+        #[test]
+        fn a_game_whose_keys_are_hidden_is_warned_about_once() {
+            let setup = setup();
+            setup.hub.settings.lock().unwrap().notifications = false;
+            let mut worker = Worker::new(setup.hub.clone());
+            worker.hides_keys = |_| true;
+            let mut check = |exe: Option<&str>| {
+                match exe {
+                    Some(exe) => setup.processes.set_running(exe),
+                    None => setup.processes.set(Vec::new()),
+                }
+                worker.last_running_check = None;
+                worker.check_running();
+                let state = setup.hub.state.lock().unwrap();
+                (state.keys_hidden.len(), state.log.len())
+            };
+
+            assert_eq!(check(None), (0, 0));
+            assert_eq!(check(Some(DS3_EXE)), (1, 1));
+            assert_eq!(check(Some(DS3_EXE)), (1, 1));
+            assert_eq!(check(None), (0, 1));
+            // Started again: warned again.
+            assert_eq!(check(Some(DS3_EXE)), (1, 2));
+
+            let log = &setup.hub.state.lock().unwrap().log;
+            assert_eq!(log[0].level, LogLevel::Warning);
+            assert!(
+                log[0].text.contains("runs as administrator"),
+                "{}",
+                log[0].text
+            );
         }
 
         #[test]

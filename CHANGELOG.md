@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to Soft Souls Saver are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Every crate in the workspace shares one version, set in the root `Cargo.toml` (`[workspace.package] version`); release tags are `v<version>`.
+All notable changes to Bonfire are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Every crate in the workspace shares one version, set in the root `Cargo.toml` (`[workspace.package] version`); release tags are `v<version>`.
 
 ## [Unreleased]
 
@@ -25,6 +25,8 @@ Fixes from beta testing on Windows.
 - The Steam account picked per game is core config (`[steam_ids]` in `config.toml`), so `savectl` uses it too when no `--steam-id64` is given. An older `[app].steam_ids` is still read, and moved to `[steam_ids]` when the app next saves its settings.
 - Retention no longer removes labeled snapshots or snapshots in a folder, and doesn't count them toward the limits.
 - Safety snapshots record "before restoring …" in their notes instead of their label, so they still rotate.
+- The app is now called Bonfire (it was Soft Souls Saver). Backups and settings stay in the same `soft-souls` folders, and the programs are still `saveui` and `savectl`. Release archives are named `bonfire-…`.
+- A new app icon: the Sunlight emblem from Dark Souls.
 
 ### Fixed
 - One hotkey press could quicksave or quickload twice, when the first took longer than 0.4 seconds.

@@ -13,7 +13,7 @@ pub fn set_enabled(enabled: bool) -> anyhow::Result<()> {
 #[cfg(not(windows))]
 mod platform {
     use super::MINIMIZED_FLAG;
-    use crate::APP_ID;
+    use crate::{APP_ID, APP_NAME};
     use anyhow::Context as _;
     use std::{fs, path::Path};
 
@@ -44,7 +44,7 @@ mod platform {
         }
         quoted.push('"');
         format!(
-            "[Desktop Entry]\nType=Application\nName=Soft Souls Saver\nExec={quoted} {MINIMIZED_FLAG}\nIcon={APP_ID}\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n"
+            "[Desktop Entry]\nType=Application\nName={APP_NAME}\nExec={quoted} {MINIMIZED_FLAG}\nIcon={APP_ID}\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n"
         )
     }
 }
@@ -57,6 +57,8 @@ mod platform {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    // The app's first name: a new one would leave the old entry behind and
+    // start the app twice.
     const VALUE: &str = "SoftSoulsSaver";
 
     pub fn set(enabled: bool, exe: &Path) -> anyhow::Result<()> {

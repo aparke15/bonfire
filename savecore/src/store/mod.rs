@@ -317,7 +317,7 @@ impl<'a> LockedSnapshotStore<'a> {
                     thread::sleep(Duration::from_millis(50));
                 }
                 Err(TryLockError::WouldBlock) => bail!(
-                    "another soft-souls process is writing to {root}; try again once it finishes"
+                    "another Bonfire process is writing to {root}; try again once it finishes"
                 ),
                 Err(TryLockError::Error(error)) => {
                     return Err(error).with_context(|| format!("failed to lock {path}"));
@@ -647,7 +647,7 @@ mod tests {
         let first = lock(&root);
 
         let err = LockedSnapshotStore::acquire(&root, Duration::from_millis(100)).unwrap_err();
-        assert!(err.to_string().contains("another soft-souls process"));
+        assert!(err.to_string().contains("another Bonfire process"));
 
         drop(first);
         lock(&root);

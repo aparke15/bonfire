@@ -1,4 +1,4 @@
-//! Soft Souls Saver desktop app.
+//! Bonfire desktop app.
 //!
 //! One process owns the tray icon, global hotkeys and auto-backup (the
 //! [`hub`]); the window is a view onto it that can close and reopen.
@@ -37,9 +37,14 @@ use std::{
     },
 };
 
+pub const APP_NAME: &str = "Bonfire";
+pub const APP_SUBTITLE: &str = "Soulslike Save Hub";
+pub const APP_TAGLINE: &str = "You can rest here a while.";
+
 /// Desktop/portal application ID. Matches the window's Wayland app ID and
 /// the `.desktop` file name, so shortcut bindings and notifications are
-/// attributed to the app.
+/// attributed to the app. Still the app's first name, Soft Souls Saver:
+/// changing it would drop users' shortcut bindings and autostart entries.
 pub const APP_ID: &str = "io.github.aparke15.SoftSoulsSaver";
 
 /// The activity log file, in the data directory next to `backups/`.
@@ -133,7 +138,7 @@ pub fn run() -> anyhow::Result<()> {
         match hub.set_log_file(path) {
             Ok(()) => hub.log(
                 hub::LogLevel::Info,
-                format!("Soft Souls Saver {} started", env!("CARGO_PKG_VERSION")),
+                format!("{APP_NAME} {} started", env!("CARGO_PKG_VERSION")),
             ),
             Err(error) => eprintln!("can't write the log file {path}: {error}"),
         }
@@ -211,7 +216,7 @@ fn open_window(runtime: &Runtime, visible: bool, first: bool) -> anyhow::Result<
     let (rgba, width, height) = tray::icon_rgba(128);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Soft Souls Saver")
+            .with_title(format!("{APP_NAME} - {APP_SUBTITLE}"))
             .with_app_id(APP_ID)
             .with_inner_size([1120.0, 760.0])
             .with_min_inner_size([760.0, 480.0])
@@ -236,7 +241,7 @@ fn open_window(runtime: &Runtime, visible: bool, first: bool) -> anyhow::Result<
         },
     };
     let result = eframe::run_native(
-        "Soft Souls Saver",
+        APP_NAME,
         options,
         Box::new(move |cc| Ok(Box::new(app::SaveUiApp::new(cc, deps)))),
     );

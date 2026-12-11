@@ -4,7 +4,7 @@
 
 ### Issue tracker
 
-Issues are tracked in GitHub Issues for `aparke15/soft-souls-saver`, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Issues are tracked in GitHub Issues for `aparke15/bonfire`, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

@@ -1,4 +1,6 @@
-# Soft Souls Saver
+# Bonfire
+
+**Soulslike Save Hub.** _You can rest here a while._
 
 Save manager for Souls and Souls-like games, with a command-line tool and a native desktop app.
 
@@ -332,13 +334,13 @@ To cut a release:
 
 `.github/workflows/release.yml` then checks that the tag is `v` plus that version, builds `savectl` and `saveui` in release mode, and publishes a GitHub Release (tags with a `-`, like `v1.0.0-beta.1`, are marked as pre-releases) with:
 
-- `soft-souls-saver-<tag>-x86_64-unknown-linux-gnu.tar.gz`: both programs, `install.sh` (per-user install with an app-menu entry and icon), the user guide, readme, changelog and licenses.
-- `soft-souls-saver-<tag>-x86_64-pc-windows-msvc.zip`: both programs (with the app icon embedded), the same documents.
+- `bonfire-<tag>-x86_64-unknown-linux-gnu.tar.gz`: both programs, `install.sh` (per-user install with an app-menu entry and icon), the user guide, readme, changelog and licenses.
+- `bonfire-<tag>-x86_64-pc-windows-msvc.zip`: both programs (with the app icon embedded), the same documents.
 - A `.sha256` per archive and a combined `SHA256SUMS`.
 
 The Windows builds are not code-signed; the user guide explains the SmartScreen prompt.
 
-The app icon is drawn in `saveui/assets/icon/icon.svg`; `scripts/render-icon.sh` (needs `rsvg-convert` and ImageMagick) renders the committed PNG, ICO and raw RGBA files from it.
+The app icon is the Sunlight emblem from Dark Souls, in `saveui/assets/icon/icon.svg`; `scripts/render-icon.sh` (needs `rsvg-convert` and ImageMagick) renders the committed PNG, ICO and raw RGBA files from it.
 
 ## Windows Manual Testing
 
@@ -361,5 +363,7 @@ Licensed under either of
 - MIT license ([LICENSE-MIT](LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
 
 at your option.
+
+The app icon is the exception: it is the Sunlight emblem from Dark Souls, © FromSoftware / Bandai Namco Entertainment, and isn't covered by these licenses. This is an unofficial fan project, not affiliated with or endorsed by either company.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this project by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

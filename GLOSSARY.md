@@ -1,4 +1,4 @@
-# Soft Souls Saver
+# Bonfire
 
 A practice tool that keeps snapshots of Souls-like game saves so a player can quickly save, quickload and restore them.
 

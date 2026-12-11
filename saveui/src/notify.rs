@@ -11,7 +11,7 @@ pub fn show(summary: &str, body: &str) {
     std::thread::spawn(move || {
         let mut notification = notify_rust::Notification::new();
         notification
-            .appname("Soft Souls Saver")
+            .appname(crate::APP_NAME)
             .summary(&summary)
             .body(&body)
             .timeout(notify_rust::Timeout::Milliseconds(4000));

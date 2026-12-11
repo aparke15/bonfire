@@ -1,0 +1,3 @@
+# The snapshot table's sort order is saved per game
+
+The desktop app saves the column and direction the snapshot table is sorted by separately for each game, in `config.toml` under `[app.snapshot_sort]` (for example `elden-ring = "label.asc"`). Sort order could have been one app-wide setting, on the grounds that sorting is a personal habit. Per game was chosen because the games are used differently: a player routing a run in one game sorts by label to find named checkpoints, while in another they only care about the newest quicksaves. A single global setting would make switching games re-sort the table the player just left. The Trash keeps its own unsaved sort (deleted, newest first) because it is a different list.

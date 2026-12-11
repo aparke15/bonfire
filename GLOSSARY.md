@@ -27,6 +27,14 @@ The single owner of what is in the backup root and how it is laid out.
 **Trash**:
 A location in the backup root for deleted snapshots that can still be restored. It is not a separate store.
 
+**Location**:
+An optional place in the game a snapshot was taken, such as "Altus Plateau", typed by the player or read from the save. It is independent of the snapshot's folder and doesn't protect it from retention.
+_Avoid_: area, region (as field names)
+
+**Attempt count**:
+How many times a snapshot has been successfully quickloaded. It is stored with the snapshot, so it survives restarts and the trash.
+_Avoid_: tries, deaths
+
 ### Kinds of snapshot
 
 **Manual snapshot**:

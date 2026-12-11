@@ -385,6 +385,9 @@ pub struct QuickSlotsResult {
     /// What quickload restores: the selected snapshot, otherwise the newest
     /// quicksave.
     pub current: Option<String>,
+    /// Why the quick slot couldn't be read. When set, `current` is `None`
+    /// even if quicksaves are available.
+    pub problem: Option<String>,
     /// The game's quicksaves, newest first.
     pub quicksaves: Vec<SnapshotSummary>,
 }

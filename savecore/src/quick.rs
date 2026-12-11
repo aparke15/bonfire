@@ -40,7 +40,10 @@ impl Sidecar for QuickSlot {
 const REPLACE_HINT: &str = "quicksave or select a snapshot to replace the quick slot";
 
 /// The snapshot ID in the quick slot file, if there is one.
-fn read_slot(store: &SnapshotStore<'_>, game_slug: &str) -> anyhow::Result<Option<SnapshotId>> {
+pub(crate) fn read_slot(
+    store: &SnapshotStore<'_>,
+    game_slug: &str,
+) -> anyhow::Result<Option<SnapshotId>> {
     let Some(slot) = store
         .read_sidecar::<QuickSlot>(game_slug)
         .context(REPLACE_HINT)?

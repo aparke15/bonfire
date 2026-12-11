@@ -455,9 +455,10 @@ fn run(cli: Cli) -> Result<()> {
             if json {
                 return print_json(&result);
             }
-            match &result.current {
-                Some(current) => println!("quickload restores {current}"),
-                None => println!("no quicksaves for {} yet", result.game_slug),
+            match (&result.problem, &result.current) {
+                (Some(problem), _) => println!("quick slot: {problem}"),
+                (_, Some(current)) => println!("quickload restores {current}"),
+                _ => println!("no quicksaves for {} yet", result.game_slug),
             }
             for snapshot in &result.quicksaves {
                 let marker = if result.current.as_deref() == Some(snapshot.id.as_str()) {

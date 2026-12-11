@@ -4,6 +4,9 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Fixed
+- A damaged quick slot file hid the game's snapshots, folders and trash. You can now pick a snapshot with **Use for quickload** or choose **Newest** to repair the quick slot.
+
 ## [0.1.0-beta.2] - 2026-12-11
 
 The app is now called Bonfire. Character transfer, themes, folders and a trash, plus fixes from beta testing on Windows.

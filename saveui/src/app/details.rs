@@ -1,6 +1,9 @@
 //! The details pane of the selected snapshot, with its restore section.
 
-use super::{SaveUiApp, kind_name, when};
+use super::{
+    SaveUiApp,
+    format::{kind_name, when},
+};
 use crate::{
     jobs::{Job, Organize, PlanKey},
     theme,

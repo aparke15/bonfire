@@ -1,6 +1,9 @@
 //! The trash: deleted snapshots, restoring them and deleting them for good.
 
-use super::{SaveUiApp, kind_name, local_time, when};
+use super::{
+    SaveUiApp,
+    format::{kind_name, local_time, when},
+};
 use crate::{
     jobs::{Job, Organize},
     theme,

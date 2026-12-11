@@ -1,6 +1,9 @@
 //! The Characters tab: copy a character into a slot of the live save.
 
-use super::{SaveUiApp, kind_name, when};
+use super::{
+    SaveUiApp,
+    format::{kind_name, when},
+};
 use crate::{jobs::Job, theme};
 use eframe::egui::{self, RichText};
 use savecore::types::{CopyCharacterRequest, DetectGame};

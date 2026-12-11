@@ -1,6 +1,9 @@
 //! The snapshot browser and its folder bar.
 
-use super::{FolderView, SaveUiApp, kind_name, when};
+use super::{
+    FolderView, SaveUiApp,
+    format::{kind_name, when},
+};
 use crate::{
     jobs::{Job, Organize},
     theme,

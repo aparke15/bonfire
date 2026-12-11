@@ -1,6 +1,9 @@
 //! The game view: account picker, practice controls and the tabs below.
 
-use super::{FolderView, GameTab, SaveUiApp, short_id, when};
+use super::{
+    FolderView, GameTab, SaveUiApp,
+    format::{short_id, when},
+};
 use crate::{
     app_config::AppSettings,
     hub::{HubCommand, QuickAction},

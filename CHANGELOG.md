@@ -4,7 +4,9 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
-Fixes from beta testing on Windows.
+## [0.1.0-beta.2] - 2026-12-11
+
+The app is now called Bonfire. Character transfer, themes, folders and a trash, plus fixes from beta testing on Windows.
 
 ### Added
 - Themes: 13 dark and 13 light ones, or **System**, which follows the desktop's light or dark mode. Pick one in **Settings**; it applies and is saved right away.

@@ -1,8 +1,8 @@
-//! The per-game "current quicksave" pointer.
+//! The per-game quick slot.
 //!
 //! Quicksaves are ordinary snapshots of kind [`SnapshotKind::Quick`];
-//! retention keeps the newest few, which act as rotating quick slots. Which
-//! one quickload restores is recorded in `<backup root>/<game>/quick.json`:
+//! retention keeps the newest few. The quick slot is recorded in
+//! `<backup root>/<game>/quick.json`:
 //!
 //! ```json
 //! { "format_version": 1, "current": "20261128T101500.123Z" }
@@ -27,32 +27,35 @@ use serde::{Deserialize, Serialize};
 
 /// `quick.json`.
 #[derive(Debug, Serialize, Deserialize)]
-struct Pointer {
-    /// The current snapshot's name; its game is the pointer's.
+struct QuickSlot {
+    /// The snapshot's name within the game's folder.
     current: String,
 }
 
-impl Sidecar for Pointer {
+impl Sidecar for QuickSlot {
     const FILE_NAME: &'static str = "quick.json";
     const FORMAT_VERSION: u32 = 1;
 }
 
-const REPLACE_HINT: &str = "quicksave or select a quicksave to replace it";
+const REPLACE_HINT: &str = "quicksave or select a snapshot to replace the quick slot";
 
-/// The snapshot ID the pointer file names, if there is one.
-fn read_pointer(store: &SnapshotStore<'_>, game_slug: &str) -> anyhow::Result<Option<SnapshotId>> {
-    let Some(pointer) = store
-        .read_sidecar::<Pointer>(game_slug)
+/// The snapshot ID in the quick slot file, if there is one.
+pub(crate) fn read_slot(
+    store: &SnapshotStore<'_>,
+    game_slug: &str,
+) -> anyhow::Result<Option<SnapshotId>> {
+    let Some(slot) = store
+        .read_sidecar::<QuickSlot>(game_slug)
         .context(REPLACE_HINT)?
     else {
         return Ok(None);
     };
-    SnapshotId::new(game_slug, &pointer.current)
+    SnapshotId::new(game_slug, &slot.current)
         .map(Some)
         .with_context(|| {
             format!(
-                "{} is not a valid quicksave pointer; {REPLACE_HINT}",
-                Pointer::FILE_NAME
+                "{} contains an invalid quick slot; {REPLACE_HINT}",
+                QuickSlot::FILE_NAME
             )
         })
 }
@@ -61,19 +64,19 @@ fn read_pointer(store: &SnapshotStore<'_>, game_slug: &str) -> anyhow::Result<Op
 pub(crate) fn set_current(store: &LockedSnapshotStore<'_>, id: &SnapshotId) -> anyhow::Result<()> {
     store.write_sidecar(
         id.game(),
-        &Pointer {
+        &QuickSlot {
             current: id.name().to_string(),
         },
     )
 }
 
-/// The snapshot quickload restores: the pointer's target (which may no
-/// longer exist), otherwise the newest quicksave.
+/// The snapshot in the quick slot (which may no longer exist), otherwise
+/// the newest quicksave.
 pub(crate) fn current(
     store: &SnapshotStore<'_>,
     game_slug: &str,
 ) -> anyhow::Result<Option<SnapshotId>> {
-    if let Some(id) = read_pointer(store, game_slug)? {
+    if let Some(id) = read_slot(store, game_slug)? {
         return Ok(Some(id));
     }
     Ok(quicksaves(store, game_slug)?
@@ -82,14 +85,14 @@ pub(crate) fn current(
         .map(|entry| entry.id))
 }
 
-/// Forgets the quickload slot if it is `id` (which is going away), so
+/// Forgets the quick slot if it is `id` (which is going away), so
 /// quickload falls back to the newest quicksave.
 pub(crate) fn clear_if_current(
     store: &LockedSnapshotStore<'_>,
     id: &SnapshotId,
 ) -> anyhow::Result<()> {
-    if read_pointer(store, id.game()).ok().flatten().as_ref() == Some(id) {
-        store.remove_sidecar::<Pointer>(id.game())?;
+    if read_slot(store, id.game()).ok().flatten().as_ref() == Some(id) {
+        store.remove_sidecar::<QuickSlot>(id.game())?;
     }
     Ok(())
 }
@@ -114,18 +117,11 @@ pub(crate) fn resolve_selection(
     game_slug: &str,
     selection: &QuickSelection,
 ) -> anyhow::Result<SnapshotId> {
-    let quicksaves = quicksaves(store, game_slug)?;
-    let newest = || {
-        quicksaves
-            .first()
-            .map(|entry| entry.id.clone())
-            .with_context(|| format!("no quicksaves for {game_slug} yet"))
-    };
-    let current = current(store, game_slug)?;
-    // The store keeps IDs in creation order, so they order quicksaves by age
-    // even when the current snapshot isn't a quicksave itself.
-    match (selection, current) {
-        (QuickSelection::Snapshot(reference), _) => {
+    let quicksaves = || quicksaves(store, game_slug);
+    let no_quicksaves = || format!("no quicksaves for {game_slug} yet");
+    let current = || current(store, game_slug)?.with_context(no_quicksaves);
+    match selection {
+        QuickSelection::Snapshot(reference) => {
             let id = match store.resolve(reference)? {
                 SnapshotRef::Id(id) if id.game() == game_slug => id,
                 _ => bail!("{reference} is not a snapshot of {game_slug} in the backup root"),
@@ -135,17 +131,28 @@ pub(crate) fn resolve_selection(
             }
             Ok(id)
         }
-        (QuickSelection::Newest, _) | (_, None) => newest(),
-        (QuickSelection::Older, Some(current)) => quicksaves
-            .iter()
-            .find(|entry| entry.id < current)
-            .map(|entry| entry.id.clone())
-            .with_context(|| format!("no quicksave older than {current}")),
-        (QuickSelection::Newer, Some(current)) => quicksaves
-            .iter()
-            .rev()
-            .find(|entry| entry.id > current)
-            .map(|entry| entry.id.clone())
-            .with_context(|| format!("no quicksave newer than {current}")),
+        QuickSelection::Newest => quicksaves()?
+            .into_iter()
+            .next()
+            .map(|entry| entry.id)
+            .with_context(no_quicksaves),
+        // IDs order quicksaves by age even when the quick slot holds
+        // a different kind of snapshot.
+        QuickSelection::Older => {
+            let current = current()?;
+            quicksaves()?
+                .into_iter()
+                .find(|entry| entry.id < current)
+                .map(|entry| entry.id)
+                .with_context(|| format!("no quicksave older than {current}"))
+        }
+        QuickSelection::Newer => {
+            let current = current()?;
+            quicksaves()?
+                .into_iter()
+                .rfind(|entry| entry.id > current)
+                .map(|entry| entry.id)
+                .with_context(|| format!("no quicksave newer than {current}"))
+        }
     }
 }

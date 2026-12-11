@@ -168,17 +168,22 @@ pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quickl
     })
 }
 
-/// The game's quicksaves and which one quickload restores.
+/// The game's quicksaves and which snapshot quickload restores. An unreadable
+/// quick slot leaves the list available so the player can choose a new one.
 pub fn quick_slots(ctx: &Context, game_slug: &str) -> anyhow::Result<QuickSlotsResult> {
     ctx.game(game_slug)?;
     let store = ctx.snapshots();
+    let quicksaves = quick::quicksaves(&store, game_slug)?;
+    let (current, problem) = match quick::read_slot(&store, game_slug) {
+        Ok(Some(id)) => (Some(id.to_string()), None),
+        Ok(None) => (quicksaves.first().map(|entry| entry.id.to_string()), None),
+        Err(error) => (None, Some(format!("{error:#}"))),
+    };
     Ok(QuickSlotsResult {
         game_slug: game_slug.to_string(),
-        current: quick::current(&store, game_slug)?.map(|id| id.to_string()),
-        quicksaves: quick::quicksaves(&store, game_slug)?
-            .into_iter()
-            .map(|entry| entry.summary)
-            .collect(),
+        current,
+        problem,
+        quicksaves: quicksaves.into_iter().map(|entry| entry.summary).collect(),
     })
 }
 
@@ -1507,15 +1512,61 @@ mod tests {
     }
 
     #[test]
-    fn a_corrupt_quick_pointer_is_reported() {
+    fn a_corrupt_quick_slot_is_reported() {
         let fixture = Fixture::ds3();
         quicksave_with(&fixture, b"one");
         fs::write(fixture.backup_root.join("ds3/quick.json"), b"{").unwrap();
         let err = quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap_err();
         assert!(format!("{err:#}").contains("quick.json"), "{err:#}");
+        for selection in [QuickSelection::Older, QuickSelection::Newer] {
+            let err = select_quick(&fixture.ctx(), "ds3", &selection).unwrap_err();
+            assert!(format!("{err:#}").contains("quick.json"), "{err:#}");
+        }
         // Quicksave replaces it.
         quicksave_with(&fixture, b"two");
         quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
+    }
+
+    #[test]
+    fn selecting_a_snapshot_or_newest_replaces_a_corrupt_quick_slot() {
+        let fixture = Fixture::ds3();
+        let manual = backup(&fixture).snapshot_id.unwrap();
+        let newest = quicksave_with(&fixture, b"one");
+        let ctx = fixture.ctx();
+        let path = fixture.backup_root.join("ds3/quick.json");
+
+        for (selection, expected) in [
+            (QuickSelection::Snapshot(manual.clone()), manual),
+            (QuickSelection::Newest, newest),
+        ] {
+            fs::write(&path, b"{").unwrap();
+            let slots = select_quick(&ctx, "ds3", &selection).unwrap();
+            assert_eq!(slots.current.as_ref(), Some(&expected));
+            assert_eq!(slots.problem, None);
+            assert!(path.is_file());
+            let loaded = quickload(&ctx, &QuickRequest::new("ds3")).unwrap();
+            assert_eq!(loaded.snapshot_id, expected);
+        }
+    }
+
+    #[test]
+    fn a_corrupt_quick_slot_keeps_quicksaves_visible_without_selecting_one() {
+        let fixture = Fixture::ds3();
+        let ctx = fixture.ctx();
+        let id = quicksave_with(&fixture, b"one");
+        let path = fixture.backup_root.join("ds3/quick.json");
+
+        fs::write(&path, b"{").unwrap();
+        let slots = quick_slots(&ctx, "ds3").unwrap();
+        assert_eq!(slots.current, None);
+        assert!(slots.problem.unwrap().contains("quick.json is unreadable"));
+        assert_eq!(slots.quicksaves[0].id, id);
+
+        // Only a missing quick slot file falls back to the newest quicksave.
+        fs::remove_file(path).unwrap();
+        let slots = quick_slots(&ctx, "ds3").unwrap();
+        assert_eq!(slots.current, Some(id));
+        assert_eq!(slots.problem, None);
     }
 
     #[test]

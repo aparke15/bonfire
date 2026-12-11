@@ -222,6 +222,25 @@ fn quicksave_and_quickload_round_trip() {
 }
 
 #[test]
+fn quick_reports_a_corrupt_quick_slot_alongside_the_quicksaves() {
+    let fixture = Fixture::new();
+    let saved = fixture.json(&["quicksave", "ds3"]);
+    let id = saved["backup"]["snapshot_id"].as_str().unwrap();
+    fs::write(fixture.backup_root().join("ds3/quick.json"), b"{").unwrap();
+
+    let slots = fixture.json(&["quick", "ds3"]);
+    assert!(slots["current"].is_null());
+    assert!(slots["problem"].as_str().unwrap().contains("quick.json"));
+    assert_eq!(slots["quicksaves"][0]["id"], id);
+
+    let output = fixture.stdout(&["quick", "ds3"]);
+    assert!(output.contains("quick.json is unreadable"));
+    assert!(output.contains("select a snapshot"));
+    assert!(output.contains(id));
+    assert!(!output.contains("no quicksaves"));
+}
+
+#[test]
 fn quickload_without_steam_id64_uses_the_configured_account() {
     let fixture = Fixture::new();
     // A second account (76561198000000001, hex 01100001025e4c01) with its

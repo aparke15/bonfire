@@ -1183,7 +1183,7 @@ impl SaveUiApp {
 
     fn practice_controls(&mut self, ui: &mut egui::Ui, game: &DetectGame, settings: &AppSettings) {
         let hub_busy = self.deps.hub.state.lock().unwrap().busy;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(!hub_busy, egui::Button::new("Quicksave"))
                 .on_hover_text(format!("Hotkey: {}", settings.quicksave_key))
@@ -1194,12 +1194,13 @@ impl SaveUiApp {
                     game: game.slug.clone(),
                 });
             }
-            let can_load = self
-                .quick
-                .as_ref()
-                .is_some_and(|quick| quick.current.is_some());
+            let quick = self.quick.as_ref();
+            let current = quick.and_then(|quick| quick.current.as_ref());
             if ui
-                .add_enabled(!hub_busy && can_load, egui::Button::new("Quickload"))
+                .add_enabled(
+                    !hub_busy && current.is_some(),
+                    egui::Button::new("Quickload"),
+                )
                 .on_hover_text(format!(
                     "Hotkey: {}. Do it at the title screen, then load your character.",
                     settings.quickload_key
@@ -1212,25 +1213,31 @@ impl SaveUiApp {
                 });
             }
             ui.separator();
-            let current = self.quick.as_ref().and_then(|quick| quick.current.clone());
-            let current_when = current.as_ref().map(|id| {
-                self.snapshots
+            if let Some(problem) = quick.and_then(|quick| quick.problem.as_deref()) {
+                ui.colored_label(
+                    theme::tokens(ui.ctx()).warn,
+                    "Quick slot unreadable. Pick a snapshot and click “Use for quickload”.",
+                )
+                .on_hover_text(problem);
+            } else if let Some(id) = current {
+                let when = self
+                    .snapshots
                     .iter()
                     .find(|snapshot| &snapshot.id == id)
                     .map(when)
-                    .unwrap_or_else(|| short_id(id).to_string())
-            });
-            ui.label(match &current_when {
-                Some(when) => format!("Quickload restores {when}"),
-                None => "No quicksave yet".into(),
-            });
-            for (label, selection) in [
-                ("Older", QuickSelection::Older),
-                ("Newer", QuickSelection::Newer),
-                ("Newest", QuickSelection::Newest),
+                    .unwrap_or_else(|| short_id(id).to_string());
+                ui.label(format!("Quickload restores {when}"));
+            } else {
+                ui.label("No quicksave yet");
+            }
+            let has_quicksaves = quick.is_some_and(|quick| !quick.quicksaves.is_empty());
+            for (label, selection, enabled) in [
+                ("Older", QuickSelection::Older, current.is_some()),
+                ("Newer", QuickSelection::Newer, current.is_some()),
+                ("Newest", QuickSelection::Newest, has_quicksaves),
             ] {
                 if ui
-                    .add_enabled(current.is_some(), egui::Button::new(label).small())
+                    .add_enabled(enabled, egui::Button::new(label).small())
                     .clicked()
                 {
                     self.jobs.spawn(Job::SelectQuick {

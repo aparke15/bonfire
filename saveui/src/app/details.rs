@@ -3,19 +3,21 @@
 use super::{
     SaveUiApp,
     format::{kind_name, when},
+    snapshots::SnapshotAction,
 };
-use crate::{
-    jobs::{Job, Organize, PlanKey},
-    theme,
-};
+use crate::{jobs::PlanKey, theme};
 use eframe::egui::{self, RichText};
 use savecore::types::{
-    ActivityWarning, DetectGame, QuickSelection, RestorePlanWarning, SnapshotIntegrity,
-    SnapshotSummary,
+    ActivityWarning, DetectGame, RestorePlanWarning, SnapshotIntegrity, SnapshotSummary,
 };
 
 impl SaveUiApp {
-    pub(super) fn details_pane(&mut self, ui: &mut egui::Ui, game: &DetectGame) {
+    pub(super) fn details_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        game: &DetectGame,
+        actions: &mut Vec<SnapshotAction>,
+    ) {
         let colors = theme::tokens(ui.ctx());
         let Some(details) = self.details.clone() else {
             ui.label(if self.selected_snapshot.is_some() {
@@ -65,7 +67,7 @@ impl SaveUiApp {
                     .desired_width(160.0),
             );
             if ui.button("Save label").clicked() {
-                self.jobs.spawn(Job::Label {
+                actions.push(SnapshotAction::Rename {
                     id: summary.id.clone(),
                     label: self.label_edit.clone(),
                 });
@@ -102,12 +104,9 @@ impl SaveUiApp {
                 if let Some(details) = &mut self.details {
                     details.snapshot.folder = target.clone();
                 }
-                self.jobs.spawn(Job::Organize {
-                    game: game.slug.clone(),
-                    action: Organize::Move {
-                        id: summary.id.clone(),
-                        folder: target,
-                    },
+                actions.push(SnapshotAction::Move {
+                    id: summary.id.clone(),
+                    folder: target,
                 });
             }
         }
@@ -117,9 +116,8 @@ impl SaveUiApp {
                 .on_hover_text("Quickload will restore this snapshot until you quicksave again.")
                 .clicked()
         {
-            self.jobs.spawn(Job::SelectQuick {
-                game: game.slug.clone(),
-                selection: QuickSelection::Snapshot(summary.id.clone()),
+            actions.push(SnapshotAction::MakeQuickSlot {
+                id: summary.id.clone(),
             });
         }
         if ui
@@ -127,18 +125,21 @@ impl SaveUiApp {
             .on_hover_text("Moves it to the trash, where you can restore it.")
             .clicked()
         {
-            self.jobs.spawn(Job::Organize {
-                game: game.slug.clone(),
-                action: Organize::Delete {
-                    id: summary.id.clone(),
-                },
+            actions.push(SnapshotAction::Delete {
+                id: summary.id.clone(),
             });
         }
         ui.separator();
-        self.restore_section(ui, game, summary);
+        self.restore_section(ui, game, summary, actions);
     }
 
-    fn restore_section(&mut self, ui: &mut egui::Ui, game: &DetectGame, summary: &SnapshotSummary) {
+    fn restore_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        game: &DetectGame,
+        summary: &SnapshotSummary,
+        actions: &mut Vec<SnapshotAction>,
+    ) {
         let colors = theme::tokens(ui.ctx());
         let running = self
             .deps
@@ -148,27 +149,23 @@ impl SaveUiApp {
             .unwrap()
             .running
             .contains(&game.slug);
-        let key = PlanKey {
-            game: game.slug.clone(),
-            snapshot: summary.id.clone(),
-            allow_while_running: self
-                .preview
-                .as_ref()
-                .is_some_and(|preview| preview.key.allow_while_running),
-        };
         let stale = self.preview.as_ref().is_some_and(|preview| {
-            preview.key.game != key.game || preview.key.snapshot != key.snapshot
+            preview.key.game != game.slug || preview.key.snapshot != summary.id
         });
         if stale {
             self.preview = None;
         }
         if ui
-            .add_enabled(!self.jobs.busy(), egui::Button::new("Preview restore"))
+            .add_enabled(
+                !self.jobs.busy() && actions.is_empty(),
+                egui::Button::new("Preview restore"),
+            )
             .clicked()
         {
-            self.jobs.spawn(Job::Plan(PlanKey {
+            actions.push(SnapshotAction::PreviewRestore(PlanKey {
+                game: game.slug.clone(),
+                snapshot: summary.id.clone(),
                 allow_while_running: false,
-                ..key.clone()
             }));
         }
         let Some(preview) = &mut self.preview else {
@@ -242,16 +239,15 @@ impl SaveUiApp {
         );
         let go = ui
             .add_enabled(
-                restorable && preview.confirmed && !self.jobs.busy(),
+                restorable && preview.confirmed && !self.jobs.busy() && actions.is_empty(),
                 egui::Button::new("Restore"),
             )
             .clicked();
-        let confirmed_key = preview.key.clone();
         if let Some(key) = replan {
             self.preview = None;
-            self.jobs.spawn(Job::Plan(key));
+            actions.push(SnapshotAction::PreviewRestore(key));
         } else if go {
-            self.jobs.spawn(Job::Restore(confirmed_key));
+            actions.push(SnapshotAction::Restore(preview.key.clone()));
         }
     }
 }

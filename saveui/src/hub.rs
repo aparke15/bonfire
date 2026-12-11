@@ -37,8 +37,8 @@ const AUTO_RETRY: Duration = Duration::from_secs(30);
 const RUNNING_POLL: Duration = Duration::from_secs(2);
 
 /// What to do about [`HubState::keys_hidden`].
-pub const KEYS_HIDDEN_HELP: &str = "Hotkeys can't reach Soft Souls Saver while the game has focus. \
-     Start Soft Souls Saver as administrator too (it takes over from this one), \
+pub const KEYS_HIDDEN_HELP: &str = "Hotkeys can't reach Bonfire while the game has focus. \
+     Start Bonfire as administrator too (it takes over from this one), \
      or start Steam and the game without administrator rights.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

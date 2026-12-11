@@ -131,7 +131,7 @@ While the app runs it takes these keys for itself, so other programs won't see t
 
 Hotkeys work while any game has focus, including Dark Souls III and Sekiro, which block ordinary hotkeys: the app also watches the keyboard directly.
 
-The exception is a game that runs as administrator, which it also does when Steam does. Windows hides its key presses from programs that aren't administrator. The app marks such a game **hotkeys blocked** in the game list and says so in the activity log. Either start Steam and the game normally, or right-click Soft Souls Saver and choose **Run as administrator**; a copy already running in the tray quits and the new one takes over.
+The exception is a game that runs as administrator, which it also does when Steam does. Windows hides its key presses from programs that aren't administrator. The app marks such a game **hotkeys blocked** in the game list and says so in the activity log. Either start Steam and the game normally, or right-click Bonfire and choose **Run as administrator**; a copy already running in the tray quits and the new one takes over.
 
 If a key press arrives through more than one of these, it still counts once. The hotkey line at the top of the app shows what's registered; hover over it for details.
 

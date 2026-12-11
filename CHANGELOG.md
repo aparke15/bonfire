@@ -16,8 +16,10 @@ Fixes from beta testing on Windows.
 - A sound after each quicksave and quickload (setting: `sounds`), since Windows holds notifications back during fullscreen games.
 - The activity log is saved to `saveui.log` in the data folder, can be selected and copied, and has **Copy** and **Show log file** buttons.
 - Running games are marked in the game list (a green name and a RUNNING tag), checked every 2 seconds instead of only on Refresh.
+- A warning when a game runs as administrator and the app doesn't (Windows), since Windows then hides the game's key presses from the app: **hotkeys blocked** in the game list, a notification and a line in the activity log.
 
 ### Changed
+- Launching the app as administrator now replaces a running copy that isn't administrator (Windows). It used to bring the old one's window forward and exit.
 - On Linux the app now follows a desktop set to light mode. It was always dark before; pick a dark theme in **Settings** to keep that.
 - Warnings, errors and the running game's name have more contrast, in light mode above all.
 - The Steam account picked per game is core config (`[steam_ids]` in `config.toml`), so `savectl` uses it too when no `--steam-id64` is given. An older `[app].steam_ids` is still read, and moved to `[steam_ids]` when the app next saves its settings.
@@ -25,6 +27,7 @@ Fixes from beta testing on Windows.
 - Safety snapshots record "before restoring …" in their notes instead of their label, so they still rotate.
 
 ### Fixed
+- One hotkey press could quicksave or quickload twice, when the first took longer than 0.4 seconds.
 - Hotkeys didn't fire while Dark Souls III or Sekiro had focus on Windows. A low-level keyboard hook now catches them alongside the registered hotkeys.
 - Dark Souls Remastered saves weren't found when Documents is redirected (for example to OneDrive): `%Documents%` now comes from Windows' known folder.
 - Copying didn't work anywhere in the app (the clipboard feature wasn't built in). The activity log also has a right-click **Copy all**.

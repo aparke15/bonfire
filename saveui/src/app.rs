@@ -5,7 +5,7 @@ use crate::{
     app_config::{self, AppSettings},
     autostart,
     hotkeys::Hotkeys,
-    hub::{AutoStatus, Hub, HubCommand, LogEntry, LogLevel, QuickAction},
+    hub::{AutoStatus, Hub, HubCommand, KEYS_HIDDEN_HELP, LogEntry, LogLevel, QuickAction},
     jobs::{Done, Job, Jobs, Organize, PlanKey},
     theme::{self, ThemeColors},
     theme_settings::{ThemeChange, ThemeSettings, Themes},
@@ -831,9 +831,13 @@ impl SaveUiApp {
             return;
         }
         let settings = self.settings();
-        let (auto, running) = {
+        let (auto, running, keys_hidden) = {
             let state = self.deps.hub.state.lock().unwrap();
-            (state.auto.clone(), state.running.clone())
+            (
+                state.auto.clone(),
+                state.running.clone(),
+                state.keys_hidden.clone(),
+            )
         };
         let games = self.games.clone();
         for game in games {
@@ -855,6 +859,12 @@ impl SaveUiApp {
                             .background_color(colors.good),
                     )
                     .on_hover_text("Hotkeys act on this game while it's the only one running.");
+                }
+                if settings.hotkeys_enabled && keys_hidden.contains(&game.slug) {
+                    ui.colored_label(colors.warn, "hotkeys blocked")
+                        .on_hover_text(format!(
+                            "The game runs as administrator. {KEYS_HIDDEN_HELP}"
+                        ));
                 }
                 if settings.active_game.as_deref() == Some(&game.slug) {
                     ui.label(RichText::new("hotkey target").weak());

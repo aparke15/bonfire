@@ -48,7 +48,7 @@ impl Hotkeys {
                         return;
                     }
                     if let Some(action) = actions.lock().unwrap().get(&event.id()).copied() {
-                        let _ = hub.send(HubCommand::Quick(action));
+                        let _ = hub.send(HubCommand::quick(action));
                     }
                 }));
                 (Some(manager), String::new())
@@ -238,7 +238,7 @@ mod portal {
                 "quickload" => QuickAction::Quickload,
                 _ => continue,
             };
-            let _ = hub.send(HubCommand::Quick(action));
+            let _ = hub.send(HubCommand::quick(action));
         }
         Ok(())
     }

@@ -2,16 +2,15 @@
 
 use super::{
     FolderView, GameTab, SaveUiApp,
-    format::{short_id, when},
+    checkpoint_card::{self, CardAction, CardInput},
 };
 use crate::{
     app_config::AppSettings,
     hub::{HubCommand, QuickAction},
     jobs::Job,
-    theme,
 };
 use eframe::egui::{self, RichText};
-use savecore::types::{DetectGame, QuickSelection};
+use savecore::types::DetectGame;
 
 impl SaveUiApp {
     pub(super) fn game_view(&mut self, ui: &mut egui::Ui) {
@@ -63,7 +62,9 @@ impl SaveUiApp {
         );
         ui.add_space(6.0);
 
-        self.practice_controls(ui, &game, &settings);
+        self.checkpoint_card(ui, &game, &settings);
+        ui.add_space(4.0);
+        self.game_controls(ui, &game, &settings);
         ui.separator();
         if game.characters {
             ui.horizontal(|ui| {
@@ -92,73 +93,79 @@ impl SaveUiApp {
         }
     }
 
-    fn practice_controls(&mut self, ui: &mut egui::Ui, game: &DetectGame, settings: &AppSettings) {
-        let hub_busy = self.deps.hub.state.lock().unwrap().busy;
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(!hub_busy, egui::Button::new("Quicksave"))
-                .on_hover_text(format!("Hotkey: {}", settings.quicksave_key))
-                .clicked()
-            {
-                self.deps.hub.send(HubCommand::QuickFor {
-                    action: QuickAction::Quicksave,
-                    game: game.slug.clone(),
-                });
+    fn checkpoint_card(&mut self, ui: &mut egui::Ui, game: &DetectGame, settings: &AppSettings) {
+        let (hub_busy, running) = {
+            let state = self.deps.hub.state.lock().unwrap();
+            (state.busy, state.running.contains(&game.slug))
+        };
+        let hotkeys_registered = self.deps.hotkeys.borrow().fully_registered();
+        let hotkeys_route_to_game = settings.hotkeys_enabled
+            && hotkeys_registered
+            && self
+                .deps
+                .hub
+                .hotkey_target_slug(settings.active_game.as_deref())
+                .is_some_and(|(slug, blocked)| slug == game.slug && !blocked);
+
+        let model = checkpoint_card::build_model(&CardInput {
+            game_slug: &game.slug,
+            quick: self.quick.as_ref(),
+            snapshots: &self.snapshots,
+            quick_change_busy: self.quick_change.busy(&game.slug),
+            running,
+            hub_busy,
+            quicksave_key: &settings.quicksave_key,
+            quickload_key: &settings.quickload_key,
+            hotkeys_enabled: settings.hotkeys_enabled,
+            hotkeys_route_to_game,
+            hint_dismissed: settings.quickload_hint_dismissed,
+            today: chrono::Local::now().date_naive(),
+        });
+
+        let flash = match &self.card_flash {
+            Some((slug, at)) if slug == &game.slug => {
+                let intensity = checkpoint_card::flash_intensity(at.elapsed());
+                if intensity == 0.0 {
+                    self.card_flash = None;
+                }
+                intensity
             }
-            let quick = self.quick.as_ref();
-            let current = quick.and_then(|quick| quick.current.as_ref());
-            if ui
-                .add_enabled(
-                    !hub_busy && current.is_some(),
-                    egui::Button::new("Quickload"),
-                )
-                .on_hover_text(format!(
-                    "Hotkey: {}. Do it at the title screen, then load your character.",
-                    settings.quickload_key
-                ))
-                .clicked()
-            {
-                self.deps.hub.send(HubCommand::QuickFor {
-                    action: QuickAction::Quickload,
-                    game: game.slug.clone(),
-                });
-            }
-            ui.separator();
-            if let Some(problem) = quick.and_then(|quick| quick.problem.as_deref()) {
-                ui.colored_label(
-                    theme::tokens(ui.ctx()).warn,
-                    "Quick slot unreadable. Pick a snapshot and click “Use for quickload”.",
-                )
-                .on_hover_text(problem);
-            } else if let Some(id) = current {
-                let when = self
-                    .snapshots
-                    .iter()
-                    .find(|snapshot| &snapshot.id == id)
-                    .map(when)
-                    .unwrap_or_else(|| short_id(id).to_string());
-                ui.label(format!("Quickload restores {when}"));
-            } else {
-                ui.label("No quicksave yet");
-            }
-            let has_quicksaves = quick.is_some_and(|quick| !quick.quicksaves.is_empty());
-            for (label, selection, enabled) in [
-                ("Older", QuickSelection::Older, current.is_some()),
-                ("Newer", QuickSelection::Newer, current.is_some()),
-                ("Newest", QuickSelection::Newest, has_quicksaves),
-            ] {
-                if ui
-                    .add_enabled(enabled, egui::Button::new(label).small())
-                    .clicked()
-                {
-                    self.jobs.spawn(Job::SelectQuick {
+            _ => 0.0,
+        };
+
+        if let Some(action) = checkpoint_card::show(ui, &model, flash, None) {
+            match action {
+                CardAction::Quicksave => {
+                    self.deps.hub.send(HubCommand::QuickFor {
+                        action: QuickAction::Quicksave,
                         game: game.slug.clone(),
-                        selection,
                     });
                 }
+                CardAction::Quickload => {
+                    self.deps.hub.send(HubCommand::QuickFor {
+                        action: QuickAction::Quickload,
+                        game: game.slug.clone(),
+                    });
+                }
+                CardAction::Step(selection) => {
+                    if self.quick_change.start(&game.slug, selection.clone()) {
+                        self.jobs.spawn(Job::SelectQuick {
+                            game: game.slug.clone(),
+                            selection,
+                        });
+                    }
+                }
+                CardAction::RevealSnapshot(id) => self.reveal_snapshot(id),
+                CardAction::DismissHint => {
+                    self.update_app_settings(|app| app.quickload_hint_dismissed = true);
+                }
             }
-        });
-        ui.horizontal(|ui| {
+        }
+    }
+
+    /// Game toggles and manual backup controls; relocated by #45 and #48.
+    fn game_controls(&mut self, ui: &mut egui::Ui, game: &DetectGame, settings: &AppSettings) {
+        ui.horizontal_wrapped(|ui| {
             let mut auto = settings.auto_backup.contains(&game.slug);
             if ui
                 .checkbox(&mut auto, "Auto-backup")

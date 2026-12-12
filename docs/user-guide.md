@@ -57,7 +57,9 @@ FromSoft games read your save when you continue from the title screen, and write
 
 The timing matters at step 3. The game reads the save when you continue, and writes its own state back soon after. In Elden Ring, a quickload made at the title screen counts as long as it lands before the "updating save data" message that appears after the online login prompt. If you quickload while in the game, the game will overwrite it.
 
-Quicksaves rotate: the app keeps the last 10 per game by default. **Older** and **Newer** step the quickload slot back and forth, and **Use for quickload** on any snapshot (including manual backups) makes it the one F9 restores, until you quicksave again.
+The checkpoint card at the top of the game view shows what **Quickload** will restore — your **quick slot** — with **Quicksave** and **Quickload** buttons that display your configured hotkey keycaps whenever hotkeys currently route to that game. Click the card's headline to select and scroll to that snapshot in the list (switching back to **All** and enabling its kind if a filter hides it). While the game is running, the card's border glows and shows a dismissible title-screen reminder; whenever a quicksave or quickload lands (from the card, a hotkey or the tray), the border flashes to confirm it.
+
+Quicksaves rotate: the app keeps the last 10 per game by default. Use **Older**, **Newer** and **Newest** on the checkpoint card to step the quick slot through your quicksaves in time order, or click the space to the left of any snapshot in the list (including manual snapshots) to make it the quick slot until you quicksave again. The flame marks the current quick slot.
 
 Every quickload first keeps the save it replaces as a *safety* snapshot, unless that exact save is already stored. A mistaken quickload is never a lost save.
 

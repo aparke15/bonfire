@@ -153,12 +153,25 @@ pub enum AutoStatus {
     Failed(String),
 }
 
+/// The most recent successful quicksave or quickload, so the window can
+/// flash the checkpoint card even when triggered from hotkeys or the tray.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickEvent {
+    pub seq: u64,
+    pub game: String,
+    pub action: QuickAction,
+    pub at: Instant,
+}
+
 #[derive(Debug, Default)]
 pub struct HubState {
     pub log: ActivityLog,
     pub auto: BTreeMap<String, AutoStatus>,
     /// Bumped whenever snapshots may have changed, so the window refreshes.
     pub snapshots_changed: u64,
+    /// Last successful quicksave or quickload from any source (window,
+    /// hotkey, or tray).
+    pub last_quick: Option<QuickEvent>,
     pub busy: bool,
     pub stopped: bool,
     /// Slugs of the supported games running now (checked every
@@ -218,14 +231,17 @@ impl Hub {
         self.context.lock().unwrap().clone()
     }
 
+    /// The slug and blocked state of the target from the last running-game poll.
+    pub fn hotkey_target_slug(&self, active: Option<&str>) -> Option<(String, bool)> {
+        let state = self.state.lock().unwrap();
+        let slug = choose_target(&state.running, active).ok()?;
+        let blocked = state.keys_hidden.contains(&slug);
+        Some((slug, blocked))
+    }
+
     /// The displayed name and blocked state of the target from the last running-game poll.
     pub fn hotkey_target(&self, active: Option<&str>) -> Option<(String, bool)> {
-        let (slug, blocked) = {
-            let state = self.state.lock().unwrap();
-            let slug = choose_target(&state.running, active).ok()?;
-            let blocked = state.keys_hidden.contains(&slug);
-            (slug, blocked)
-        };
+        let (slug, blocked) = self.hotkey_target_slug(active)?;
         let context = self.context.lock().unwrap();
         let game = context.as_ref().ok()?.game(&slug).ok()?;
         Some((game.manifest.name.clone(), blocked))
@@ -394,6 +410,15 @@ impl Worker {
         self.hub.update(|state| {
             state.busy = false;
             state.snapshots_changed += 1;
+            if let Ok((game, _)) = &outcome {
+                let seq = state.last_quick.as_ref().map_or(0, |event| event.seq) + 1;
+                state.last_quick = Some(QuickEvent {
+                    seq,
+                    game: game.clone(),
+                    action,
+                    at: Instant::now(),
+                });
+            }
         });
         let settings = self.settings();
         let notifications = settings.notifications;
@@ -401,7 +426,7 @@ impl Worker {
             notify::sound(outcome.is_ok());
         }
         match outcome {
-            Ok(message) => {
+            Ok((_, message)) => {
                 self.hub.log(LogLevel::Info, &message);
                 if notifications {
                     notify::show(action.label(), &message);
@@ -417,7 +442,11 @@ impl Worker {
         }
     }
 
-    fn run_quick(&self, action: QuickAction, game: Option<String>) -> anyhow::Result<String> {
+    fn run_quick(
+        &self,
+        action: QuickAction,
+        game: Option<String>,
+    ) -> anyhow::Result<(String, String)> {
         let ctx = self.hub.context().map_err(anyhow::Error::msg)?;
         let settings = self.settings();
         let game = match game {
@@ -426,13 +455,13 @@ impl Worker {
         };
         let name = ctx.game(&game)?.manifest.name.clone();
         // The core applies the configured Steam account.
-        let request = QuickRequest::new(game);
+        let request = QuickRequest::new(game.clone());
         match action {
             QuickAction::Quicksave => {
                 let result = api::quicksave(&ctx, &request)?;
-                Ok(format!(
-                    "{name}: quicksaved ({})",
-                    result.backup.display_id()
+                Ok((
+                    game,
+                    format!("{name}: quicksaved ({})", result.backup.display_id()),
                 ))
             }
             QuickAction::Quickload => {
@@ -446,7 +475,7 @@ impl Worker {
                 if running {
                     message.push_str(". Load your character from the title screen now");
                 }
-                Ok(message)
+                Ok((game, message))
             }
         }
     }
@@ -881,10 +910,11 @@ mod tests {
             setup.processes.set_running(DS3_EXE);
             setup.hub.settings.lock().unwrap().active_game = Some("elden-ring".into());
 
-            let message = Worker::new(setup.hub.clone())
+            let (slug, message) = Worker::new(setup.hub.clone())
                 .run_quick(QuickAction::Quicksave, None)
                 .unwrap();
 
+            assert_eq!(slug, "ds3");
             assert!(message.contains("quicksaved (ds3/"), "{message}");
             assert_eq!(quicksaves(&setup), 1);
             // The quick action used the hub's context, not a new one.
@@ -899,7 +929,8 @@ mod tests {
             assert!(error.to_string().contains("no active game"), "{error}");
 
             setup.hub.settings.lock().unwrap().active_game = Some("ds3".into());
-            let message = worker.run_quick(QuickAction::Quicksave, None).unwrap();
+            let (slug, message) = worker.run_quick(QuickAction::Quicksave, None).unwrap();
+            assert_eq!(slug, "ds3");
             assert!(message.contains("quicksaved (ds3/"), "{message}");
             assert_eq!(quicksaves(&setup), 1);
         }
@@ -1010,6 +1041,56 @@ mod tests {
             let after = setup.hub.context().unwrap().settings().backup_root.clone();
             assert_ne!(after, before);
             assert!(after.ends_with("elsewhere"), "{after}");
+        }
+
+        #[test]
+        fn quick_records_last_quick_only_on_success() {
+            let setup = setup();
+            {
+                let mut settings = setup.hub.settings.lock().unwrap();
+                settings.notifications = false;
+                settings.sounds = false;
+            }
+            let mut worker = Worker::new(setup.hub.clone());
+
+            // Fails when no game is running and no active game is chosen.
+            worker.handle(HubCommand::quick(QuickAction::Quicksave));
+            assert!(setup.hub.state.lock().unwrap().last_quick.is_none());
+
+            // Succeeds via hotkey/tray route when the game runs.
+            setup.processes.set_running(DS3_EXE);
+            worker.handle(HubCommand::Quick {
+                action: QuickAction::Quicksave,
+                at: Instant::now() + DUPLICATE_WINDOW * 2,
+            });
+            let first = setup
+                .hub
+                .state
+                .lock()
+                .unwrap()
+                .last_quick
+                .clone()
+                .expect("quicksave recorded");
+            assert_eq!(first.seq, 1);
+            assert_eq!(first.game, "ds3");
+            assert_eq!(first.action, QuickAction::Quicksave);
+
+            // Succeeds via window route for quickload.
+            worker.handle(HubCommand::QuickFor {
+                action: QuickAction::Quickload,
+                game: "ds3".into(),
+            });
+            let second = setup
+                .hub
+                .state
+                .lock()
+                .unwrap()
+                .last_quick
+                .clone()
+                .expect("quickload recorded");
+            assert_eq!(second.seq, 2);
+            assert_eq!(second.game, "ds3");
+            assert_eq!(second.action, QuickAction::Quickload);
         }
     }
 }

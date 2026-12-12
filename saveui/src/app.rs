@@ -164,8 +164,8 @@ pub struct SaveUiApp {
     theme_settings: ThemeSettings,
     /// The theme on the window; `Some(None)` is **System**.
     shown_theme: Option<Option<ThemeColors>>,
-    error: Option<String>,
-    status: String,
+    activity_open: bool,
+    activity_filter: Option<LogLevel>,
     seen_changes: u64,
     #[cfg(windows)]
     _tray: Option<tray_icon::TrayIcon>,
@@ -182,7 +182,9 @@ impl SaveUiApp {
             deps.shared.clone(),
         );
         let active_game = deps.hub.settings.lock().unwrap().active_game.clone();
-        let error = deps.startup_error.clone();
+        if let Some(error) = &deps.startup_error {
+            deps.hub.log(LogLevel::Error, error);
+        }
         let mut app = Self {
             jobs: Jobs::new(deps.shared.clone(), deps.hub.clone()),
             deps,
@@ -210,8 +212,8 @@ impl SaveUiApp {
             settings_form: None,
             theme_settings: ThemeSettings::default(),
             shown_theme: None,
-            error,
-            status: "Loading games".into(),
+            activity_open: false,
+            activity_filter: None,
             seen_changes: 0,
             #[cfg(windows)]
             _tray: tray,
@@ -253,7 +255,7 @@ impl SaveUiApp {
                     }
                 }
             }
-            Err(error) => self.error = Some(format!("couldn't save the Steam account: {error:#}")),
+            Err(error) => self.log_error(format!("couldn't save the Steam account: {error:#}")),
         }
     }
 
@@ -350,7 +352,7 @@ impl SaveUiApp {
         })();
         match result {
             Ok(()) => self.deps.hub.send(HubCommand::ReloadSettings),
-            Err(error) => self.error = Some(format!("couldn't save settings: {error:#}")),
+            Err(error) => self.log_error(format!("couldn't save settings: {error:#}")),
         }
     }
 
@@ -423,7 +425,10 @@ impl SaveUiApp {
                 Done::Refresh(Ok((games, settings))) => {
                     self.games = games.games;
                     self.core_settings = Some(settings);
-                    self.status = format!("{} game(s) found", self.games.len());
+                    self.deps.hub.log(
+                        LogLevel::Info,
+                        format!("{} game(s) found", self.games.len()),
+                    );
                     let selected_is_known = self
                         .selected_game
                         .as_ref()
@@ -437,7 +442,7 @@ impl SaveUiApp {
                         self.reload_snapshots();
                     }
                 }
-                Done::Refresh(Err(error)) => self.error = Some(error),
+                Done::Refresh(Err(error)) => self.log_error(error),
                 Done::Snapshots { game, result } => {
                     if self.selected_game.as_deref() != Some(&game) {
                         continue;
@@ -471,7 +476,7 @@ impl SaveUiApp {
                                 self.select_snapshot(None);
                             }
                         }
-                        Err(error) => self.error = Some(error),
+                        Err(error) => self.log_error(error),
                     }
                 }
                 Done::Details { id, result } => {
@@ -483,27 +488,28 @@ impl SaveUiApp {
                             self.label_edit = details.snapshot.label.clone().unwrap_or_default();
                             self.details = Some(details);
                         }
-                        Err(error) => self.error = Some(error),
+                        Err(error) => self.log_error(error),
                     }
                 }
                 Done::Backup { game, result } => match result {
                     Ok(backup) => {
-                        self.status = format!("Backed up {game} as {}", backup.display_id());
-                        self.deps.hub.log(LogLevel::Info, self.status.clone());
+                        self.deps.hub.log(
+                            LogLevel::Info,
+                            format!("Backed up {game} as {}", backup.display_id()),
+                        );
                         self.backup_label.clear();
                         self.reload_snapshots();
                     }
-                    Err(error) => self.error = Some(format!("backup failed: {error}")),
+                    Err(error) => self.log_error(format!("backup failed: {error}")),
                 },
                 Done::Organize { game, result } => match result {
                     Ok(message) => {
-                        self.status = message.clone();
                         self.deps
                             .hub
                             .log(LogLevel::Info, format!("{game}: {message}"));
                         self.reload_snapshots();
                     }
-                    Err(error) => self.error = Some(error),
+                    Err(error) => self.log_error(error),
                 },
                 Done::Characters {
                     live,
@@ -531,7 +537,6 @@ impl SaveUiApp {
                         if let Some(id) = &result.safety_backup {
                             message.push_str(&format!("; previous save kept as {id}"));
                         }
-                        self.status = message.clone();
                         self.deps.hub.log(LogLevel::Info, message);
                         self.characters.replace = false;
                         self.load_characters(true);
@@ -540,9 +545,7 @@ impl SaveUiApp {
                         }
                         self.reload_snapshots();
                     }
-                    Err(error) => {
-                        self.error = Some(format!("copying the character failed: {error}"))
-                    }
+                    Err(error) => self.log_error(format!("copying the character failed: {error}")),
                 },
                 Done::Plan { key, result } => {
                     if self.selected_snapshot.as_deref() != Some(&key.snapshot) {
@@ -556,7 +559,7 @@ impl SaveUiApp {
                                 confirmed: false,
                             })
                         }
-                        Err(error) => self.error = Some(error),
+                        Err(error) => self.log_error(error),
                     }
                 }
                 Done::Restore { key, result } => match result {
@@ -566,22 +569,23 @@ impl SaveUiApp {
                         {
                             message.push_str(&format!("; previous save kept as {id}"));
                         }
-                        self.status = message.clone();
                         self.deps.hub.log(LogLevel::Info, message);
                         self.preview = None;
                         self.reload_snapshots();
                     }
                     Err(error) => {
-                        self.error = Some(format!("restore failed: {error}"));
+                        self.log_error(format!("restore failed: {error}"));
                         self.preview = None;
                     }
                 },
                 Done::Label { id, result } => match result {
                     Ok(_) => {
-                        self.status = format!("Label saved for {id}");
+                        self.deps
+                            .hub
+                            .log(LogLevel::Info, format!("Label saved for {id}"));
                         self.reload_snapshots();
                     }
-                    Err(error) => self.error = Some(error),
+                    Err(error) => self.log_error(error),
                 },
                 Done::SelectQuick { game, result } => match result {
                     Ok(quick) => {
@@ -589,7 +593,7 @@ impl SaveUiApp {
                             self.quick = Some(quick);
                         }
                     }
-                    Err(error) => self.error = Some(error),
+                    Err(error) => self.log_error(error),
                 },
             }
         }
@@ -617,11 +621,8 @@ impl eframe::App for SaveUiApp {
     }
 
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.bottom_panels(root);
         egui::Panel::top("top").show(root, |ui| self.top_bar(ui));
-        egui::Panel::bottom("log")
-            .resizable(true)
-            .default_size(130.0)
-            .show(root, |ui| self.log_panel(ui));
         egui::Panel::left("games")
             .resizable(true)
             .default_size(240.0)

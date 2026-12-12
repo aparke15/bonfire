@@ -4,6 +4,9 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Changed
+- A compact status bar shows which game the hotkeys will act on, the latest result and unread warnings. Open the resizable **Activity** drawer with Ctrl+` to filter and copy the log. The first error opens the drawer, and errors stay visible above the status bar until dismissed.
+
 ### Fixed
 - A damaged quick slot file hid the game's snapshots, folders and trash. You can now pick a snapshot with **Use for quickload** or choose **Newest** to repair the quick slot.
 

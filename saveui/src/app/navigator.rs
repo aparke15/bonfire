@@ -25,7 +25,6 @@ impl SaveUiApp {
                 .add_enabled(!self.jobs.busy(), egui::Button::new("Refresh"))
                 .clicked()
             {
-                self.error = None;
                 self.jobs.spawn(Job::Refresh);
             }
             let settings_label = if self.view == View::Settings {
@@ -42,27 +41,6 @@ impl SaveUiApp {
                 self.settings_form = None;
                 self.theme_settings = ThemeSettings::default();
             }
-            if self.jobs.busy() || self.deps.hub.state.lock().unwrap().busy {
-                ui.spinner();
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let settings = self.settings();
-                let target = settings
-                    .active_game
-                    .as_deref()
-                    .and_then(|slug| self.games.iter().find(|game| game.slug == slug))
-                    .map(|game| game.name.clone())
-                    .unwrap_or_else(|| "the running game".into());
-                let hotkeys = self.deps.hotkeys.borrow();
-                ui.label(
-                    RichText::new(format!("Hotkeys: {} (for {target})", hotkeys.summary())).weak(),
-                )
-                .on_hover_text(format!(
-                    "{}\n\nHotkeys act on the supported game that is running; when none (or \
-                         several) are running, on the game marked \"hotkey target\".",
-                    hotkeys.details()
-                ));
-            });
         });
     }
 

@@ -1,4 +1,4 @@
-//! The Activity panel: status line, errors and the hub's log.
+//! The status bar, persistent error line and Activity drawer.
 
 use super::SaveUiApp;
 use crate::{
@@ -8,73 +8,270 @@ use crate::{
 use eframe::egui::{self, RichText};
 
 impl SaveUiApp {
-    pub(super) fn log_panel(&mut self, ui: &mut egui::Ui) {
-        let colors = theme::tokens(ui.ctx());
-        let log = self.deps.hub.state.lock().unwrap().log.clone();
-        ui.horizontal(|ui| {
-            ui.strong("Activity");
-            ui.label(RichText::new(&self.status).weak());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let log_file = savecore::Environment::from_process()
-                    .data_dir
-                    .map(|dir| dir.join(crate::LOG_FILE_NAME));
-                if let Some(path) = log_file
-                    && ui
-                        .small_button("Show log file")
-                        .on_hover_text(path.as_str())
+    pub(super) fn log_error(&self, error: impl Into<String>) {
+        self.deps.hub.log(LogLevel::Error, error);
+    }
+
+    pub(super) fn bottom_panels(&mut self, root: &mut egui::Ui) {
+        if activity_shortcut(root.ctx()) {
+            self.activity_open = !self.activity_open;
+        }
+
+        let settings = self.settings();
+        let target = self.deps.hub.hotkey_target(settings.active_game.as_deref());
+        let (busy, latest, unread, error) = {
+            let mut state = self.deps.hub.state.lock().unwrap();
+            if state.log.take_first_error() {
+                self.activity_open = true;
+            }
+            (
+                state.busy || self.jobs.busy(),
+                state.log.entries.last().cloned(),
+                state.log.unread_warnings,
+                state.log.pending_error.clone(),
+            )
+        };
+
+        let colors = theme::tokens(root.ctx());
+        let hotkeys = self.deps.hotkeys.borrow();
+        let (keys, warn) = if !settings.hotkeys_enabled {
+            ("Hotkeys off".into(), true)
+        } else {
+            let (name, blocked) = target
+                .as_ref()
+                .map_or(("No target", false), |(name, blocked)| {
+                    (name.as_str(), *blocked)
+                });
+            let issue = if blocked {
+                " · blocked"
+            } else if !hotkeys.fully_registered() {
+                " · unregistered"
+            } else {
+                ""
+            };
+            (
+                format!(
+                    "{} · {} → {name}{issue}",
+                    settings.quicksave_key, settings.quickload_key
+                ),
+                target.is_none() || !issue.is_empty(),
+            )
+        };
+        let hotkey_details = hotkeys.details();
+        drop(hotkeys);
+        let (key_color, border_color) = if warn {
+            (colors.warn, colors.warn)
+        } else {
+            (colors.body, colors.line)
+        };
+        let (result, result_color) = match latest {
+            Some(entry) => (
+                format!("{}  {}", entry.time, entry.text.replace(['\n', '\r'], " ")),
+                level_color(entry.level, &colors),
+            ),
+            None => ("Loading games".into(), colors.dim),
+        };
+
+        egui::Panel::bottom("status_bar")
+            .exact_size(24.0)
+            .show(root, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let activity = if self.activity_open {
+                        "Activity ▾"
+                    } else {
+                        "Activity ▴"
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(activity)
+                                .small()
+                                .selected(self.activity_open),
+                        )
+                        .on_hover_text("Toggle Activity (Ctrl+`)")
                         .clicked()
-                {
-                    reveal(&path);
-                }
-                if ui
-                    .small_button("Copy")
-                    .on_hover_text("Copy the activity shown here")
-                    .clicked()
-                {
-                    ui.ctx().copy_text(log_text(&log));
-                }
+                    {
+                        self.activity_open = !self.activity_open;
+                    }
+                    if unread > 0 {
+                        ui.colored_label(colors.warn, format!("⚠ {unread}"))
+                            .on_hover_text(format!("Unread warnings: {unread}"));
+                    }
+                    if busy {
+                        ui.add(egui::Spinner::new().size(14.0))
+                            .on_hover_text("Working");
+                    }
+
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.scope(|ui| {
+                            ui.set_max_width(ui.available_width() * 0.55);
+                            egui::Frame::new()
+                                .inner_margin(egui::Margin::symmetric(5, 0))
+                                .corner_radius(8)
+                                .stroke(egui::Stroke::new(1.0, border_color))
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(keys.replace(['\n', '\r'], " "))
+                                                .color(key_color),
+                                        )
+                                        .truncate()
+                                        .show_tooltip_when_elided(false),
+                                    )
+                                    .on_hover_text(hotkey_details);
+                                });
+                        });
+                        ui.add(
+                            egui::Label::new(RichText::new(result).color(result_color)).truncate(),
+                        );
+                    });
+                });
             });
-        });
-        if let Some(error) = self.error.clone() {
-            ui.horizontal(|ui| {
-                ui.colored_label(colors.bad, &error);
-                if ui.small_button("Dismiss").clicked() {
-                    self.error = None;
-                }
+
+        if let Some((id, error)) = error {
+            egui::Panel::bottom("activity_error").show(root, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Dismiss").clicked() {
+                        self.deps.hub.state.lock().unwrap().log.dismiss_error(id);
+                        ui.ctx().request_repaint();
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(error).color(colors.bad)).wrap());
+                    });
+                });
             });
         }
-        egui::ScrollArea::vertical()
-            .id_salt("log")
-            .stick_to_bottom(true)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                // One label for the whole log, so a drag selects across
-                // lines and Ctrl+C copies them.
-                let mut job = egui::text::LayoutJob::default();
-                let font = egui::TextStyle::Body.resolve(ui.style());
-                for (i, entry) in log.iter().enumerate() {
-                    let color = match entry.level {
-                        LogLevel::Info => ui.visuals().text_color(),
-                        LogLevel::Warning => colors.warn,
-                        LogLevel::Error => colors.bad,
-                    };
-                    let newline = if i + 1 < log.len() { "\n" } else { "" };
-                    job.append(
-                        &format!("{}  {}{newline}", entry.time, entry.text),
-                        0.0,
-                        egui::TextFormat::simple(font.clone(), color),
-                    );
-                }
-                job.wrap.max_width = ui.available_width();
-                ui.add(egui::Label::new(job).selectable(true))
-                    .context_menu(|ui| {
-                        if ui.button("Copy all").clicked() {
-                            ui.ctx().copy_text(log_text(&log));
-                            ui.close();
-                        }
-                    });
-            });
+
+        self.activity_drawer(root);
     }
+
+    fn activity_drawer(&mut self, root: &mut egui::Ui) {
+        let hub = &self.deps.hub;
+        let filter = &mut self.activity_filter;
+        let shown = egui::Panel::bottom("activity_drawer")
+            .resizable(true)
+            .drag_to_open(false)
+            .default_size(160.0)
+            .min_size(64.0)
+            .max_size(root.available_height() * 0.6)
+            .show_collapsible(root, &mut self.activity_open, |ui| {
+                let (log, unread) = {
+                    let state = hub.state.lock().unwrap();
+                    (state.log.entries.clone(), state.log.unread_warnings)
+                };
+                draw_activity(ui, &log, filter);
+                unread
+            });
+        if self.activity_open
+            && matches!(self.activity_filter, None | Some(LogLevel::Warning))
+            && let Some(shown) = shown
+            && shown.inner > 0
+        {
+            let mut state = hub.state.lock().unwrap();
+            // Warnings that arrived after the drawer's snapshot are still unread.
+            state.log.unread_warnings = state.log.unread_warnings.saturating_sub(shown.inner);
+            root.ctx().request_repaint();
+        }
+    }
+}
+
+fn activity_shortcut(ctx: &egui::Context) -> bool {
+    ctx.input_mut(|input| {
+        let mut toggle = false;
+        input.events.retain(|event| {
+            if let egui::Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                repeat,
+                modifiers,
+            } = event
+                && (*key == egui::Key::Backtick || *physical_key == Some(egui::Key::Backtick))
+                && modifiers.matches_exact(egui::Modifiers::CTRL)
+            {
+                toggle ^= !repeat;
+                return false;
+            }
+            true
+        });
+        toggle
+    })
+}
+
+fn level_color(level: LogLevel, colors: &theme::Tokens) -> egui::Color32 {
+    match level {
+        LogLevel::Info => colors.dim,
+        LogLevel::Warning => colors.warn,
+        LogLevel::Error => colors.bad,
+    }
+}
+
+fn draw_activity(ui: &mut egui::Ui, log: &[LogEntry], filter: &mut Option<LogLevel>) {
+    let colors = theme::tokens(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.strong("Activity");
+        egui::ComboBox::from_id_salt("activity_level")
+            .selected_text(filter.map_or("All levels", LogLevel::label))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(filter, None, "All levels");
+                for level in [LogLevel::Info, LogLevel::Warning, LogLevel::Error] {
+                    ui.selectable_value(filter, Some(level), level.label());
+                }
+            });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let log_file = savecore::Environment::from_process()
+                .data_dir
+                .map(|dir| dir.join(crate::LOG_FILE_NAME));
+            if let Some(path) = log_file
+                && ui
+                    .small_button("Show log file")
+                    .on_hover_text(path.as_str())
+                    .clicked()
+            {
+                reveal(&path);
+            }
+            if ui
+                .small_button("Copy all")
+                .on_hover_text("Copy all activity, including entries hidden by the level filter")
+                .clicked()
+            {
+                ui.ctx().copy_text(log_text(log));
+            }
+        });
+    });
+    egui::ScrollArea::vertical()
+        .id_salt(("activity_log", filter.map(LogLevel::label)))
+        .stick_to_bottom(true)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            // One label for the whole log, so a drag selects across
+            // lines and Ctrl+C copies them.
+            let mut job = egui::text::LayoutJob::default();
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            for (i, entry) in log
+                .iter()
+                .filter(|entry| filter.is_none_or(|level| entry.level == level))
+                .enumerate()
+            {
+                let color = match entry.level {
+                    LogLevel::Info => ui.visuals().text_color(),
+                    level => level_color(level, &colors),
+                };
+                let newline = if i == 0 { "" } else { "\n" };
+                job.append(
+                    &format!("{newline}{}  {}", entry.time, entry.text),
+                    0.0,
+                    egui::TextFormat::simple(font.clone(), color),
+                );
+            }
+            job.wrap.max_width = ui.available_width();
+            ui.add(egui::Label::new(job).selectable(true))
+                .context_menu(|ui| {
+                    if ui.button("Copy all").clicked() {
+                        ui.ctx().copy_text(log_text(log));
+                        ui.close();
+                    }
+                });
+        });
 }
 
 fn log_text(log: &[LogEntry]) -> String {

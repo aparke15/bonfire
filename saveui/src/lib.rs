@@ -16,6 +16,7 @@ mod color_scheme;
 mod elevation;
 pub mod hotkeys;
 pub mod hub;
+pub mod icons;
 pub mod instance;
 mod jobs;
 #[cfg(windows)]

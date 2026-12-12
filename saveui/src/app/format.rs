@@ -31,6 +31,24 @@ pub(super) fn short_id(id: &str) -> &str {
     id.rsplit('/').next().unwrap_or(id)
 }
 
+/// A snapshot in a sentence: its label in quotes, otherwise its kind and
+/// time, as in "Quicksave · 2026-12-08 14:21:07".
+pub(super) fn snapshot_name(snapshot: &SnapshotSummary) -> String {
+    match &snapshot.label {
+        Some(label) => format!("“{label}”"),
+        None => {
+            let kind = match snapshot.kind {
+                Some(SnapshotKind::Manual) => "Manual snapshot",
+                Some(SnapshotKind::Quick) => "Quicksave",
+                Some(SnapshotKind::Auto) => "Auto-backup",
+                Some(SnapshotKind::Safety) => "Safety snapshot",
+                None => "Incomplete snapshot",
+            };
+            format!("{kind} · {}", when(snapshot))
+        }
+    }
+}
+
 pub(super) fn kind_name(snapshot: &SnapshotSummary) -> &'static str {
     match snapshot.kind {
         Some(SnapshotKind::Manual) => "manual",

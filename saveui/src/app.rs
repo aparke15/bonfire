@@ -33,6 +33,7 @@ mod game;
 mod log;
 mod navigator;
 mod settings;
+mod snapshot_table;
 mod snapshots;
 mod trash;
 
@@ -146,6 +147,8 @@ pub struct SaveUiApp {
     snapshots: Vec<SnapshotSummary>,
     snapshot_request: u64,
     quick: Option<QuickSlotsResult>,
+    /// A quick slot change the core hasn't confirmed yet.
+    quick_change: snapshot_table::QuickSlotChange,
     filter: KindFilter,
     folder_view: FolderView,
     folders: Option<ListFoldersResult>,
@@ -197,6 +200,7 @@ impl SaveUiApp {
             snapshots: Vec::new(),
             snapshot_request: 0,
             quick: None,
+            quick_change: Default::default(),
             filter: KindFilter::default(),
             folder_view: FolderView::All,
             folders: None,
@@ -594,14 +598,35 @@ impl SaveUiApp {
                     }
                     Err(error) => self.log_error(error),
                 },
-                Done::SelectQuick { game, result } => match result {
-                    Ok(quick) => {
-                        if self.selected_game.as_deref() == Some(&game) {
-                            self.quick = Some(quick);
+                Done::SelectQuick {
+                    game,
+                    selection,
+                    result,
+                } => {
+                    self.quick_change.finish(&game, &selection);
+                    match result {
+                        Ok(quick) => {
+                            if self.selected_game.as_deref() == Some(&game) {
+                                let restores = quick.current.as_ref().map(|id| {
+                                    self.snapshots
+                                        .iter()
+                                        .find(|snapshot| &snapshot.id == id)
+                                        .map_or_else(|| id.clone(), format::snapshot_name)
+                                });
+                                if let Some(restores) = restores {
+                                    self.deps.hub.log(
+                                        LogLevel::Info,
+                                        format!("Quickload now restores {restores}"),
+                                    );
+                                }
+                                self.quick = Some(quick);
+                            }
+                        }
+                        Err(error) => {
+                            self.log_error(format!("couldn't change the quick slot: {error}"))
                         }
                     }
-                    Err(error) => self.log_error(error),
-                },
+                }
             }
         }
     }

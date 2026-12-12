@@ -8,7 +8,7 @@ use crate::{
     hub::LogLevel,
     jobs::{Job, Organize, PlanKey},
 };
-use eframe::egui::{self, RichText};
+use eframe::egui;
 use savecore::types::{DetectGame, QuickSelection};
 
 /// Capture the target when the user acts, independent of the selection at dispatch.

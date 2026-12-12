@@ -337,16 +337,19 @@ pub(super) fn when_label(at: NaiveDateTime, now: NaiveDateTime, under_separator:
 
 /// What the Label column shows for a snapshot without a label, dimmed: its
 /// kind and time of day, as on the checkpoint card ("Quicksave · 09:21").
-/// Days other than today add the date, so the title stands on its own
-/// whatever the sort.
+/// Days other than today add the date unless a day separator above already
+/// shows it.
 pub(super) fn unlabelled_title(
     snapshot: &SnapshotSummary,
     at: Option<NaiveDateTime>,
     now: NaiveDateTime,
+    under_separator: bool,
 ) -> String {
     let kind = kind_title(snapshot);
     match at {
-        Some(at) if at.date() == now.date() => format!("{kind} · {}", at.format("%H:%M")),
+        Some(at) if under_separator || at.date() == now.date() => {
+            format!("{kind} · {}", at.format("%H:%M"))
+        }
         Some(at) => format!("{kind} · {}", at.format("%-d %b %H:%M")),
         None => kind.to_owned(),
     }
@@ -627,7 +630,11 @@ impl SnapshotTable<'_> {
             let (text, full, color) = match column {
                 Column::Label => match &label {
                     Some(label) => (label.clone(), Some(label.clone()), tokens.ink),
-                    None => (unlabelled_title(snapshot, at, now), None, tokens.dim),
+                    None => (
+                        unlabelled_title(snapshot, at, now, under_separator),
+                        None,
+                        tokens.dim,
+                    ),
                 },
                 Column::Kind => (kind.to_owned(), None, tokens.body),
                 Column::Folder => match &folder {
@@ -894,16 +901,23 @@ mod tests {
         let now = at(2026, 12, 12, 14, 32);
         let quick = snapshot("20261212T092100.000Z", None, Some(SnapshotKind::Quick));
         assert_eq!(
-            unlabelled_title(&quick, Some(at(2026, 12, 12, 9, 21)), now),
+            unlabelled_title(&quick, Some(at(2026, 12, 12, 9, 21)), now, false),
             "Quicksave · 09:21"
         );
         let manual = snapshot("20261210T133500.000Z", None, Some(SnapshotKind::Manual));
         assert_eq!(
-            unlabelled_title(&manual, Some(at(2026, 12, 10, 13, 35)), now),
+            unlabelled_title(&manual, Some(at(2026, 12, 10, 13, 35)), now, true),
+            "Manual snapshot · 13:35"
+        );
+        assert_eq!(
+            unlabelled_title(&manual, Some(at(2026, 12, 10, 13, 35)), now, false),
             "Manual snapshot · 10 Dec 13:35"
         );
         let broken = snapshot("20261210T133500.000Z", None, None);
-        assert_eq!(unlabelled_title(&broken, None, now), "Incomplete snapshot");
+        assert_eq!(
+            unlabelled_title(&broken, None, now, true),
+            "Incomplete snapshot"
+        );
     }
 
     #[test]

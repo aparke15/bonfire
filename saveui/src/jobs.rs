@@ -185,6 +185,7 @@ pub enum Done {
     },
     SelectQuick {
         game: String,
+        selection: QuickSelection,
         result: Outcome<QuickSlotsResult>,
     },
 }
@@ -337,6 +338,7 @@ fn run(job: Job, hub: &Hub) -> Done {
         Job::SelectQuick { game, selection } => Done::SelectQuick {
             result: ctx.and_then(|ctx| api::select_quick(&ctx, &game, &selection).map_err(text)),
             game,
+            selection,
         },
     }
 }

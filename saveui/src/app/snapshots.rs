@@ -2,13 +2,13 @@
 
 use super::{
     FolderView, SaveUiApp,
-    format::{kind_name, when},
+    snapshot_table::{self, QuickSlotState, SnapshotTable, Sort, TableEvent},
 };
 use crate::{
+    hub::LogLevel,
     jobs::{Job, Organize, PlanKey},
-    theme,
 };
-use eframe::egui::{self, RichText};
+use eframe::egui;
 use savecore::types::{DetectGame, QuickSelection};
 
 /// Capture the target when the user acts, independent of the selection at dispatch.
@@ -45,7 +45,6 @@ impl SnapshotAction {
 
 impl SaveUiApp {
     pub(super) fn snapshot_browser(&mut self, ui: &mut egui::Ui, game: &DetectGame) {
-        let colors = theme::tokens(ui.ctx());
         ui.horizontal(|ui| {
             ui.strong("Snapshots");
             ui.separator();
@@ -59,7 +58,6 @@ impl SaveUiApp {
             self.trash_browser(ui, game);
             return;
         }
-        let current_quick = self.quick.as_ref().and_then(|quick| quick.current.clone());
         let show_folder = self.folder_view == FolderView::All;
         let visible = self
             .snapshots
@@ -67,47 +65,57 @@ impl SaveUiApp {
             .filter(|snapshot| self.filter.shows(snapshot) && self.folder_view.shows(snapshot))
             .cloned()
             .collect::<Vec<_>>();
+        let columns = snapshot_table::columns(show_folder);
 
         let mut actions = Vec::new();
-        ui.columns(2, |columns| {
-            egui::ScrollArea::vertical()
-                .id_salt("snapshots")
-                .auto_shrink([false, false])
-                .show(&mut columns[0], |ui| {
-                    if visible.is_empty() {
-                        ui.label("No snapshots to show.");
-                    }
-                    for snapshot in &visible {
-                        let selected = self.selected_snapshot.as_deref() == Some(&snapshot.id);
-                        let mut text = format!("{}  {}", when(snapshot), kind_name(snapshot));
-                        if let Some(label) = &snapshot.label {
-                            text.push_str(&format!("  “{label}”"));
-                        }
-                        if show_folder && let Some(folder) = &snapshot.folder {
-                            text.push_str(&format!("  [{folder}]"));
-                        }
-                        if current_quick.as_deref() == Some(&snapshot.id) {
-                            text.push_str("  (quickload)");
-                        }
-                        let mut rich = RichText::new(text);
-                        if !snapshot.warnings.is_empty() {
-                            rich = rich.color(colors.warn);
-                        }
-                        if ui.selectable_label(selected, rich).clicked() {
-                            self.select_snapshot(Some(snapshot.id.clone()));
-                        }
-                    }
-                });
+        let mut select = None;
+        ui.columns(2, |columns_ui| {
+            let table = SnapshotTable {
+                snapshots: &visible,
+                columns: &columns,
+                sort: Sort::default(),
+                quick: QuickSlotState {
+                    current: self
+                        .quick
+                        .as_ref()
+                        .and_then(|quick| quick.current.as_deref()),
+                    pending: self.quick_change.pending(&game.slug),
+                },
+                selected: self.selected_snapshot.as_deref(),
+            };
+            for event in table.show(&mut columns_ui[0]) {
+                match event {
+                    TableEvent::Select(id) => select = Some(id),
+                    TableEvent::Action(action) => actions.push(action),
+                }
+            }
             egui::ScrollArea::vertical()
                 .id_salt("details")
                 .auto_shrink([false, false])
-                .show(&mut columns[1], |ui| {
+                .show(&mut columns_ui[1], |ui| {
                     self.details_pane(ui, game, &mut actions)
                 });
         });
-        for action in actions {
-            self.jobs.spawn(action.into_job(&game.slug));
+        if let Some(id) = select {
+            self.select_snapshot(Some(id));
         }
+        for action in actions {
+            self.dispatch(&game.slug, action);
+        }
+    }
+
+    /// Runs a snapshot action, whichever control asked for it.
+    fn dispatch(&mut self, game: &str, action: SnapshotAction) {
+        if let SnapshotAction::MakeQuickSlot { id } = &action
+            && !self.quick_change.start(game, id)
+        {
+            self.deps.hub.log(
+                LogLevel::Warning,
+                "Wait for the current quick slot change to finish",
+            );
+            return;
+        }
+        self.jobs.spawn(action.into_job(game));
     }
 }
 

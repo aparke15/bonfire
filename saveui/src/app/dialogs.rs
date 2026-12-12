@@ -1,0 +1,552 @@
+//! Folder dialogs and their validation.
+
+use super::{FolderView, SaveUiApp, View};
+use crate::{
+    hub::LogLevel,
+    jobs::{Job, Organize, Organized, Outcome},
+    theme,
+};
+use eframe::egui::{self, text::CCursorRange};
+use savecore::{
+    folders::{MAX_NAME_CHARS, normalize_name, same_name},
+    types::FolderInfo,
+};
+
+const SHOW_COUNT_AT: usize = 48;
+
+pub(super) struct Dialog {
+    folder: FolderDialog,
+    pending: bool,
+    error: Option<String>,
+}
+
+enum FolderDialog {
+    Name {
+        from: Option<String>,
+        draft: String,
+        focus_name: bool,
+    },
+    Remove(String),
+}
+
+#[derive(Debug)]
+enum DialogAction {
+    Open(String),
+    Submit(Organize),
+}
+
+enum DialogResponse {
+    Cancel,
+    Confirm(DialogAction),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Message {
+    Hint(String),
+    Warning(String),
+}
+
+impl Message {
+    fn show(self, ui: &mut egui::Ui, colors: theme::Tokens) {
+        let (text, color) = match self {
+            Self::Hint(text) => (text, colors.dim),
+            Self::Warning(text) => (text, colors.warn),
+        };
+        ui.colored_label(color, text);
+    }
+}
+
+#[derive(Debug)]
+struct Validation {
+    button: String,
+    action: Option<DialogAction>,
+    message: Option<Message>,
+    counter: Option<Message>,
+}
+
+fn validate_name(draft: &str, from: Option<&str>, folders: &[FolderInfo]) -> Validation {
+    let draft = draft.trim();
+    let count = draft.chars().count();
+    let mut validation = Validation {
+        button: if from.is_some() { "Rename" } else { "Create" }.into(),
+        action: None,
+        message: None,
+        counter: (count >= SHOW_COUNT_AT).then(|| {
+            let counter = format!("{count} / {MAX_NAME_CHARS}");
+            if count > MAX_NAME_CHARS {
+                Message::Warning(counter)
+            } else {
+                Message::Hint(counter)
+            }
+        }),
+    };
+    if draft.is_empty() {
+        return validation;
+    }
+    let name = match normalize_name(draft) {
+        Ok(name) => name,
+        Err(error) => {
+            if count <= MAX_NAME_CHARS {
+                validation.message = Some(Message::Warning(error.to_string()));
+            }
+            return validation;
+        }
+    };
+    if from == Some(name.as_str()) {
+        return validation;
+    }
+
+    let existing = folders.iter().find(|folder| {
+        same_name(&folder.name, &name) && from.is_none_or(|from| !same_name(&folder.name, from))
+    });
+    if let Some(folder) = existing {
+        let target = &folder.name;
+        if from.is_some() {
+            let count = folder.snapshot_count;
+            let unit = if count == 1 { "snapshot" } else { "snapshots" };
+            validation.button = "Merge".into();
+            validation.message = Some(Message::Hint(format!(
+                "Merges into \"{target}\" ({count} {unit})"
+            )));
+        } else {
+            validation.button = format!("Open \"{target}\"");
+            validation.message = Some(Message::Hint(format!("\"{target}\" already exists")));
+            validation.action = Some(DialogAction::Open(target.clone()));
+            return validation;
+        }
+    } else if ["All", "Unfiled", "Trash"]
+        .iter()
+        .any(|view| same_name(view, &name))
+    {
+        validation.message = Some(Message::Hint(format!("\"{name}\" will show as a folder.")));
+    }
+
+    validation.action = Some(DialogAction::Submit(match from {
+        Some(from) => Organize::RenameFolder {
+            from: from.into(),
+            to: name,
+        },
+        None => Organize::CreateFolder { name },
+    }));
+    validation
+}
+
+impl Dialog {
+    pub(super) fn name(from: Option<String>) -> Self {
+        let draft = from.clone().unwrap_or_default();
+        Self::new(FolderDialog::Name {
+            from,
+            draft,
+            focus_name: true,
+        })
+    }
+
+    pub(super) fn remove(name: String) -> Self {
+        Self::new(FolderDialog::Remove(name))
+    }
+
+    fn new(folder: FolderDialog) -> Self {
+        Self {
+            folder,
+            pending: false,
+            error: None,
+        }
+    }
+
+    fn show(&mut self, ctx: &egui::Context, folders: &[FolderInfo]) -> Option<DialogResponse> {
+        let colors = theme::tokens(ctx);
+        let modal = egui::Modal::new(egui::Id::unique("folder_dialog")).show(ctx, |ui| {
+            ui.set_width(360.0);
+            let (button, action) = match &mut self.folder {
+                FolderDialog::Name {
+                    from,
+                    draft,
+                    focus_name,
+                } => {
+                    ui.heading(if from.is_some() {
+                        "Rename folder"
+                    } else {
+                        "New folder"
+                    });
+                    ui.add_space(6.0);
+                    let label = ui.label("Folder name");
+                    let edit = ui
+                        .add_enabled_ui(!self.pending, |ui| {
+                            egui::TextEdit::singleline(draft)
+                                .id_salt("folder_name")
+                                .desired_width(f32::INFINITY)
+                                .return_key(None)
+                                .show(ui)
+                        })
+                        .inner;
+                    let response = edit.response.response.labelled_by(label.id);
+                    if *focus_name && !ui.is_sizing_pass() {
+                        response.request_focus();
+                        if from.is_some() {
+                            let mut state = edit.state;
+                            state
+                                .cursor
+                                .set_char_range(Some(CCursorRange::select_all_str(draft)));
+                            state.store(ui.ctx(), response.id);
+                        }
+                        *focus_name = false;
+                    }
+                    if response.changed() {
+                        self.error = None;
+                    }
+                    let validation = validate_name(draft, from.as_deref(), folders);
+                    if let Some(message) = validation.message {
+                        message.show(ui, colors);
+                    }
+                    if let Some(counter) = validation.counter {
+                        counter.show(ui, colors);
+                    }
+                    (validation.button, validation.action)
+                }
+                FolderDialog::Remove(name) => {
+                    ui.heading(format!("Remove \"{name}\"?"));
+                    let count = folders
+                        .iter()
+                        .find(|folder| same_name(&folder.name, name))
+                        .map_or(0, |folder| folder.snapshot_count);
+                    ui.label(match count {
+                        0 => "This folder is empty.".into(),
+                        1 => "Its 1 snapshot stays, unfiled.".into(),
+                        _ => format!("Its {count} snapshots stay, unfiled."),
+                    });
+                    (
+                        "Remove".into(),
+                        Some(DialogAction::Submit(Organize::RemoveFolder {
+                            name: name.clone(),
+                        })),
+                    )
+                }
+            };
+            if let Some(error) = &self.error {
+                ui.colored_label(colors.bad, error);
+            }
+            ui.add_space(6.0);
+            let (cancel, confirm) = ui
+                .horizontal_wrapped(|ui| {
+                    let cancel = ui
+                        .add_enabled(!self.pending, egui::Button::new("Cancel"))
+                        .clicked();
+                    let confirm = ui
+                        .add_enabled(!self.pending && action.is_some(), egui::Button::new(button))
+                        .clicked();
+                    if self.pending {
+                        ui.spinner();
+                    }
+                    (cancel, confirm)
+                })
+                .inner;
+            let enter =
+                ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            if cancel {
+                Some(DialogResponse::Cancel)
+            } else if !self.pending && (confirm || enter) {
+                action.map(DialogResponse::Confirm)
+            } else {
+                None
+            }
+        });
+        if modal.should_close() && !self.pending {
+            Some(DialogResponse::Cancel)
+        } else {
+            modal.inner
+        }
+    }
+}
+
+impl SaveUiApp {
+    pub(super) fn folder_shortcut(&mut self, ctx: &egui::Context) {
+        if self.view == View::Game
+            && self.dialog.is_none()
+            && self.selected_game().is_some()
+            && !ctx.text_edit_focused()
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.input_mut(|input| {
+                input.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::N)
+            })
+        {
+            self.open_folder_dialog(Dialog::name(None));
+        }
+    }
+
+    pub(super) fn open_folder_dialog(&mut self, dialog: Dialog) {
+        if self.dialog.is_none() {
+            self.dialog = Some(dialog);
+        }
+    }
+
+    pub(super) fn show_folder_dialog(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = &mut self.dialog else {
+            return;
+        };
+        let folders = self
+            .folders
+            .as_ref()
+            .map_or(&[][..], |folders| folders.folders.as_slice());
+        match dialog.show(ctx, folders) {
+            Some(DialogResponse::Cancel) => self.dialog = None,
+            Some(DialogResponse::Confirm(DialogAction::Open(name))) => {
+                self.dialog = None;
+                self.select_folder_view(FolderView::Folder(name));
+            }
+            Some(DialogResponse::Confirm(DialogAction::Submit(action))) => {
+                if let Some(game) = self.selected_game.clone() {
+                    dialog.pending = true;
+                    dialog.error = None;
+                    self.jobs.spawn(Job::Organize { game, action });
+                }
+            }
+            None => {}
+        }
+    }
+
+    pub(super) fn finish_organize(
+        &mut self,
+        game: &str,
+        action: &Organize,
+        result: Outcome<Organized>,
+    ) {
+        let same_game = self.selected_game.as_deref() == Some(game);
+        let message = match result {
+            Ok(Organized::Folder {
+                selected_folder,
+                message,
+            }) => {
+                if same_game {
+                    self.dialog = None;
+                    self.select_folder_view(
+                        selected_folder.map_or(FolderView::All, FolderView::Folder),
+                    );
+                }
+                message
+            }
+            Ok(Organized::Snapshot(message)) => message,
+            Err(error) => {
+                if same_game
+                    && action.changes_folders()
+                    && let Some(dialog) = &mut self.dialog
+                    && dialog.pending
+                {
+                    dialog.pending = false;
+                    dialog.error = Some(error.clone());
+                }
+                self.log_error(error);
+                return;
+            }
+        };
+        self.deps
+            .hub
+            .log(LogLevel::Info, format!("{game}: {message}"));
+        if same_game {
+            self.reload_snapshots();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bosses() -> FolderInfo {
+        FolderInfo {
+            name: "Bosses".into(),
+            snapshot_count: 12,
+        }
+    }
+
+    #[test]
+    fn blank_names_are_disabled_without_a_message() {
+        for draft in ["", "  \t "] {
+            let validation = validate_name(draft, None, &[]);
+            assert_eq!(validation.button, "Create");
+            assert!(validation.action.is_none());
+            assert_eq!(validation.message, None);
+            assert_eq!(validation.counter, None);
+        }
+    }
+
+    #[test]
+    fn invalid_names_show_the_core_error() {
+        for draft in ["a/b", r"a\b", "a\u{7}b", ".hidden"] {
+            let validation = validate_name(draft, None, &[]);
+            assert_eq!(validation.button, "Create");
+            assert!(validation.action.is_none());
+            assert_eq!(
+                validation.message,
+                Some(Message::Warning(
+                    normalize_name(draft).unwrap_err().to_string()
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn the_counter_uses_trimmed_unicode_characters_and_warns_past_the_limit() {
+        for (count, counter) in [
+            (47, None),
+            (48, Some(Message::Hint("48 / 64".into()))),
+            (52, Some(Message::Hint("52 / 64".into()))),
+            (64, Some(Message::Hint("64 / 64".into()))),
+            (65, Some(Message::Warning("65 / 64".into()))),
+        ] {
+            let name = "é".repeat(count);
+            let validation = validate_name(&format!(" {name} "), None, &[]);
+            assert_eq!(validation.button, "Create");
+            assert_eq!(validation.counter, counter);
+            assert_eq!(validation.message, None);
+            if count <= 64 {
+                assert!(matches!(
+                    validation.action,
+                    Some(DialogAction::Submit(Organize::CreateFolder { name: submitted })) if submitted == name
+                ));
+            } else {
+                assert!(validation.action.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_names_open_the_existing_folder() {
+        let validation = validate_name("  bOSSES ", None, &[bosses()]);
+        assert_eq!(validation.button, "Open \"Bosses\"");
+        assert_eq!(
+            validation.message,
+            Some(Message::Hint("\"Bosses\" already exists".into()))
+        );
+        assert!(matches!(validation.action, Some(DialogAction::Open(name)) if name == "Bosses"));
+    }
+
+    #[test]
+    fn view_names_are_allowed_with_a_hint() {
+        for view in ["All", "Unfiled", "trash"] {
+            let validation = validate_name(view, None, &[]);
+            assert_eq!(validation.button, "Create");
+            assert_eq!(
+                validation.message,
+                Some(Message::Hint(format!("\"{view}\" will show as a folder.")))
+            );
+            assert!(matches!(
+                validation.action,
+                Some(DialogAction::Submit(Organize::CreateFolder { name })) if name == view
+            ));
+        }
+    }
+
+    #[test]
+    fn rename_offers_merge_only_for_a_different_folder() {
+        let folders = [bosses()];
+        let merge = validate_name("  bosses ", Some("Co-op"), &folders);
+        assert_eq!(merge.button, "Merge");
+        assert_eq!(
+            merge.message,
+            Some(Message::Hint(
+                "Merges into \"Bosses\" (12 snapshots)".into()
+            ))
+        );
+        assert!(matches!(
+            merge.action,
+            Some(DialogAction::Submit(Organize::RenameFolder { from, to })) if from == "Co-op" && to == "bosses"
+        ));
+
+        let case_only = validate_name("bosses", Some("Bosses"), &folders);
+        assert_eq!(case_only.button, "Rename");
+        assert_eq!(case_only.message, None);
+        assert!(matches!(
+            case_only.action,
+            Some(DialogAction::Submit(Organize::RenameFolder { from, to })) if from == "Bosses" && to == "bosses"
+        ));
+        assert!(
+            validate_name(" Bosses ", Some("Bosses"), &folders)
+                .action
+                .is_none()
+        );
+    }
+
+    fn frame(
+        ctx: &egui::Context,
+        dialog: &mut Dialog,
+        events: Vec<egui::Event>,
+    ) -> Option<DialogResponse> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut response = None;
+        let mut output = ctx.run_ui(input, |ui| {
+            response = dialog.show(ui.ctx(), &[]).or(response.take())
+        });
+        output.textures_delta.clear();
+        response
+    }
+
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn rename_focuses_and_selects_the_name_then_enter_confirms() {
+        let ctx = egui::Context::default();
+        let mut dialog = Dialog::name(Some("Bosses".into()));
+        frame(&ctx, &mut dialog, vec![]);
+        frame(&ctx, &mut dialog, vec![]);
+        assert!(ctx.text_edit_focused());
+        let response = frame(
+            &ctx,
+            &mut dialog,
+            vec![egui::Event::Text("Co-op".into()), key(egui::Key::Enter)],
+        );
+        assert!(matches!(
+            response,
+            Some(DialogResponse::Confirm(DialogAction::Submit(Organize::RenameFolder { from, to })))
+                if from == "Bosses" && to == "Co-op"
+        ));
+    }
+
+    #[test]
+    fn enter_does_not_confirm_an_empty_name_and_escape_cancels() {
+        let ctx = egui::Context::default();
+        let mut dialog = Dialog::name(None);
+        frame(&ctx, &mut dialog, vec![]);
+        frame(&ctx, &mut dialog, vec![]);
+        assert!(ctx.text_edit_focused());
+        assert!(frame(&ctx, &mut dialog, vec![key(egui::Key::Enter)]).is_none());
+        assert!(matches!(
+            frame(&ctx, &mut dialog, vec![key(egui::Key::Escape)]),
+            Some(DialogResponse::Cancel)
+        ));
+    }
+
+    #[test]
+    fn clicking_the_backdrop_cancels_remove() {
+        let ctx = egui::Context::default();
+        let mut dialog = Dialog::remove("Co-op".into());
+        let pos = egui::pos2(20.0, 20.0);
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &mut dialog, vec![]);
+        frame(&ctx, &mut dialog, vec![egui::Event::PointerMoved(pos)]);
+        frame(&ctx, &mut dialog, vec![pointer(true)]);
+        assert!(matches!(
+            frame(&ctx, &mut dialog, vec![pointer(false)]),
+            Some(DialogResponse::Cancel)
+        ));
+    }
+}

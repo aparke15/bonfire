@@ -1,4 +1,4 @@
-//! The snapshot browser and its folder bar.
+//! The snapshot browser.
 
 use super::{
     FolderView, SaveUiApp,
@@ -54,7 +54,7 @@ impl SaveUiApp {
             ui.checkbox(&mut self.filter.auto, "auto");
             ui.checkbox(&mut self.filter.safety, "safety");
         });
-        self.folder_bar(ui, game);
+        self.folder_toolbar(ui);
         if self.folder_view == FolderView::Trash {
             self.trash_browser(ui, game);
             return;
@@ -108,124 +108,6 @@ impl SaveUiApp {
         for action in actions {
             self.jobs.spawn(action.into_job(&game.slug));
         }
-    }
-
-    /// All / Unfiled / each folder / Trash, plus folder management.
-    fn folder_bar(&mut self, ui: &mut egui::Ui, game: &DetectGame) {
-        let folders = self
-            .folders
-            .as_ref()
-            .map(|folders| folders.folders.clone())
-            .unwrap_or_default();
-        let unfiled = self
-            .folders
-            .as_ref()
-            .map_or(0, |folders| folders.unfiled_count);
-        let mut choice = None;
-        ui.horizontal_wrapped(|ui| {
-            let mut tab = |ui: &mut egui::Ui, view: FolderView, text: String| {
-                if ui
-                    .selectable_label(self.folder_view == view, text)
-                    .clicked()
-                {
-                    choice = Some(view);
-                }
-            };
-            tab(
-                ui,
-                FolderView::All,
-                format!("All ({})", self.snapshots.len()),
-            );
-            tab(ui, FolderView::Unfiled, format!("Unfiled ({unfiled})"));
-            for folder in &folders {
-                tab(
-                    ui,
-                    FolderView::Folder(folder.name.clone()),
-                    format!("{} ({})", folder.name, folder.snapshot_count),
-                );
-            }
-            tab(
-                ui,
-                FolderView::Trash,
-                format!("Trash ({})", self.trash.len()),
-            );
-            ui.separator();
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut self.new_folder)
-                    .hint_text("new folder")
-                    .desired_width(110.0),
-            );
-            let entered =
-                response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            if (ui
-                .add_enabled(
-                    !self.new_folder.trim().is_empty(),
-                    egui::Button::new("Add folder"),
-                )
-                .clicked()
-                || entered)
-                && !self.new_folder.trim().is_empty()
-            {
-                self.jobs.spawn(Job::Organize {
-                    game: game.slug.clone(),
-                    action: Organize::CreateFolder {
-                        name: std::mem::take(&mut self.new_folder),
-                    },
-                });
-            }
-        });
-        if let Some(view) = choice
-            && view != self.folder_view
-        {
-            self.folder_view = view;
-            self.folder_rename = None;
-            self.confirm_forever = false;
-        }
-
-        let FolderView::Folder(name) = self.folder_view.clone() else {
-            return;
-        };
-        ui.horizontal(|ui| {
-            match &mut self.folder_rename {
-                Some(new_name) => {
-                    ui.add(egui::TextEdit::singleline(new_name).desired_width(160.0));
-                    if ui.button("Save name").clicked() {
-                        let to = new_name.clone();
-                        self.folder_rename = None;
-                        if !to.trim().is_empty() && to.trim() != name {
-                            self.folder_view = FolderView::Folder(to.trim().to_string());
-                            self.jobs.spawn(Job::Organize {
-                                game: game.slug.clone(),
-                                action: Organize::RenameFolder { from: name.clone(), to },
-                            });
-                        }
-                    }
-                    if ui.button("Cancel").clicked() {
-                        self.folder_rename = None;
-                    }
-                }
-                None => {
-                    if ui.small_button("Rename folder").clicked() {
-                        self.folder_rename = Some(name.clone());
-                    }
-                    if ui
-                        .small_button("Remove folder")
-                        .on_hover_text("Its snapshots stay, unfiled.")
-                        .clicked()
-                    {
-                        self.folder_view = FolderView::All;
-                        self.jobs.spawn(Job::Organize {
-                            game: game.slug.clone(),
-                            action: Organize::RemoveFolder { name: name.clone() },
-                        });
-                    }
-                    ui.label(
-                        RichText::new("Backups made here go into this folder. Filed snapshots are never rotated out.")
-                            .weak(),
-                    );
-                }
-            }
-        });
     }
 }
 

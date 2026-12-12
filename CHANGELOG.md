@@ -5,6 +5,7 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 ## [Unreleased]
 
 ### Changed
+- Create folders with the folder-plus button or Ctrl+Shift+N. Folder dialogs show when a name already exists and ask you to confirm before merging or removing a folder.
 - A compact status bar shows which game the hotkeys will act on, the latest result and unread warnings. Open the resizable **Activity** drawer with Ctrl+` to filter and copy the log. The first error opens the drawer, and errors stay visible above the status bar until dismissed.
 - Reorganised **Settings** into sections (Appearance, Practice & hotkeys, Backups & retention, Trash, Notifications, Window & tray, Locations on disk) with a sticky **Unsaved changes · Revert · Save** bar when edited, **Esc** to close (prompting when unsaved), press-a-key hotkey recorders that warn when both keys match, and an About line carrying the app subtitle and tagline.
 

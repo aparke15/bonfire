@@ -27,6 +27,7 @@ use std::{
 
 mod characters;
 mod details;
+mod dialogs;
 mod format;
 mod game;
 mod log;
@@ -143,15 +144,14 @@ pub struct SaveUiApp {
     core_settings: Option<EffectiveSettingsResult>,
     selected_game: Option<String>,
     snapshots: Vec<SnapshotSummary>,
+    snapshot_request: u64,
     quick: Option<QuickSlotsResult>,
     filter: KindFilter,
     folder_view: FolderView,
     folders: Option<ListFoldersResult>,
     trash: Vec<TrashEntry>,
     selected_trash: Option<String>,
-    new_folder: String,
-    /// The new name while renaming the folder being viewed.
-    folder_rename: Option<String>,
+    dialog: Option<dialogs::Dialog>,
     /// "Delete for good" was ticked for the selected trash entry, or for
     /// emptying the trash.
     confirm_forever: bool,
@@ -195,14 +195,14 @@ impl SaveUiApp {
             core_settings: None,
             selected_game: active_game,
             snapshots: Vec::new(),
+            snapshot_request: 0,
             quick: None,
             filter: KindFilter::default(),
             folder_view: FolderView::All,
             folders: None,
             trash: Vec::new(),
             selected_trash: None,
-            new_folder: String::new(),
-            folder_rename: None,
+            dialog: None,
             confirm_forever: false,
             selected_snapshot: None,
             details: None,
@@ -275,7 +275,7 @@ impl SaveUiApp {
         self.trash.clear();
         self.folder_view = FolderView::All;
         self.selected_trash = None;
-        self.folder_rename = None;
+        self.dialog = None;
         self.confirm_forever = false;
         self.characters = CharactersTab::default();
         if self.tab == GameTab::Characters {
@@ -283,7 +283,7 @@ impl SaveUiApp {
             self.load_characters(false);
         }
         self.select_snapshot(None);
-        self.jobs.spawn(Job::Snapshots { game: slug });
+        self.reload_snapshots();
     }
 
     fn select_snapshot(&mut self, id: Option<String>) {
@@ -333,7 +333,12 @@ impl SaveUiApp {
 
     fn reload_snapshots(&mut self) {
         if let Some(game) = self.selected_game.clone() {
-            self.jobs.spawn(Job::Snapshots { game });
+            // An older read can finish after a folder write and its refresh.
+            self.snapshot_request += 1;
+            self.jobs.spawn(Job::Snapshots {
+                game,
+                request: self.snapshot_request,
+            });
         }
     }
 
@@ -435,6 +440,7 @@ impl SaveUiApp {
                         .is_some_and(|slug| self.games.iter().any(|game| &game.slug == slug));
                     if !selected_is_known {
                         self.selected_game = None;
+                        self.dialog = None;
                         if let Some(first) = self.games.first().map(|game| game.slug.clone()) {
                             self.select_game(first);
                         }
@@ -443,8 +449,14 @@ impl SaveUiApp {
                     }
                 }
                 Done::Refresh(Err(error)) => self.log_error(error),
-                Done::Snapshots { game, result } => {
-                    if self.selected_game.as_deref() != Some(&game) {
+                Done::Snapshots {
+                    game,
+                    request,
+                    result,
+                } => {
+                    if request != self.snapshot_request
+                        || self.selected_game.as_deref() != Some(&game)
+                    {
                         continue;
                     }
                     match result {
@@ -459,7 +471,6 @@ impl SaveUiApp {
                                     .any(|folder| &folder.name == name)
                             {
                                 self.folder_view = FolderView::All;
-                                self.folder_rename = None;
                             }
                             self.folders = Some(loaded.folders);
                             self.trash = loaded.trash;
@@ -502,15 +513,11 @@ impl SaveUiApp {
                     }
                     Err(error) => self.log_error(format!("backup failed: {error}")),
                 },
-                Done::Organize { game, result } => match result {
-                    Ok(message) => {
-                        self.deps
-                            .hub
-                            .log(LogLevel::Info, format!("{game}: {message}"));
-                        self.reload_snapshots();
-                    }
-                    Err(error) => self.log_error(error),
-                },
+                Done::Organize {
+                    game,
+                    action,
+                    result,
+                } => self.finish_organize(&game, &action, result),
                 Done::Characters {
                     live,
                     game,
@@ -622,7 +629,9 @@ impl eframe::App for SaveUiApp {
             .settings_form
             .as_ref()
             .is_some_and(settings::SettingsForm::is_recording);
-        if !recording_hotkey
+        self.folder_shortcut(ctx);
+        if self.dialog.is_none()
+            && !recording_hotkey
             && !self.theme_settings.building()
             && !ctx.egui_wants_keyboard_input()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma))
@@ -646,6 +655,7 @@ impl eframe::App for SaveUiApp {
             View::Game => self.game_view(ui),
             View::Settings => self.settings_view(ui),
         });
+        self.show_folder_dialog(root.ctx());
     }
 }
 

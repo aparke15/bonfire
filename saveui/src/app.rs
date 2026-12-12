@@ -618,6 +618,21 @@ impl eframe::App for SaveUiApp {
         }
         // Running-game indicators come from detection; refresh now and then.
         ctx.request_repaint_after(Duration::from_secs(5));
+        let recording_hotkey = self
+            .settings_form
+            .as_ref()
+            .is_some_and(settings::SettingsForm::is_recording);
+        if !recording_hotkey
+            && !self.theme_settings.building()
+            && !ctx.egui_wants_keyboard_input()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma))
+        {
+            if self.view == View::Settings {
+                self.request_close_settings(settings::CloseTarget::Game);
+            } else {
+                self.open_settings();
+            }
+        }
     }
 
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {

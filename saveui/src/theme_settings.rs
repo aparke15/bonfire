@@ -100,6 +100,11 @@ impl ThemeSettings {
         self.builder.is_some()
     }
 
+    /// Closes the theme builder without saving.
+    pub fn cancel(&mut self) {
+        self.builder = None;
+    }
+
     /// The colors in the builder, for the window to try on. `None` while they
     /// can't be read, so the builder itself always can.
     pub fn draft(&self) -> Option<ThemeColors> {

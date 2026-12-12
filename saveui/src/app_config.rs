@@ -229,17 +229,16 @@ pub fn delete_custom_theme(doc: &mut ConfigDocument, name: &str) {
 /// other table, leaves the player's themes alone, and leaves an older `[app].steam_ids` for
 /// [`ConfigDocument::set_core`] to move.
 pub fn set_app_settings(doc: &mut ConfigDocument, settings: &AppSettings) -> anyhow::Result<()> {
-    for key in [&settings.quicksave_key, &settings.quickload_key] {
-        if key.parse::<global_hotkey::hotkey::HotKey>().is_err() {
-            bail!(
+    let parse_hotkey = |key: &str| {
+        key.parse::<global_hotkey::hotkey::HotKey>().map_err(|_| {
+            anyhow::anyhow!(
                 "'{key}' is not a valid key or key combination (examples: F5, Ctrl+F9, Alt+Shift+Q)"
-            );
-        }
-    }
-    if settings
-        .quicksave_key
-        .eq_ignore_ascii_case(&settings.quickload_key)
-    {
+            )
+        })
+    };
+    let quicksave = parse_hotkey(&settings.quicksave_key)?;
+    let quickload = parse_hotkey(&settings.quickload_key)?;
+    if quicksave == quickload {
         bail!("quicksave and quickload need different keys");
     }
 

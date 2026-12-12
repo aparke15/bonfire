@@ -73,12 +73,12 @@ How many quick, auto and safety snapshots to keep is in **Settings** (0 keeps al
 
 ## Folders
 
-Folders group a game's snapshots, for example "Bosses", "Any%" or "Co-op". They sit above the snapshot list:
+Folders group a game's snapshots, for example "Bosses", "Any%" or "Co-op". They sit under **Folders** in the left sidebar.
 
-- Type a name next to **Add folder** to make one.
-- Click a folder to see only its snapshots. **Back up now** while viewing a folder puts the backup into it. **Unfiled** shows snapshots in no folder, and **All** shows everything.
+- Click the folder-plus button or press **Ctrl+Shift+N**, enter a name, then choose **Create**. If the folder already exists, choose **Open** to go to it.
+- Click a folder to see only its snapshots. **Back up now** while viewing a folder puts the new snapshot into it. **Unfiled** shows snapshots in no folder, and **All snapshots** shows every snapshot outside the Trash.
 - To move a snapshot, select it and pick a folder under **Folder** in its details.
-- While viewing a folder you can rename or remove it. Removing a folder keeps its snapshots; they become unfiled. Renaming a folder onto the name of another merges the two.
+- Right-click a folder or open **Folder actions** above its snapshot list to rename or remove it. If you enter the name of another folder, choose **Merge** to combine them. Removing a folder keeps its snapshots under **Unfiled**.
 
 Filed snapshots are never rotated out, so a quicksave you move into a folder stays.
 

@@ -11,7 +11,8 @@ use crate::store::{Location, LockedSnapshotStore, Sidecar, SnapshotId, SnapshotS
 use anyhow::bail;
 use serde::{Deserialize, Serialize};
 
-const MAX_NAME_CHARS: usize = 64;
+/// The maximum length of a trimmed folder name, in Unicode scalar values.
+pub const MAX_NAME_CHARS: usize = 64;
 
 /// `folders.json`.
 #[derive(Debug, Serialize, Deserialize)]

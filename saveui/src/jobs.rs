@@ -40,6 +40,7 @@ pub enum Job {
     Refresh,
     Snapshots {
         game: String,
+        request: u64,
     },
     Details {
         id: String,
@@ -107,6 +108,25 @@ pub enum Organize {
     },
 }
 
+impl Organize {
+    pub fn changes_folders(&self) -> bool {
+        matches!(
+            self,
+            Self::CreateFolder { .. } | Self::RenameFolder { .. } | Self::RemoveFolder { .. }
+        )
+    }
+}
+
+#[derive(Debug)]
+pub enum Organized {
+    Folder {
+        /// The folder to select, or All snapshots if the folder was removed.
+        selected_folder: Option<String>,
+        message: String,
+    },
+    Snapshot(String),
+}
+
 /// Everything the snapshot browser shows for one game.
 #[derive(Debug)]
 pub struct GameSnapshots {
@@ -125,6 +145,7 @@ pub enum Done {
     Refresh(Outcome<(DetectGamesResult, EffectiveSettingsResult)>),
     Snapshots {
         game: String,
+        request: u64,
         result: Outcome<GameSnapshots>,
     },
     Details {
@@ -135,10 +156,10 @@ pub enum Done {
         game: String,
         result: Outcome<BackupResult>,
     },
-    /// A message for the status line.
     Organize {
         game: String,
-        result: Outcome<String>,
+        action: Organize,
+        result: Outcome<Organized>,
     },
     Characters {
         live: bool,
@@ -226,7 +247,7 @@ fn run(job: Job, hub: &Hub) -> Done {
             let games = api::detect_games(&ctx).map_err(text)?;
             Ok((games, api::effective_settings(&ctx)))
         })),
-        Job::Snapshots { game } => Done::Snapshots {
+        Job::Snapshots { game, request } => Done::Snapshots {
             result: ctx.and_then(|ctx| {
                 let snapshots = api::list_snapshots(&ctx, Some(&game), &SnapshotFilter::All)
                     .map_err(text)?
@@ -242,6 +263,7 @@ fn run(job: Job, hub: &Hub) -> Done {
                 })
             }),
             game,
+            request,
         },
         Job::Details { id } => Done::Details {
             result: ctx.and_then(|ctx| api::show_snapshot(&ctx, &id).map_err(text)),
@@ -264,8 +286,9 @@ fn run(job: Job, hub: &Hub) -> Done {
             game,
         },
         Job::Organize { game, action } => Done::Organize {
-            result: ctx.and_then(|ctx| organize(&ctx, &game, action).map_err(text)),
+            result: ctx.and_then(|ctx| organize(&ctx, &game, &action).map_err(text)),
             game,
+            action,
         },
         Job::Characters {
             live,
@@ -318,40 +341,55 @@ fn run(job: Job, hub: &Hub) -> Done {
     }
 }
 
-fn organize(ctx: &Context, game: &str, action: Organize) -> anyhow::Result<String> {
+fn organize(ctx: &Context, game: &str, action: &Organize) -> anyhow::Result<Organized> {
     Ok(match action {
         Organize::CreateFolder { name } => {
-            format!(
-                "Folder \"{}\" is ready",
-                api::create_folder(ctx, game, &name)?.folder
-            )
-        }
-        Organize::RenameFolder { from, to } => {
-            let name = api::rename_folder(ctx, game, &from, &to)?.folder;
-            format!("Renamed folder \"{from}\" to \"{name}\"")
-        }
-        Organize::RemoveFolder { name } => {
-            let unfiled = api::remove_folder(ctx, game, &name)?.unfiled;
-            format!("Removed folder \"{name}\"; {unfiled} snapshot(s) are now unfiled")
-        }
-        Organize::Move { id, folder } => {
-            let summary = api::move_snapshot(ctx, &id, folder.as_deref())?;
-            match summary.folder {
-                Some(folder) => format!("Moved {id} to \"{folder}\""),
-                None => format!("{id} is no longer in a folder"),
+            let name = api::create_folder(ctx, game, name)?.folder;
+            Organized::Folder {
+                message: format!("Created \"{name}\""),
+                selected_folder: Some(name),
             }
         }
+        Organize::RenameFolder { from, to } => {
+            let name = api::rename_folder(ctx, game, from, to)?.folder;
+            Organized::Folder {
+                message: format!("Renamed folder \"{from}\" to \"{name}\""),
+                selected_folder: Some(name),
+            }
+        }
+        Organize::RemoveFolder { name } => {
+            let unfiled = api::remove_folder(ctx, game, name)?.unfiled;
+            let unit = if unfiled == 1 {
+                "snapshot"
+            } else {
+                "snapshots"
+            };
+            Organized::Folder {
+                message: format!("Removed folder \"{name}\" and unfiled {unfiled} {unit}"),
+                selected_folder: None,
+            }
+        }
+        Organize::Move { id, folder } => {
+            let summary = api::move_snapshot(ctx, id, folder.as_deref())?;
+            Organized::Snapshot(match summary.folder {
+                Some(folder) => format!("Moved {id} to \"{folder}\""),
+                None => format!("{id} is no longer in a folder"),
+            })
+        }
         Organize::Delete { id } => {
-            api::delete_snapshot(ctx, &id)?;
-            format!("Moved {id} to the trash")
+            api::delete_snapshot(ctx, id)?;
+            Organized::Snapshot(format!("Moved {id} to the trash"))
         }
         Organize::RestoreFromTrash { id } => {
-            api::restore_from_trash(ctx, &id)?;
-            format!("Restored {id} from the trash")
+            api::restore_from_trash(ctx, id)?;
+            Organized::Snapshot(format!("Restored {id} from the trash"))
         }
         Organize::DeleteForever { ids } => {
             let deleted = api::empty_trash(ctx, Some(game), ids.as_deref(), false)?;
-            format!("Deleted {} snapshot(s) for good", deleted.ids.len())
+            Organized::Snapshot(format!(
+                "Deleted {} snapshot(s) for good",
+                deleted.ids.len()
+            ))
         }
     })
 }
@@ -364,6 +402,38 @@ fn text(error: anyhow::Error) -> String {
 mod tests {
     use super::*;
     use savecore::{test_support::Fixture, types::QuickRequest};
+
+    #[test]
+    fn folder_jobs_return_the_canonical_selection() {
+        let fixture = Fixture::ds3();
+        let ctx = fixture.ctx();
+        api::create_folder(&ctx, "ds3", "Bosses").unwrap();
+        api::create_folder(&ctx, "ds3", "Co-op").unwrap();
+        for action in [
+            Organize::CreateFolder {
+                name: " bosses ".into(),
+            },
+            Organize::RenameFolder {
+                from: "Co-op".into(),
+                to: "BOSSES".into(),
+            },
+        ] {
+            assert!(matches!(
+                organize(&ctx, "ds3", &action).unwrap(),
+                Organized::Folder { selected_folder: Some(folder), .. } if folder == "Bosses"
+            ));
+        }
+        let remove = Organize::RemoveFolder {
+            name: "Bosses".into(),
+        };
+        assert!(matches!(
+            organize(&ctx, "ds3", &remove).unwrap(),
+            Organized::Folder {
+                selected_folder: None,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn a_corrupt_quick_slot_does_not_hide_snapshots_folders_or_trash() {
@@ -383,7 +453,13 @@ mod tests {
         std::fs::write(fixture.backup_root.join("ds3/quick.json"), b"{").unwrap();
 
         let hub = Hub::start(Default::default(), Box::new(move || Ok(ctx.clone())));
-        let done = run(Job::Snapshots { game: "ds3".into() }, &hub);
+        let done = run(
+            Job::Snapshots {
+                game: "ds3".into(),
+                request: 0,
+            },
+            &hub,
+        );
         hub.shutdown();
         let Done::Snapshots { result, .. } = done else {
             panic!("expected snapshot list");

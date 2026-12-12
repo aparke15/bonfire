@@ -128,9 +128,22 @@ impl Hotkeys {
         }
     }
 
-    /// One line for the top bar.
-    pub fn summary(&self) -> String {
-        self.status.clone()
+    /// Whether both actions have a registered shortcut on this desktop.
+    pub fn fully_registered(&self) -> bool {
+        let actions = self.actions.lock().unwrap();
+        [QuickAction::Quicksave, QuickAction::Quickload]
+            .into_iter()
+            .all(|action| {
+                #[cfg(target_os = "linux")]
+                if self
+                    .portal
+                    .as_ref()
+                    .is_some_and(|portal| portal.is_bound(action))
+                {
+                    return true;
+                }
+                actions.values().any(|registered| *registered == action)
+            })
     }
 
     /// Everything known, including the desktop shortcut portal's answer.
@@ -157,43 +170,59 @@ mod portal {
     use std::sync::{Arc, Mutex, mpsc::Sender};
 
     pub struct Portal {
-        status: Arc<Mutex<String>>,
+        status: Arc<Mutex<Status>>,
+    }
+
+    struct Status {
+        message: String,
+        bound: Vec<QuickAction>,
     }
 
     impl Portal {
         pub fn start(bindings: Vec<(QuickAction, String)>, hub: Sender<HubCommand>) -> Self {
-            let status = Arc::new(Mutex::new("connecting".to_string()));
+            let status = Arc::new(Mutex::new(Status {
+                message: "connecting".into(),
+                bound: Vec::new(),
+            }));
             let thread_status = status.clone();
             let _ = std::thread::Builder::new()
                 .name("portal".into())
                 .spawn(move || {
-                    let set = |text: String| *thread_status.lock().unwrap() = text;
-                    let runtime = match tokio::runtime::Builder::new_current_thread()
+                    let result = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
-                        .build()
-                    {
-                        Ok(runtime) => runtime,
-                        Err(error) => return set(format!("unavailable ({error})")),
+                        .build();
+                    let message = match result {
+                        Ok(runtime) => match runtime.block_on(run(&bindings, &hub, &thread_status))
+                        {
+                            Ok(()) => "disconnected".into(),
+                            Err(ashpd::Error::PortalNotFound(_)) => {
+                                "not offered by this desktop".into()
+                            }
+                            Err(error) => format!("unavailable ({error})"),
+                        },
+                        Err(error) => format!("unavailable ({error})"),
                     };
-                    if let Err(error) = runtime.block_on(run(&bindings, &hub, &set)) {
-                        set(match error {
-                            ashpd::Error::PortalNotFound(_) => "not offered by this desktop".into(),
-                            other => format!("unavailable ({other})"),
-                        });
-                    }
+                    *thread_status.lock().unwrap() = Status {
+                        message,
+                        bound: Vec::new(),
+                    };
                 });
             Self { status }
         }
 
         pub fn status(&self) -> String {
-            self.status.lock().unwrap().clone()
+            self.status.lock().unwrap().message.clone()
+        }
+
+        pub fn is_bound(&self, action: QuickAction) -> bool {
+            self.status.lock().unwrap().bound.contains(&action)
         }
     }
 
     async fn run(
         bindings: &[(QuickAction, String)],
         hub: &Sender<HubCommand>,
-        set: &impl Fn(String),
+        status: &Mutex<Status>,
     ) -> ashpd::Result<()> {
         // Without this the portal names the shortcuts after whatever process
         // launched us (Phase 0 finding); with it they belong to this app.
@@ -225,20 +254,24 @@ mod portal {
                 keys => format!("{} = {keys}", shortcut.description()),
             })
             .collect::<Vec<_>>();
-        set(if described.is_empty() {
-            "not bound (the request was declined)".into()
-        } else {
-            described.join(", ")
-        });
-
         let mut activated = portal.receive_activated().await?;
+        *status.lock().unwrap() = Status {
+            message: if described.is_empty() {
+                "not bound (the request was declined)".into()
+            } else {
+                described.join(", ")
+            },
+            bound: bound
+                .shortcuts()
+                .iter()
+                .filter(|shortcut| !shortcut.trigger_description().is_empty())
+                .filter_map(|shortcut| action(shortcut.id()))
+                .collect(),
+        };
         while let Some(event) = activated.next().await {
-            let action = match event.shortcut_id() {
-                "quicksave" => QuickAction::Quicksave,
-                "quickload" => QuickAction::Quickload,
-                _ => continue,
-            };
-            let _ = hub.send(HubCommand::quick(action));
+            if let Some(action) = action(event.shortcut_id()) {
+                let _ = hub.send(HubCommand::quick(action));
+            }
         }
         Ok(())
     }
@@ -247,6 +280,14 @@ mod portal {
         match action {
             QuickAction::Quicksave => "quicksave",
             QuickAction::Quickload => "quickload",
+        }
+    }
+
+    fn action(id: &str) -> Option<QuickAction> {
+        match id {
+            "quicksave" => Some(QuickAction::Quicksave),
+            "quickload" => Some(QuickAction::Quickload),
+            _ => None,
         }
     }
 

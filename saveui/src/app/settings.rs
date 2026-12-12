@@ -4,7 +4,7 @@ use super::{SaveUiApp, View};
 use crate::{
     app_config::{self, AppSettings},
     autostart,
-    hub::HubCommand,
+    hub::{HubCommand, LogLevel},
     jobs::Job,
     theme,
     theme_settings::{ThemeChange, Themes},
@@ -83,7 +83,7 @@ impl SaveUiApp {
             Err(error) => {
                 let error = format!("couldn't save the theme: {error:#}");
                 if let Some(error) = self.theme_settings.failed(error) {
-                    self.error = Some(error);
+                    self.log_error(error);
                 }
             }
         }
@@ -238,7 +238,7 @@ impl SaveUiApp {
                 self.deps.hub.send(HubCommand::ReloadSettings);
                 self.settings_form = None;
                 self.view = View::Game;
-                self.status = "Settings saved".into();
+                self.deps.hub.log(LogLevel::Info, "Settings saved");
                 self.jobs.spawn(Job::Refresh);
             }
             Err(error) => form.error = Some(format!("{error:#}")),

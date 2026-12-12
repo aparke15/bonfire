@@ -87,11 +87,64 @@ pub enum LogLevel {
     Error,
 }
 
+impl LogLevel {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Info => "Info",
+            Self::Warning => "Warning",
+            Self::Error => "Error",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LogEntry {
     pub time: String,
     pub level: LogLevel,
     pub text: String,
+}
+
+#[derive(Debug, Default)]
+pub struct ActivityLog {
+    pub entries: Vec<LogEntry>,
+    pub unread_warnings: usize,
+    pub pending_error: Option<(u64, String)>,
+    error_count: u64,
+    first_error: bool,
+}
+
+impl ActivityLog {
+    fn push(&mut self, entry: LogEntry) {
+        match entry.level {
+            LogLevel::Info => {}
+            LogLevel::Warning => self.unread_warnings += 1,
+            LogLevel::Error => {
+                if self.error_count == 0 {
+                    self.first_error = true;
+                }
+                self.error_count += 1;
+                self.pending_error = Some((self.error_count, entry.text.clone()));
+            }
+        }
+        self.entries.push(entry);
+        let excess = self.entries.len().saturating_sub(LOG_LIMIT);
+        self.entries.drain(..excess);
+    }
+
+    pub fn take_first_error(&mut self) -> bool {
+        std::mem::take(&mut self.first_error)
+    }
+
+    pub fn dismiss_error(&mut self, id: u64) {
+        // An error logged while the panel was drawing still needs attention.
+        if self
+            .pending_error
+            .as_ref()
+            .is_some_and(|(seen, _)| *seen == id)
+        {
+            self.pending_error = None;
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +155,7 @@ pub enum AutoStatus {
 
 #[derive(Debug, Default)]
 pub struct HubState {
-    pub log: Vec<LogEntry>,
+    pub log: ActivityLog,
     pub auto: BTreeMap<String, AutoStatus>,
     /// Bumped whenever snapshots may have changed, so the window refreshes.
     pub snapshots_changed: u64,
@@ -163,6 +216,19 @@ impl Hub {
     /// A clone of the current context.
     pub fn context(&self) -> Result<Context, String> {
         self.context.lock().unwrap().clone()
+    }
+
+    /// The displayed name and blocked state of the target from the last running-game poll.
+    pub fn hotkey_target(&self, active: Option<&str>) -> Option<(String, bool)> {
+        let (slug, blocked) = {
+            let state = self.state.lock().unwrap();
+            let slug = choose_target(&state.running, active).ok()?;
+            let blocked = state.keys_hidden.contains(&slug);
+            (slug, blocked)
+        };
+        let context = self.context.lock().unwrap();
+        let game = context.as_ref().ok()?.game(&slug).ok()?;
+        Some((game.manifest.name.clone(), blocked))
     }
 
     /// Rebuilds the context (rereading settings and manifests and
@@ -235,8 +301,6 @@ impl Hub {
             level,
             text,
         });
-        let excess = state.log.len().saturating_sub(LOG_LIMIT);
-        state.log.drain(..excess);
         drop(state);
         self.repaint();
     }
@@ -596,29 +660,65 @@ pub fn target_game(ctx: &Context, settings: &AppSettings) -> anyhow::Result<Stri
         .iter()
         .filter(|game| !game.running_processes.is_empty())
         .map(|game| game.game_slug.clone())
-        .collect::<Vec<_>>();
+        .collect::<BTreeSet<_>>();
     choose_target(&running, settings.active_game.as_deref())
 }
 
-fn choose_target(running: &[String], active: Option<&str>) -> anyhow::Result<String> {
-    match running {
-        [only] => Ok(only.clone()),
-        [] => active.map(str::to_string).ok_or_else(|| {
-            anyhow::anyhow!("no supported game is running and no active game is selected")
-        }),
-        several => match active {
-            Some(active) if several.iter().any(|game| game == active) => Ok(active.to_string()),
-            _ => anyhow::bail!(
-                "several games are running ({}); select the active game in the app",
-                several.join(", ")
-            ),
-        },
+fn choose_target(running: &BTreeSet<String>, active: Option<&str>) -> anyhow::Result<String> {
+    if running.len() == 1 {
+        return Ok(running.first().unwrap().clone());
     }
+    if let Some(active) = active.filter(|active| running.is_empty() || running.contains(*active)) {
+        return Ok(active.to_string());
+    }
+    if running.is_empty() {
+        anyhow::bail!("no supported game is running and no active game is selected");
+    }
+    anyhow::bail!(
+        "several games are running ({}); select the active game in the app",
+        running
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_keeps_errors_pending_and_only_the_first_opens_the_drawer() {
+        let (hub, _inbox) = Hub::new(
+            AppSettings::default(),
+            Box::new(|| anyhow::bail!("not needed")),
+        );
+        hub.log(LogLevel::Error, "first error");
+        for _ in 0..LOG_LIMIT {
+            hub.log(LogLevel::Info, "quicksaved");
+        }
+        let first = {
+            let mut state = hub.state.lock().unwrap();
+            assert!(state.log.take_first_error());
+            assert_eq!(state.log.entries.len(), LOG_LIMIT);
+            let (id, text) = state.log.pending_error.as_ref().unwrap();
+            assert_eq!(text, "first error");
+            *id
+        };
+
+        hub.log(LogLevel::Warning, "warning");
+        hub.log(LogLevel::Error, "second error");
+        let mut state = hub.state.lock().unwrap();
+        assert_eq!(state.log.unread_warnings, 1);
+        assert!(!state.log.take_first_error());
+        state.log.dismiss_error(first);
+        let (second, text) = state.log.pending_error.as_ref().unwrap();
+        assert_eq!(text, "second error");
+        let second = *second;
+        state.log.dismiss_error(second);
+        assert!(state.log.pending_error.is_none());
+    }
 
     #[test]
     fn log_file_gets_every_entry_and_rolls_over_when_large() {
@@ -647,7 +747,7 @@ mod tests {
         assert!(std::fs::metadata(format!("{path}.old")).unwrap().len() > LOG_FILE_LIMIT);
     }
 
-    fn games(names: &[&str]) -> Vec<String> {
+    fn games(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|name| name.to_string()).collect()
     }
 
@@ -662,10 +762,10 @@ mod tests {
     #[test]
     fn active_game_is_used_when_nothing_runs() {
         assert_eq!(
-            choose_target(&[], Some("elden-ring")).unwrap(),
+            choose_target(&BTreeSet::new(), Some("elden-ring")).unwrap(),
             "elden-ring"
         );
-        assert!(choose_target(&[], None).is_err());
+        assert!(choose_target(&BTreeSet::new(), None).is_err());
     }
 
     #[test]
@@ -729,6 +829,50 @@ mod tests {
                 .unwrap()
                 .quicksaves
                 .len()
+        }
+
+        #[test]
+        fn pill_uses_the_active_game_when_none_are_running() {
+            let Setup { hub, .. } = setup();
+            assert_eq!(hub.hotkey_target(None), None);
+            assert_eq!(
+                hub.hotkey_target(Some("ds3")),
+                Some(("Dark Souls III".into(), false))
+            );
+            assert_eq!(hub.hotkey_target(Some("removed")), None);
+        }
+
+        #[test]
+        fn pill_uses_the_only_running_game_and_its_blocked_state() {
+            let Setup { hub, .. } = setup();
+            hub.update(|state| {
+                state.running.insert("elden-ring".into());
+                state.keys_hidden.insert("elden-ring".into());
+            });
+            assert_eq!(
+                hub.hotkey_target(Some("ds3")),
+                Some(("Elden Ring".into(), true))
+            );
+            hub.update(|state| state.keys_hidden.clear());
+            assert_eq!(
+                hub.hotkey_target(Some("ds3")),
+                Some(("Elden Ring".into(), false))
+            );
+        }
+
+        #[test]
+        fn pill_requires_a_running_active_game_when_several_are_running() {
+            let Setup { hub, .. } = setup();
+            hub.update(|state| {
+                state.running = games(&["ds3", "elden-ring"]);
+                state.keys_hidden.insert("elden-ring".into());
+            });
+            assert_eq!(
+                hub.hotkey_target(Some("ds3")),
+                Some(("Dark Souls III".into(), false))
+            );
+            assert_eq!(hub.hotkey_target(Some("sekiro")), None);
+            assert_eq!(hub.hotkey_target(None), None);
         }
 
         #[test]
@@ -831,7 +975,7 @@ mod tests {
                 worker.last_running_check = None;
                 worker.check_running();
                 let state = setup.hub.state.lock().unwrap();
-                (state.keys_hidden.len(), state.log.len())
+                (state.keys_hidden.len(), state.log.entries.len())
             };
 
             assert_eq!(check(None), (0, 0));
@@ -841,7 +985,7 @@ mod tests {
             // Started again: warned again.
             assert_eq!(check(Some(DS3_EXE)), (1, 2));
 
-            let log = &setup.hub.state.lock().unwrap().log;
+            let log = &setup.hub.state.lock().unwrap().log.entries;
             assert_eq!(log[0].level, LogLevel::Warning);
             assert!(
                 log[0].text.contains("runs as administrator"),

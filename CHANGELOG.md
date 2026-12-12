@@ -12,6 +12,7 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 - Reorganised **Settings** into sections (Appearance, Practice & hotkeys, Backups & retention, Trash, Notifications, Window & tray, Locations on disk) with a sticky **Unsaved changes · Revert · Save** bar when edited, **Esc** to close (prompting when unsaved), press-a-key hotkey recorders that warn when both keys match, and an About line carrying the app subtitle and tagline.
 
 ### Fixed
+- A backup taken just as the game was rewriting its save could capture an empty file. Bonfire now waits for the save to be written.
 - A damaged quick slot file hid the game's snapshots, folders and trash. You can now pick a snapshot with **Use for quickload** or choose **Newest** to repair the quick slot.
 
 ## [0.1.0-beta.2] - 2026-12-11

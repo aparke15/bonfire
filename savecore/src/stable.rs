@@ -7,6 +7,11 @@
 //! [`StableReadPolicy::retry_delay`] apart, produce identical contents
 //! (compared by SHA-256). If that doesn't happen within
 //! [`StableReadPolicy::timeout`], the read fails. Save formats are not parsed.
+//!
+//! An empty file is usually a save caught between being truncated and
+//! written, so matching reads that hold one are only accepted once the
+//! timeout has passed. A save that really is empty is then read as it is:
+//! refusing it would also block restoring over it.
 
 use crate::{archive, save_files, snapshot::SnapshotFile};
 use anyhow::{Context as _, anyhow};
@@ -124,9 +129,12 @@ pub(crate) fn read_until_stable(
         match attempt() {
             Ok(Some(contents)) => {
                 let current = StableFiles::from_contents(contents);
-                if previous
-                    .as_ref()
-                    .is_some_and(|previous| previous.files == current.files)
+                let may_be_mid_write =
+                    current.files.iter().any(|file| file.size == 0) && Instant::now() < deadline;
+                if !may_be_mid_write
+                    && previous
+                        .as_ref()
+                        .is_some_and(|previous| previous.files == current.files)
                 {
                     return Ok(current);
                 }
@@ -199,6 +207,36 @@ mod tests {
         let files = read_until_stable(FAST, attempt).unwrap();
         assert_eq!(files.contents[0].1, b"d");
         assert_eq!(calls.get(), 7);
+    }
+
+    #[test]
+    fn a_truncated_save_is_read_once_it_has_been_written() {
+        let dir = crate::test_support::temp_dir();
+        let save = dir.join("ER0000.sl2");
+        // Truncated and not yet written: two reads of it agree.
+        fs::write(&save, b"").unwrap();
+        let mut attempts = 0;
+        let files = read_until_stable(FAST, || {
+            attempts += 1;
+            if attempts == 4 {
+                fs::write(&save, b"new save")?;
+            }
+            read_once(&dir, &["ER*.sl2".into()])
+        })
+        .unwrap();
+        assert_eq!(files.contents[0].1, b"new save");
+    }
+
+    #[test]
+    fn a_save_that_stays_empty_is_accepted_at_the_timeout() {
+        let policy = StableReadPolicy {
+            retry_delay: Duration::from_millis(1),
+            timeout: Duration::from_millis(30),
+        };
+        let started = Instant::now();
+        let files = read_until_stable(policy, || file(b"")).unwrap();
+        assert!(files.contents[0].1.is_empty());
+        assert!(started.elapsed() >= policy.timeout);
     }
 
     #[test]

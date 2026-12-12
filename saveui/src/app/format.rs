@@ -36,16 +36,19 @@ pub(super) fn short_id(id: &str) -> &str {
 pub(super) fn snapshot_name(snapshot: &SnapshotSummary) -> String {
     match &snapshot.label {
         Some(label) => format!("“{label}”"),
-        None => {
-            let kind = match snapshot.kind {
-                Some(SnapshotKind::Manual) => "Manual snapshot",
-                Some(SnapshotKind::Quick) => "Quicksave",
-                Some(SnapshotKind::Auto) => "Auto-backup",
-                Some(SnapshotKind::Safety) => "Safety snapshot",
-                None => "Incomplete snapshot",
-            };
-            format!("{kind} · {}", when(snapshot))
-        }
+        None => format!("{} · {}", kind_title(snapshot), when(snapshot)),
+    }
+}
+
+/// A snapshot's kind as a title, for snapshots without a label:
+/// "Quicksave", "Manual snapshot".
+pub(super) fn kind_title(snapshot: &SnapshotSummary) -> &'static str {
+    match snapshot.kind {
+        Some(SnapshotKind::Manual) => "Manual snapshot",
+        Some(SnapshotKind::Quick) => "Quicksave",
+        Some(SnapshotKind::Auto) => "Auto-backup",
+        Some(SnapshotKind::Safety) => "Safety snapshot",
+        None => "Incomplete snapshot",
     }
 }
 

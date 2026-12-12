@@ -11,7 +11,7 @@
 //!   moves when the core confirms it.
 
 use super::{
-    format::{kind_name, when as absolute_when},
+    format::{kind_name, kind_title, when as absolute_when},
     snapshots::SnapshotAction,
 };
 use crate::{
@@ -325,6 +325,23 @@ pub(super) fn when_label(at: NaiveDateTime, now: NaiveDateTime, under_separator:
     }
 }
 
+/// What the Label column shows for a snapshot without a label, dimmed: its
+/// kind and time of day, as on the checkpoint card ("Quicksave · 09:21").
+/// Days other than today add the date, so the title stands on its own
+/// whatever the sort.
+pub(super) fn unlabelled_title(
+    snapshot: &SnapshotSummary,
+    at: Option<NaiveDateTime>,
+    now: NaiveDateTime,
+) -> String {
+    let kind = kind_title(snapshot);
+    match at {
+        Some(at) if at.date() == now.date() => format!("{kind} · {}", at.format("%H:%M")),
+        Some(at) => format!("{kind} · {}", at.format("%-d %b %H:%M")),
+        None => kind.to_owned(),
+    }
+}
+
 /// An archive size: "512 B", "48 KB", "1.2 MB".
 pub(super) fn size_label(bytes: Option<u64>) -> String {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
@@ -551,7 +568,12 @@ impl SnapshotTable<'_> {
         let id = ui.scope_id().with(("snapshot_row", &snapshot.id));
         let selected = self.selected == Some(snapshot.id.as_str());
 
-        let label = snapshot.label.clone();
+        let label = snapshot
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(str::to_owned);
         let kind = kind_name(snapshot);
         let folder = snapshot.folder.clone();
         let when = at.map_or_else(
@@ -582,7 +604,7 @@ impl SnapshotTable<'_> {
             let (text, full, color) = match column {
                 Column::Label => match &label {
                     Some(label) => (label.clone(), Some(label.clone()), tokens.ink),
-                    None => ("—".to_owned(), None, tokens.dim),
+                    None => (unlabelled_title(snapshot, at, now), None, tokens.dim),
                 },
                 Column::Kind => (kind.to_owned(), None, tokens.body),
                 Column::Folder => match &folder {
@@ -842,6 +864,23 @@ mod tests {
         assert_eq!(when_label(at(2026, 12, 12, 11, 0), now, true), "3 h ago");
         // A clock that's a little behind the snapshot's.
         assert_eq!(when_label(at(2026, 12, 12, 14, 40), now, true), "just now");
+    }
+
+    #[test]
+    fn unlabelled_rows_are_titled_by_kind_and_time() {
+        let now = at(2026, 12, 12, 14, 32);
+        let quick = snapshot("20261212T092100.000Z", None, Some(SnapshotKind::Quick));
+        assert_eq!(
+            unlabelled_title(&quick, Some(at(2026, 12, 12, 9, 21)), now),
+            "Quicksave · 09:21"
+        );
+        let manual = snapshot("20261210T133500.000Z", None, Some(SnapshotKind::Manual));
+        assert_eq!(
+            unlabelled_title(&manual, Some(at(2026, 12, 10, 13, 35)), now),
+            "Manual snapshot · 10 Dec 13:35"
+        );
+        let broken = snapshot("20261210T133500.000Z", None, None);
+        assert_eq!(unlabelled_title(&broken, None, now), "Incomplete snapshot");
     }
 
     #[test]

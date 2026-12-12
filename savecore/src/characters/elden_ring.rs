@@ -473,4 +473,55 @@ mod tests {
         // Nothing was written.
         assert_eq!(target, save(ME, &[]));
     }
+
+    /// Real saves from `savecore/testdata/elden-ring` (see its README), with
+    /// the owner's SteamID replaced by this one.
+    const FIXTURE_ID: u64 = 76_561_197_960_265_729;
+
+    fn fixture(name: &str) -> Vec<u8> {
+        use std::io::Read;
+        let path = format!(
+            "{}/testdata/elden-ring/{name}.zip",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut bytes = Vec::new();
+        archive
+            .by_name("ER0000.sl2")
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn reads_the_real_save_fixtures() {
+        let info = read(&fixture("locations.sl2")).unwrap();
+        assert_eq!(info.steam_id64, FIXTURE_ID);
+        assert!(info.general_checksum_ok);
+        let in_use: Vec<_> = info
+            .slots
+            .iter()
+            .filter(|slot| slot.active)
+            .map(|slot| (slot.name.as_deref().unwrap(), slot.level, slot.checksum_ok))
+            .collect();
+        assert_eq!(
+            in_use,
+            [
+                ("Char A", 1, true),
+                ("Char B", 94, true),
+                ("Char C", 1, true),
+                ("Char D", 1, true),
+                ("Char E", 36, true),
+                ("Char F", 1, true),
+                ("Char G", 9, true),
+                ("Char G", 9, true),
+            ]
+        );
+        for name in ["played-before.sl2", "played-after.sl2"] {
+            let info = read(&fixture(name)).unwrap();
+            assert_eq!(info.steam_id64, FIXTURE_ID);
+            assert_eq!(info.slots.iter().filter(|slot| slot.active).count(), 7);
+        }
+    }
 }

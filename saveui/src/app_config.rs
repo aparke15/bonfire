@@ -40,6 +40,9 @@ pub struct AppSettings {
     pub auto_backup: Vec<String>,
     /// The game hotkeys act on when no supported game is running.
     pub active_game: Option<String>,
+    /// Whether the player dismissed the checkpoint card's running-game
+    /// quickload hint.
+    pub quickload_hint_dismissed: bool,
 }
 
 impl Default for AppSettings {
@@ -57,6 +60,7 @@ impl Default for AppSettings {
             themes: Vec::new(),
             auto_backup: Vec::new(),
             active_game: None,
+            quickload_hint_dismissed: false,
         }
     }
 }
@@ -102,6 +106,10 @@ pub fn app_settings(doc: &ConfigDocument) -> AppSettings {
             .and_then(Item::as_str)
             .filter(|game| !game.is_empty())
             .map(str::to_string),
+        quickload_hint_dismissed: bool_or(
+            "quickload_hint_dismissed",
+            defaults.quickload_hint_dismissed,
+        ),
     }
 }
 
@@ -268,6 +276,11 @@ pub fn set_app_settings(doc: &mut ConfigDocument, settings: &AppSettings) -> any
             app.remove("active_game");
         }
     }
+    set_value(
+        app,
+        "quickload_hint_dismissed",
+        settings.quickload_hint_dismissed,
+    );
     Ok(())
 }
 
@@ -619,5 +632,20 @@ mod tests {
                 .to_string()
                 .contains("different keys")
         );
+    }
+
+    #[test]
+    fn quickload_hint_dismissed_round_trips() {
+        let (_dir, path) = temp_config("");
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        let mut settings = app_settings(&doc);
+        assert!(!settings.quickload_hint_dismissed);
+
+        settings.quickload_hint_dismissed = true;
+        set_app_settings(&mut doc, &settings).unwrap();
+        doc.save().unwrap();
+
+        let reloaded = app_settings(&ConfigDocument::load(&path).unwrap());
+        assert!(reloaded.quickload_hint_dismissed);
     }
 }

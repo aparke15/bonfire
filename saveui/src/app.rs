@@ -22,10 +22,11 @@ use std::{
     cell::RefCell,
     rc::Rc,
     sync::{atomic::Ordering, mpsc::Receiver, mpsc::Sender},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 mod characters;
+pub mod checkpoint_card;
 mod details;
 mod dialogs;
 mod format;
@@ -81,6 +82,17 @@ impl KindFilter {
             Some(SnapshotKind::Safety) => self.safety,
             // Incomplete or unreadable snapshots always show, with a warning.
             None => true,
+        }
+    }
+
+    /// Enables the kind of `snapshot` if the filter currently hides it.
+    pub fn ensure_shows(&mut self, snapshot: &SnapshotSummary) {
+        match snapshot.kind {
+            Some(SnapshotKind::Manual) => self.manual = true,
+            Some(SnapshotKind::Quick) => self.quick = true,
+            Some(SnapshotKind::Auto) => self.auto = true,
+            Some(SnapshotKind::Safety) => self.safety = true,
+            None => {}
         }
     }
 }
@@ -149,6 +161,9 @@ pub struct SaveUiApp {
     quick: Option<QuickSlotsResult>,
     /// A quick slot change the core hasn't confirmed yet.
     quick_change: snapshot_table::QuickSlotChange,
+    /// A snapshot to scroll into view, asked for by clicking the checkpoint
+    /// card's headline. The snapshot table consumes it.
+    pub(super) pending_reveal: Option<String>,
     filter: KindFilter,
     folder_view: FolderView,
     folders: Option<ListFoldersResult>,
@@ -170,6 +185,9 @@ pub struct SaveUiApp {
     activity_open: bool,
     activity_filter: Option<LogLevel>,
     seen_changes: u64,
+    seen_quick_seq: u64,
+    /// Active checkpoint-card flash `(game_slug, landed_at)`.
+    card_flash: Option<(String, Instant)>,
     #[cfg(windows)]
     _tray: Option<tray_icon::TrayIcon>,
 }
@@ -185,6 +203,14 @@ impl SaveUiApp {
             deps.shared.clone(),
         );
         let active_game = deps.hub.settings.lock().unwrap().active_game.clone();
+        let seen_quick_seq = deps
+            .hub
+            .state
+            .lock()
+            .unwrap()
+            .last_quick
+            .as_ref()
+            .map_or(0, |event| event.seq);
         if let Some(error) = &deps.startup_error {
             deps.hub.log(LogLevel::Error, error);
         }
@@ -201,6 +227,7 @@ impl SaveUiApp {
             snapshot_request: 0,
             quick: None,
             quick_change: Default::default(),
+            pending_reveal: None,
             filter: KindFilter::default(),
             folder_view: FolderView::All,
             folders: None,
@@ -219,6 +246,8 @@ impl SaveUiApp {
             activity_open: false,
             activity_filter: None,
             seen_changes: 0,
+            seen_quick_seq,
+            card_flash: None,
             #[cfg(windows)]
             _tray: tray,
         };
@@ -275,6 +304,7 @@ impl SaveUiApp {
         self.selected_game = Some(slug.clone());
         self.snapshots.clear();
         self.quick = None;
+        self.pending_reveal = None;
         self.folders = None;
         self.trash.clear();
         self.folder_view = FolderView::All;
@@ -301,6 +331,25 @@ impl SaveUiApp {
         if let Some(id) = id {
             self.jobs.spawn(Job::Details { id });
         }
+    }
+
+    /// Selects `id` and asks the snapshot table/list to scroll it into view,
+    /// switching back to Snapshots / All snapshots and enabling its kind if a
+    /// filter currently hides it.
+    pub(super) fn reveal_snapshot(&mut self, id: String) {
+        self.tab = GameTab::Snapshots;
+        if let Some(snapshot) = self.snapshots.iter().find(|s| s.id == id).cloned() {
+            if !self.folder_view.shows(&snapshot) {
+                self.folder_view = FolderView::All;
+                self.confirm_forever = false;
+            }
+            self.filter.ensure_shows(&snapshot);
+        } else if self.folder_view == FolderView::Trash {
+            self.folder_view = FolderView::All;
+            self.confirm_forever = false;
+        }
+        self.select_snapshot(Some(id.clone()));
+        self.pending_reveal = Some(id);
     }
 
     /// Reads the live save's slots (`live`) or the chosen source's.
@@ -643,10 +692,21 @@ impl eframe::App for SaveUiApp {
         self.show_theme(ctx);
         self.handle_window_commands(ctx);
         self.handle_finished_jobs();
-        let changes = self.deps.hub.state.lock().unwrap().snapshots_changed;
+        let (changes, last_quick) = {
+            let state = self.deps.hub.state.lock().unwrap();
+            (state.snapshots_changed, state.last_quick.clone())
+        };
         if changes != self.seen_changes {
             self.seen_changes = changes;
             self.reload_snapshots();
+        }
+        if let Some(event) = last_quick
+            && event.seq != self.seen_quick_seq
+        {
+            self.seen_quick_seq = event.seq;
+            if event.at.elapsed() < checkpoint_card::FLASH_DURATION {
+                self.card_flash = Some((event.game, event.at));
+            }
         }
         // Running-game indicators come from detection; refresh now and then.
         ctx.request_repaint_after(Duration::from_secs(5));
@@ -722,5 +782,14 @@ mod tests {
         assert!(filter.shows(&summary(Some(SnapshotKind::Quick))));
         assert!(!filter.shows(&summary(Some(SnapshotKind::Safety))));
         assert!(filter.shows(&summary(None)));
+    }
+
+    #[test]
+    fn ensure_shows_enables_hidden_snapshot_kind() {
+        let mut filter = KindFilter::default();
+        let safety = summary(Some(SnapshotKind::Safety));
+        assert!(!filter.shows(&safety));
+        filter.ensure_shows(&safety);
+        assert!(filter.shows(&safety));
     }
 }

@@ -82,6 +82,7 @@ impl SaveUiApp {
                     pending: self.quick_change.pending(&game.slug),
                 },
                 selected: self.selected_snapshot.as_deref(),
+                reveal: self.pending_reveal.as_deref(),
             };
             for event in table.show(&mut columns_ui[0]) {
                 match event {
@@ -96,6 +97,7 @@ impl SaveUiApp {
                     self.details_pane(ui, game, &mut actions)
                 });
         });
+        self.pending_reveal = None;
         if let Some(id) = select {
             self.select_snapshot(Some(id));
         }
@@ -107,7 +109,9 @@ impl SaveUiApp {
     /// Runs a snapshot action, whichever control asked for it.
     fn dispatch(&mut self, game: &str, action: SnapshotAction) {
         if let SnapshotAction::MakeQuickSlot { id } = &action
-            && !self.quick_change.start(game, id)
+            && !self
+                .quick_change
+                .start(game, QuickSelection::Snapshot(id.clone()))
         {
             self.deps.hub.log(
                 LogLevel::Warning,

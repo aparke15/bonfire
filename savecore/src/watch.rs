@@ -365,10 +365,16 @@ mod tests {
             SnapshotKind::Auto
         );
 
-        // Several writes in quick succession settle into one snapshot.
+        // Several writes in quick succession settle into one snapshot. A
+        // backup needs the backup-root lock before it reads, so holding the
+        // lock keeps it from reading between two of these writes, however
+        // long the machine stalls there.
+        let ctx = fixture.ctx();
+        let lock = ctx.lock_backup_root().unwrap();
         for step in 0..3 {
             fs::write(fixture.save_file(), format!("progress {step}")).unwrap();
         }
+        drop(lock);
         let changed = wait_for(&events, backup_from(AutoTrigger::SaveChanged));
         let id = changed.snapshot.unwrap().snapshot_id.unwrap();
         let shown = api::show_snapshot(&fixture.ctx(), &id).unwrap();

@@ -1,25 +1,17 @@
 //! The top bar and the games panel.
 
-use super::{SaveUiApp, View};
+use super::{SaveUiApp, View, settings::CloseTarget};
 use crate::{
     hub::{AutoStatus, KEYS_HIDDEN_HELP},
     jobs::Job,
     theme,
-    theme_settings::ThemeSettings,
 };
 use eframe::egui::{self, RichText};
 
 impl SaveUiApp {
     pub(super) fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.horizontal(|ui| {
-                    ui.heading(crate::APP_NAME);
-                    ui.label(RichText::new(crate::APP_SUBTITLE).weak());
-                });
-                ui.label(RichText::new(crate::APP_TAGLINE).small().italics().weak());
-            });
+            ui.heading(crate::APP_NAME);
             ui.separator();
             if ui
                 .add_enabled(!self.jobs.busy(), egui::Button::new("Refresh"))
@@ -33,13 +25,11 @@ impl SaveUiApp {
                 "Settings"
             };
             if ui.button(settings_label).clicked() {
-                self.view = if self.view == View::Settings {
-                    View::Game
+                if self.view == View::Settings {
+                    self.request_close_settings(CloseTarget::Game);
                 } else {
-                    View::Settings
-                };
-                self.settings_form = None;
-                self.theme_settings = ThemeSettings::default();
+                    self.open_settings();
+                }
             }
         });
     }
@@ -103,8 +93,11 @@ impl SaveUiApp {
                 }
             });
             if response.clicked() {
-                self.view = View::Game;
-                self.select_game(game.slug.clone());
+                if self.view == View::Settings {
+                    self.request_close_settings(CloseTarget::SelectGame(game.slug.clone()));
+                } else {
+                    self.select_game(game.slug.clone());
+                }
             }
             ui.add_space(4.0);
         }

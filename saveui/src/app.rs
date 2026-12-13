@@ -26,6 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod backup;
 mod characters;
 pub mod checkpoint_card;
 mod details;
@@ -114,8 +115,7 @@ pub struct SaveUiApp {
     quick: Option<QuickSlotsResult>,
     /// A quick slot change the core hasn't confirmed yet.
     quick_change: snapshot_table::QuickSlotChange,
-    /// A snapshot to scroll into view, asked for by clicking the checkpoint
-    /// card's headline. The snapshot table consumes it.
+    /// A snapshot to scroll into view. The snapshot table consumes it.
     pub(super) pending_reveal: Option<String>,
     filter: KindFilter,
     text_filter: String,
@@ -140,7 +140,8 @@ pub struct SaveUiApp {
     label_edit: String,
     /// Rename was chosen: focus the details panel's label field.
     focus_label: bool,
-    backup_label: String,
+    backup_dialog: Option<backup::BackupDialog>,
+    pending_backup_selection: Option<backup::BackupSelection>,
     settings_form: Option<settings::SettingsForm>,
     theme_settings: ThemeSettings,
     /// The theme on the window; `Some(None)` is **System**.
@@ -220,7 +221,8 @@ impl SaveUiApp {
             inspector: Default::default(),
             label_edit: String::new(),
             focus_label: false,
-            backup_label: String::new(),
+            backup_dialog: None,
+            pending_backup_selection: None,
             settings_form: None,
             theme_settings: ThemeSettings::default(),
             shown_theme: None,
@@ -296,6 +298,7 @@ impl SaveUiApp {
         self.trash_state.reveal = None;
         self.dialog = None;
         self.restore = None;
+        self.backup_dialog = None;
         self.characters = CharactersTab::default();
         if self.tab == GameTab::Characters {
             self.load_characters(true);
@@ -330,7 +333,7 @@ impl SaveUiApp {
 
     /// A dialog is open, so the window's own keys wait.
     fn modal_open(&self) -> bool {
-        self.dialog.is_some() || self.restore.is_some()
+        self.dialog.is_some() || self.restore.is_some() || self.backup_dialog.is_some()
     }
 
     /// Selects `id` and asks the snapshot table/list to scroll it into view,
@@ -404,6 +407,25 @@ impl SaveUiApp {
                 game,
                 request: self.snapshot_request,
             });
+        }
+    }
+
+    pub(super) fn apply_attempts_update(&mut self, id: &str, attempts: u32) {
+        if let Some(snapshot) = self.snapshots.iter_mut().find(|s| s.id == id) {
+            snapshot.attempts = attempts;
+        }
+        if let Some(quick) = &mut self.quick
+            && let Some(snapshot) = quick.quicksaves.iter_mut().find(|s| s.id == id)
+        {
+            snapshot.attempts = attempts;
+        }
+        if let Some(details) = &mut self.details
+            && details.snapshot.id == id
+        {
+            details.snapshot.attempts = attempts;
+            if let Some(metadata) = &mut details.metadata {
+                metadata.attempts = attempts;
+            }
         }
     }
 
@@ -507,6 +529,7 @@ impl SaveUiApp {
                         self.selected_game = None;
                         self.dialog = None;
                         self.restore = None;
+                        self.backup_dialog = None;
                         if let Some(first) = self.games.first().map(|game| game.slug.clone()) {
                             self.select_game(first);
                         }
@@ -552,8 +575,18 @@ impl SaveUiApp {
                             if !still_there {
                                 self.select_snapshot(None);
                             }
+                            self.finish_backup_selection();
                         }
-                        Err(error) => self.log_error(error),
+                        Err(error) => {
+                            if let Some(
+                                backup::BackupSelection::SelectIfVisible(id)
+                                | backup::BackupSelection::Reveal(id),
+                            ) = self.pending_backup_selection.take()
+                            {
+                                self.toasts.push_show_snapshot(id);
+                            }
+                            self.log_error(error);
+                        }
                     }
                 }
                 Done::Details {
@@ -574,17 +607,7 @@ impl SaveUiApp {
                         Err(error) => self.log_error(error),
                     }
                 }
-                Done::Backup { game, result } => match result {
-                    Ok(backup) => {
-                        self.deps.hub.log(
-                            LogLevel::Info,
-                            format!("Backed up {game} as {}", backup.display_id()),
-                        );
-                        self.backup_label.clear();
-                        self.reload_snapshots();
-                    }
-                    Err(error) => self.log_error(format!("backup failed: {error}")),
-                },
+                Done::Backup { game, result } => self.finish_backup(&game, result),
                 Done::Organize {
                     game,
                     action,
@@ -633,6 +656,7 @@ impl SaveUiApp {
                 } => self.finish_plan(key, request, result),
                 Done::Restore { key, result } => self.finish_restore(key, result),
                 Done::Label { id, result } => self.finish_label(&id, result),
+                Done::SetAttempts { id, result } => self.finish_set_attempts(&id, result),
                 Done::SelectQuick {
                     game,
                     selection,
@@ -666,6 +690,11 @@ impl eframe::App for SaveUiApp {
             && event.seq != self.seen_quick_seq
         {
             self.seen_quick_seq = event.seq;
+            if self.selected_game.as_deref() == Some(event.game.as_str())
+                && let Some((snapshot_id, attempts)) = event.quickload_attempts
+            {
+                self.apply_attempts_update(&snapshot_id, attempts);
+            }
             if event.at.elapsed() < checkpoint_card::FLASH_DURATION {
                 self.card_flash = Some((event.game, event.at));
             }
@@ -677,6 +706,7 @@ impl eframe::App for SaveUiApp {
             .as_ref()
             .is_some_and(settings::SettingsForm::is_recording);
         self.folder_shortcut(ctx);
+        self.backup_shortcut(ctx);
         if !self.modal_open()
             && !recording_hotkey
             && !self.theme_settings.building()
@@ -705,6 +735,7 @@ impl eframe::App for SaveUiApp {
         });
         self.show_folder_dialog(root.ctx());
         self.show_restore_dialog(root.ctx());
+        self.show_backup_dialog(root.ctx());
         self.show_toasts(root.ctx());
     }
 }

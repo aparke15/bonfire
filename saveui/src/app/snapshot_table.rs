@@ -59,6 +59,7 @@ pub(super) enum Column {
     Kind,
     Folder,
     When,
+    Attempts,
     Size,
     Deleted,
     Expires,
@@ -71,6 +72,7 @@ impl Column {
             Column::Kind => "Kind",
             Column::Folder => "Folder",
             Column::When => "When",
+            Column::Attempts => "Attempts",
             Column::Size => "Size",
             Column::Deleted => "Deleted",
             Column::Expires => "Expires",
@@ -84,6 +86,7 @@ impl Column {
             Column::Kind => Some(72.0),
             Column::Folder => Some(120.0),
             Column::When => Some(112.0),
+            Column::Attempts => Some(68.0),
             Column::Size => Some(64.0),
             Column::Deleted => Some(112.0),
             Column::Expires => Some(88.0),
@@ -91,23 +94,27 @@ impl Column {
     }
 
     fn right_aligned(self) -> bool {
-        self == Column::Size
+        matches!(self, Column::Attempts | Column::Size)
     }
 
     /// Narrow tables drop columns in this order, lowest first. `None` stays.
     fn drop_order(self) -> Option<u8> {
         match self {
             Column::Size => Some(0),
-            Column::Folder | Column::Expires => Some(1),
+            Column::Attempts => Some(1),
+            Column::Folder | Column::Expires => Some(2),
             _ => None,
         }
     }
 
-    /// Direction on first click: newest/largest first for When, Deleted and
-    /// Size; soonest first for Expires; A→Z (or meaning/folder order) for text
-    /// columns.
+    /// Direction on first click: newest/largest first for When, Deleted,
+    /// Attempts and Size; soonest first for Expires; A→Z (or meaning/folder
+    /// order) for text columns.
     fn default_descending(self) -> bool {
-        matches!(self, Column::When | Column::Deleted | Column::Size)
+        matches!(
+            self,
+            Column::When | Column::Deleted | Column::Attempts | Column::Size
+        )
     }
 
     fn from_config_name(name: &str) -> Option<Self> {
@@ -116,6 +123,7 @@ impl Column {
             "kind" => Some(Column::Kind),
             "folder" => Some(Column::Folder),
             "when" => Some(Column::When),
+            "attempts" => Some(Column::Attempts),
             "size" => Some(Column::Size),
             _ => None,
         }
@@ -129,7 +137,7 @@ pub(super) fn columns(show_folder: bool) -> Vec<Column> {
     if show_folder {
         columns.push(Column::Folder);
     }
-    columns.extend([Column::When, Column::Size]);
+    columns.extend([Column::When, Column::Attempts, Column::Size]);
     columns
 }
 
@@ -217,6 +225,8 @@ impl Sort {
             (Column::Folder, true) => "folder.desc",
             (Column::When, false) => "when.asc",
             (Column::When, true) => "when.desc",
+            (Column::Attempts, false) => "attempts.asc",
+            (Column::Attempts, true) => "attempts.desc",
             (Column::Size, false) => "size.asc",
             (Column::Size, true) => "size.desc",
             // Trash sorts aren't persisted to config.
@@ -304,6 +314,7 @@ pub(super) fn compare_natural_ci(mut a: &str, mut b: &str) -> Ordering {
 /// - Kind: manual → quick → auto → safety → incomplete.
 /// - Folder: user's folder order; unfiled last in both directions.
 /// - When: creation time (or ID timestamp); unknown times last in both directions.
+/// - Attempts: numeric quickload count.
 /// - Size: archive size; unknown sizes last in both directions.
 /// - Ties: When (newest first, unknown last), then snapshot ID.
 pub(super) fn compare_rows(sort: Sort, folder_order: &[FolderInfo], a: &Row, b: &Row) -> Ordering {
@@ -341,6 +352,7 @@ pub(super) fn compare_rows(sort: Sort, folder_order: &[FolderInfo], a: &Row, b: 
             (None, Some(_)) => Ordering::Greater,
             (None, None) => Ordering::Equal,
         },
+        Column::Attempts => orient(a.snapshot.attempts.cmp(&b.snapshot.attempts)),
         Column::Size => match (a.snapshot.archive_size, b.snapshot.archive_size) {
             (Some(asize), Some(bsize)) => orient(asize.cmp(&bsize)),
             (Some(_), None) => Ordering::Less,
@@ -687,6 +699,15 @@ pub(super) fn unlabelled_title(
         }
         Some(at) => format!("{kind} · {}", at.format("%-d %b %H:%M")),
         None => kind.to_owned(),
+    }
+}
+
+/// The Attempts cell: blank at 0, otherwise the numeric count.
+pub(super) fn attempts_label(attempts: u32) -> String {
+    if attempts == 0 {
+        String::new()
+    } else {
+        attempts.to_string()
     }
 }
 
@@ -1248,6 +1269,7 @@ impl TableCore<'_> {
                 },
                 // Absolute on hover, always.
                 Column::When => (when.clone(), Some(absolute_when(snapshot)), tokens.body),
+                Column::Attempts => (attempts_label(snapshot.attempts), None, tokens.dim),
                 Column::Size => (size_label(snapshot.archive_size), None, tokens.dim),
                 Column::Deleted => (
                     deleted_text.clone(),
@@ -1564,6 +1586,14 @@ fn row_description(row: &Row, when: &str) -> String {
         parts.push(folder.clone());
     }
     parts.push(when.to_owned());
+    if snapshot.attempts > 0 {
+        let unit = if snapshot.attempts == 1 {
+            "attempt"
+        } else {
+            "attempts"
+        };
+        parts.push(format!("{} {unit}", snapshot.attempts));
+    }
     match row.marker {
         Marker::QuickSlot => parts.push("quick slot".to_owned()),
         Marker::GhostQuickSlot => parts.push("former quick slot".to_owned()),
@@ -1710,6 +1740,13 @@ mod tests {
         assert_eq!(size_label(Some(1536)), "1.5 KB");
         assert_eq!(size_label(Some(48 * 1024)), "48 KB");
         assert_eq!(size_label(Some(12 * 1024 * 1024 / 10)), "1.2 MB");
+    }
+
+    #[test]
+    fn attempts_cell_is_blank_at_zero_and_numeric_above() {
+        assert_eq!(attempts_label(0), "");
+        assert_eq!(attempts_label(1), "1");
+        assert_eq!(attempts_label(18), "18");
     }
 
     #[test]
@@ -1996,12 +2033,64 @@ mod tests {
     }
 
     #[test]
+    fn attempts_sort_defaults_largest_first_and_breaks_ties() {
+        let mut zero_newer = quick("20261212T120000.000Z");
+        zero_newer.attempts = 0;
+        let mut zero_older = quick("20261210T080000.000Z");
+        zero_older.attempts = 0;
+        let mut two = quick("20261210T100000.000Z");
+        two.attempts = 2;
+        let mut ten = quick("20261210T090000.000Z");
+        ten.attempts = 10;
+        let snapshots = [zero_older, two, ten, zero_newer];
+
+        let desc: Vec<_> = rows(
+            &snapshots,
+            QuickSlotState::default(),
+            Sort::default_for(Column::Attempts),
+            &[],
+        )
+        .iter()
+        .map(|row| row.snapshot.id.as_str())
+        .collect();
+        assert_eq!(
+            desc,
+            [
+                "ds3/20261210T090000.000Z", // 10
+                "ds3/20261210T100000.000Z", // 2
+                "ds3/20261212T120000.000Z", // 0 (newer)
+                "ds3/20261210T080000.000Z", // 0 (older)
+            ]
+        );
+
+        let asc: Vec<_> = rows(
+            &snapshots,
+            QuickSlotState::default(),
+            Sort::default_for(Column::Attempts).toggle(Column::Attempts),
+            &[],
+        )
+        .iter()
+        .map(|row| row.snapshot.id.as_str())
+        .collect();
+        assert_eq!(
+            asc,
+            [
+                "ds3/20261212T120000.000Z", // 0 (newer)
+                "ds3/20261210T080000.000Z", // 0 (older)
+                "ds3/20261210T100000.000Z", // 2
+                "ds3/20261210T090000.000Z", // 10
+            ]
+        );
+    }
+
+    #[test]
     fn sort_config_round_trips_and_unknown_values_fall_back_to_when_desc() {
         for column in [
             Column::Label,
             Column::Kind,
             Column::Folder,
             Column::When,
+            Column::Attempts,
             Column::Size,
         ] {
             for descending in [false, true] {
@@ -2009,14 +2098,7 @@ mod tests {
                 assert_eq!(Sort::from_config(sort.as_config()), sort);
             }
         }
-        for unknown in [
-            "",
-            "when",
-            "location.asc",
-            "attempts.desc",
-            "label.up",
-            "nope",
-        ] {
+        for unknown in ["", "when", "location.asc", "label.up", "nope"] {
             assert_eq!(Sort::from_config(unknown), Sort::default(), "{unknown}");
         }
     }
@@ -2043,6 +2125,13 @@ mod tests {
             by_label.toggle(Column::Label),
             Sort {
                 column: Column::Label,
+                descending: true,
+            }
+        );
+        assert_eq!(
+            by_label.toggle(Column::Attempts),
+            Sort {
+                column: Column::Attempts,
                 descending: true,
             }
         );
@@ -2182,7 +2271,7 @@ mod tests {
     }
 
     #[test]
-    fn columns_line_up_and_narrow_tables_drop_size_then_folder() {
+    fn columns_line_up_and_narrow_tables_drop_size_attempts_then_folder() {
         let all = columns(true);
         assert_eq!(
             all,
@@ -2191,6 +2280,7 @@ mod tests {
                 Column::Kind,
                 Column::Folder,
                 Column::When,
+                Column::Attempts,
                 Column::Size
             ]
         );
@@ -2212,8 +2302,19 @@ mod tests {
             let shown: Vec<_> = layout.cells.into_iter().map(|(column, _)| column).collect();
             (shown, label)
         };
+        let (shown, label) = dropped(580.0);
+        assert!(
+            !shown.contains(&Column::Size)
+                && shown.contains(&Column::Attempts)
+                && shown.contains(&Column::Folder)
+        );
+        assert!(label >= MIN_LABEL);
         let (shown, label) = dropped(520.0);
-        assert!(!shown.contains(&Column::Size) && shown.contains(&Column::Folder));
+        assert!(
+            !shown.contains(&Column::Size)
+                && !shown.contains(&Column::Attempts)
+                && shown.contains(&Column::Folder)
+        );
         assert!(label >= MIN_LABEL);
         let (shown, _) = dropped(420.0);
         assert_eq!(shown, [Column::Label, Column::Kind, Column::When]);

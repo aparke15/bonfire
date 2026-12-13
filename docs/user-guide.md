@@ -61,19 +61,19 @@ FromSoft games read your save when you continue from the title screen, and write
 
 The timing matters at step 3. The game reads the save when you continue, and writes its own state back soon after. In Elden Ring, a quickload made at the title screen counts as long as it lands before the "updating save data" message that appears after the online login prompt. If you quickload while in the game, the game will overwrite it.
 
-The checkpoint card at the top of the game view shows what **Quickload** will restore — your **quick slot** — with **Quicksave** and **Quickload** buttons that display your configured hotkey keycaps whenever hotkeys currently route to that game. Click the card's headline to select and scroll to that snapshot in the list. The app switches to **All snapshots** if the current folder hides the snapshot and enables its kind if a kind filter hides it. While the game is running, the card's border glows and shows a dismissible title-screen reminder. The border flashes when a quicksave or quickload lands from the card, a hotkey or the tray. When your Steam client has cached library hero art for the game, the card shows it behind a theme-matched scrim.
+The checkpoint card at the top of the game view shows what **Quickload** will restore — your **quick slot** — with **Quicksave** and **Quickload** buttons that display your configured hotkey keycaps whenever hotkeys currently route to that game. Click the card's headline to select and scroll to that snapshot in the list. The app switches to **All snapshots** if the current folder hides the snapshot and enables its kind if a kind filter hides it. While the game is running, the card's border glows and shows a dismissible title-screen reminder. The border flashes when a quicksave or quickload lands from the card, a hotkey or the tray. When your Steam client has cached library hero art for the game, the card shows it behind a theme-matched scrim. After you quickload a checkpoint, the card also shows **attempt *n*** (hidden at 0); turn off **Show attempt count** under **Settings → Practice & hotkeys** to hide it on the card.
 
 Quicksaves rotate: the app keeps the last 10 per game by default. Use **Older**, **Newer** and **Newest** on the checkpoint card to step the quick slot through your quicksaves in time order, or click the space to the left of any snapshot in the list (including manual snapshots) to make it the quick slot until you quicksave again. A small marker in the game's own style marks the current quick slot: a flame on a coiled stem (Dark Souls), a point of light (Elden Ring, Nightreign), a carved idol (Sekiro), a lantern (Lies of P), a diamond (Armored Core VI) or a plain flame for any other game.
 
 ### The details panel
 
-Click a snapshot to open its details on the right: its label, kind and time, folder, Steam account, notes, any warnings, whether its archive matches its checksum, and its files. Click the label to rename it; press **Enter** or click elsewhere to save, **Esc** to cancel, and clear it to remove the label. **Make quick slot**, **Restore…** and **⋯** (the snapshot menu) are at the bottom. Press **Esc** or the **✕** to close the panel; click the snapshot again to reopen it. In a narrow window, the details float over the list instead.
+Click a snapshot to open its details on the right: its label, kind and time, folder, attempts (when above 0), Steam account, notes, any warnings, whether its archive matches its checksum, and its files. Click the label to rename it; press **Enter** or click elsewhere to save, **Esc** to cancel, and clear it to remove the label. **Make quick slot**, **Restore…** and **⋯** (the snapshot menu) are at the bottom. Press **Esc** or the **✕** to close the panel; click the snapshot again to reopen it. In a narrow window, the details float over the list instead.
 
 The archive is checked when the panel shows a snapshot, and again before a restore, not every time you click a row, so moving quickly through the list stays quick.
 
 ### Sorting and filtering snapshots
 
-- **Sort any column**: click a column header (**Label**, **Kind**, **Folder**, **When**, or **Size**) to sort the table, and click again to reverse. **When** starts newest first, **Size** starts largest first, and text columns start A→Z (labels use natural order so "Attempt 2" comes before "Attempt 10", unlabelled snapshots stay last, and folders follow your folder order with Unfiled last). Your sort order is saved separately for each game in `config.toml` under `[app.snapshot_sort]`, and selection follows the snapshot you picked.
+- **Sort any column**: click a column header (**Label**, **Kind**, **Folder**, **When**, **Attempts**, or **Size**) to sort the table, and click again to reverse. **When** starts newest first, **Attempts** and **Size** start largest first, and text columns start A→Z (labels use natural order so "Attempt 2" comes before "Attempt 10", unlabelled snapshots stay last, and folders follow your folder order with Unfiled last). Your sort order is saved separately for each game in `config.toml` under `[app.snapshot_sort]`, and selection follows the snapshot you picked.
 - **Filter by kind**: open the **Kinds ▾** popover to show or hide **Manual**, **Quick**, **Auto**, and **Safety** snapshots (safety snapshots are hidden by default; incomplete snapshots always stay visible). Your choice is saved across launches.
 - **Filter by text**: press **Ctrl+F** (or click the **Filter…** field) to match snapshots by label, folder, kind, or date. Press **Esc** or click **Clear filter** in the footer (**Showing N of M · Clear filter**) to show everything again. Counts in the navigator always stay unfiltered.
 
@@ -85,6 +85,7 @@ Right-click a snapshot (which also selects it), click the **⋯** at the end of 
 - **Restore…**: selects it and opens the [Restore dialog](#backups-and-restores).
 - **Rename**: edits its label in the details panel.
 - **Move to**: **Unfiled**, any folder (the current one is ticked), or **New folder…**, which creates a folder and moves the snapshot into it.
+- **Reset attempts**: sets a snapshot's quickload attempt count back to 0, with an 8-second **Undo** toast (**Ctrl+Z**). Disabled when the count is already 0.
 - **Copy a character from this…** (Elden Ring): opens **Characters** with this snapshot to copy from.
 - **Copy snapshot ID**, for `savectl`.
 - **Show in file manager**: opens the snapshot's folder on disk.
@@ -96,7 +97,9 @@ Every quickload first keeps the save it replaces as a *safety* snapshot, unless 
 
 ## Backups and restores
 
-- **Back up now** makes a manual snapshot, with an optional label such as "before Margit". Manual snapshots are never deleted automatically.
+- Click **+ Back up** above the snapshot table to make a manual snapshot in the folder you're viewing. From **All snapshots**, **Unfiled** or **Trash**, it goes to **Unfiled**. Manual snapshots are never deleted automatically.
+- Click the arrow next to **+ Back up**, or press **Ctrl+B** when you're outside a text field, menu or dialog, to add a label, choose a different folder or enter an in-game location. You can also choose a location from the ones already saved for the game. Press **Enter** or click **Back up** to save, or **Esc** to cancel.
+- The new snapshot is selected when it's visible. If the current view or filters hide it, click **Show snapshot** in the toast to see it.
 - Turn on **Auto-backup** in the game header to snapshot the save whenever it changes and once more when the game exits, as long as the app is running. It skips saves that are already stored. The last 20 per game are kept.
 - **Restore** a snapshot with **Restore…** in its details or its menu. The Restore dialog checks the snapshot, then lists where it goes, the files it will write and anything to watch out for. Tick **Replace my current save with this snapshot** and choose **Restore**; **Enter** never confirms it. While the game is running, a restore is refused unless you tick that the game is at the title screen; the same timing as quickload applies. Changing the Steam account closes the dialog, since the plan was for the other account.
 
@@ -109,7 +112,7 @@ How many quick, auto and safety snapshots to keep is in **Settings** (0 keeps al
 Folders group a game's snapshots, for example "Bosses", "Any%" or "Co-op". The **Folders** section in the navigator shows **All snapshots**, **Unfiled**, the selected game's folders and **Trash**, each with a count. Kind filters leave these counts as they are.
 
 - Click the folder-plus button beside **Folders** or press **Ctrl+Shift+N**, enter a name, then choose **Create**. If the folder already exists, choose **Open** to go to it.
-- Click a folder to see only its snapshots. **Back up now** while viewing a folder puts the new snapshot into it. **Unfiled** shows snapshots in no folder, and **All snapshots** shows every snapshot outside the Trash.
+- Click a folder to see only its snapshots. **+ Back up** while viewing a folder puts the new snapshot into it. **Unfiled** shows snapshots in no folder, and **All snapshots** shows every snapshot outside the Trash.
 - To move a snapshot, use **Move to** in its [menu](#the-snapshot-menu), which is also under **⋯** in its details. **Move to ▸ New folder…** creates a folder and moves the snapshot into it in one go.
 - Right-click a folder in the navigator and choose **Rename…** or **Remove…**. If you enter the name of another folder, choose **Merge** to combine them. Removing a folder keeps its snapshots under **Unfiled**.
 

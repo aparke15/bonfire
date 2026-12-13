@@ -5,11 +5,13 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 ## [Unreleased]
 
 ### Added
+- The game header's **⋯** menu opens the game's save or backup folder, copies the save path and lets you choose a Steam account.
 - Attempt counts on snapshots: each successful quickload increments `attempts` in the restored snapshot's metadata (surviving restarts, switching the quick slot, and Trash round trips), with a core operation to set or reset the count and display in `savectl` (`quickload`, `show-snapshot`, `list-snapshots`, `quick`).
 - Steam library hero art behind the checkpoint card, using only images your Steam client has already cached on disk (including custom grid heroes) under a theme-matched scrim. Toggle **Show game art** under **Settings → Appearance** (on by default).
 - A menu for each snapshot: right-click it, click its **⋯**, or press Shift+F10 / the Menu key on the selected one. It has **Make quick slot**, **Restore…**, **Rename**, **Move to** (including **New folder…**, which creates a folder and moves the snapshot into it), **Copy a character from this…** for games with Characters, **Copy snapshot ID**, **Show in file manager** and **Delete**. Incomplete snapshots offer only Copy snapshot ID, Show in file manager and Delete, and items that change something wait while another change is running.
 
 ### Changed
+- The game header shows when the game is running and has toggle chips for **Auto-backup** and **Hotkey target**. The save path shares a line with the Steam account picker when it is shown.
 - The left navigator replaces the top bar and folder toolbar. It shows one row per game with status icons, plus the selected game's folders, snapshot counts and Trash. Right-click a folder to rename or remove it. Refresh and Settings are in the navigator footer.
 - The quick slot marker now suggests the game's rest point: a flame on a coiled stem for the Dark Souls games, a point of light for Elden Ring and Nightreign, a carved idol for Sekiro, a lantern for Lies of P and a diamond for Armored Core VI. The details panel shows it on the quick slot too.
 - Create folders with the folder-plus button or Ctrl+Shift+N. Folder dialogs show when a name already exists and ask you to confirm before merging or removing a folder.

@@ -35,7 +35,9 @@ The app finds your Steam libraries and lists the supported games you have instal
 
 Use **Refresh** at the bottom of the navigator to scan again. Open **Settings** with the gear or **Ctrl+,**. Click the gear again, press **Esc**, or click **✕** to close Settings.
 
-If you use more than one Steam account on this computer, pick the account in the game's header; backups and quickloads then use that account's saves. The choice is saved in `config.toml` under `[steam_ids]`, so `savectl` uses the same account.
+The game header shows the save path and marks a running game with a **Running** chip and a green dot. Open the header's **⋯** menu to open the game's save or backup folder in your file manager, copy the save path or choose a **Steam account**.
+
+If several Steam accounts have saves for the game or you've already chosen an account, the picker is also next to the save path. Backups and quickloads use the chosen account's saves. The choice is saved in `config.toml` under `[steam_ids]`, so `savectl` uses the same account.
 
 Your snapshots are kept in:
 
@@ -83,7 +85,7 @@ Every quickload first keeps the save it replaces as a *safety* snapshot, unless 
 ## Backups and restores
 
 - **Back up now** makes a manual snapshot, with an optional label such as "before Margit". Manual snapshots are never deleted automatically.
-- **Auto-backup** (a switch per game) snapshots the save whenever it changes, and once more when the game exits, as long as the app is running. It skips saves that are already stored. The last 20 per game are kept.
+- Turn on **Auto-backup** in the game header to snapshot the save whenever it changes and once more when the game exits, as long as the app is running. It skips saves that are already stored. The last 20 per game are kept.
 - **Restore** a snapshot by selecting it and choosing **Preview restore**. The preview lists the files it will write and anything to watch out for. Tick the confirmation and choose **Restore**. While the game is running, a restore is refused unless you tick that the game is at the title screen; the same timing as quickload applies.
 
 Only the save files are restored. Anything else in the save folder, such as Steam's `steam_autocloud.vdf` or graphics settings, is left as it is.
@@ -128,7 +130,7 @@ From the command line: `savectl characters elden-ring` lists the slots, and `sav
 
 The defaults are **F5** for quicksave and **F9** for quickload. Change them in **Settings** using names like `F6`, `Ctrl+F9` or `Alt+Shift+KeyQ`.
 
-Hotkeys act on the supported game that's running. If none is running, or several are, they act on the game you marked **Hotkey target**. The hotkey pill at the left of the status bar shows which game the keys will act on. Hover over it for registration details.
+Hotkeys act on the only supported game that's running. Use **Hotkey target** in the game header to choose where they go when none is running. When several games are running, the target must be one of them. The hotkey pill at the left of the status bar shows which game the keys will act on. Hover over it for registration details.
 
 While the app runs it takes these keys for itself, so other programs won't see them. Pick keys your game and other software don't need.
 

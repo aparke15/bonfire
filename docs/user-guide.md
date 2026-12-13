@@ -119,9 +119,9 @@ Filed snapshots are never rotated out, so a quicksave you move into a folder sta
 
 **Delete** in a snapshot's menu moves it straight to the game's **Trash** without asking for confirmation, and shows a toast with **Undo** for 8 seconds (or press **Ctrl+Z** while the toast is visible). Moving or renaming a snapshot also shows an 8-second **Undo** toast that puts it back in its previous folder or restores its previous label.
 
-To restore a deleted snapshot later, choose **Trash** in the navigator, select the snapshot and choose **Restore from trash** to put it back exactly as it was. Snapshots stay in the trash for 30 days by default. Change the retention under **Settings → Trash**, where 0 keeps them until you empty the trash. **Delete for good** and **Empty trash** remove snapshots sooner, after you tick that you understand it can't be undone.
+To restore a deleted snapshot later, choose **Trash** in the navigator. The Trash uses the same table with **Label**, **Kind**, **Deleted**, **Expires** and **Size** columns (sorted by newest deleted first; click any header to re-sort for the session). Right-click a row or click its **⋯** to choose **Restore from Trash** (putting it back as it was) or **Delete for good…**. Snapshots stay in the trash for 30 days by default; change the retention under **Settings → Trash**, where 0 keeps them until you delete them for good. Use **Empty trash…** in the toolbar to remove everything in the Trash at once. Both **Delete for good…** and **Empty trash…** open a confirmation dialog where you tick that you understand it can't be undone; **Enter** never confirms them.
 
-Deleting the quick slot makes quickload fall back to the newest remaining quicksave, and the toast names what quickload now restores (or says no quick slot is left). Choosing **Undo** restores the snapshot from the Trash and makes it the quick slot again.
+Deleting the quick slot makes quickload fall back to the newest remaining quicksave, and the toast names what quickload now restores (or says no quick slot is left). Choosing **Undo** restores the snapshot from the Trash and makes it the quick slot again. A snapshot that was the quick slot when you deleted it shows a dimmed quick-slot marker in the Trash during that session.
 
 ## Moving characters (Elden Ring)
 

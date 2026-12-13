@@ -470,6 +470,7 @@ fn run(cli: Cli) -> Result<()> {
                 return print_json(&result);
             }
             print_restore(&result.restore);
+            println!("attempt {}", result.attempts);
         }
         Cmd::Quick {
             game_slug,
@@ -856,6 +857,9 @@ fn run(cli: Cli) -> Result<()> {
                 if let Some(location) = &metadata.location {
                     println!("location: {location}");
                 }
+                if metadata.attempts > 0 {
+                    println!("attempts: {}", metadata.attempts);
+                }
                 if let Some(notes) = &metadata.notes {
                     println!("notes: {notes}");
                 }
@@ -1109,7 +1113,12 @@ fn print_snapshot_line(snapshot: &SnapshotSummary) {
         .as_deref()
         .map(|location| format!("  @ {location}"))
         .unwrap_or_default();
-    println!("{}  {kind}{label}{folder}{location}", snapshot.id);
+    let attempts = match snapshot.attempts {
+        0 => String::new(),
+        1 => "  (1 attempt)".to_string(),
+        n => format!("  ({n} attempts)"),
+    };
+    println!("{}  {kind}{label}{folder}{location}{attempts}", snapshot.id);
     if !snapshot.warnings.is_empty() {
         println!("  warnings: {:?}", snapshot.warnings);
     }

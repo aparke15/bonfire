@@ -1,25 +1,26 @@
 //! The window.
 
+pub use crate::app_config::KindFilter;
 use crate::{
     Shared, WindowCommand,
     app_config::{self, AppSettings},
     hotkeys::Hotkeys,
     hub::{Hub, HubCommand, LogLevel},
-    jobs::{Done, Job, Jobs, PlanKey},
+    jobs::{Done, Job, Jobs},
     theme::{self, ThemeColors},
     theme_settings::ThemeSettings,
 };
 use eframe::egui;
 use savecore::{
     config::ConfigDocument,
-    snapshot::SnapshotKind,
     types::{
         CharactersResult, DetectGame, EffectiveSettingsResult, ListFoldersResult, QuickSlotsResult,
-        RestorePlanResult, ShowSnapshotResult, SnapshotFilter, SnapshotSummary, TrashEntry,
+        ShowSnapshotResult, SnapshotFilter, SnapshotSummary, TrashEntry,
     },
 };
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
     rc::Rc,
     sync::{atomic::Ordering, mpsc::Receiver, mpsc::Sender},
     time::{Duration, Instant},
@@ -33,10 +34,12 @@ mod format;
 mod game;
 mod log;
 mod navigator;
+mod restore;
 mod settings;
 mod snapshot_menu;
 mod snapshot_table;
 mod snapshots;
+mod toasts;
 mod trash;
 
 pub struct AppDeps {
@@ -52,50 +55,6 @@ pub struct AppDeps {
 enum View {
     Game,
     Settings,
-}
-
-/// Which snapshot kinds the browser shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KindFilter {
-    pub manual: bool,
-    pub quick: bool,
-    pub auto: bool,
-    pub safety: bool,
-}
-
-impl Default for KindFilter {
-    fn default() -> Self {
-        Self {
-            manual: true,
-            quick: true,
-            auto: true,
-            safety: false,
-        }
-    }
-}
-
-impl KindFilter {
-    pub fn shows(&self, snapshot: &SnapshotSummary) -> bool {
-        match snapshot.kind {
-            Some(SnapshotKind::Manual) => self.manual,
-            Some(SnapshotKind::Quick) => self.quick,
-            Some(SnapshotKind::Auto) => self.auto,
-            Some(SnapshotKind::Safety) => self.safety,
-            // Incomplete or unreadable snapshots always show, with a warning.
-            None => true,
-        }
-    }
-
-    /// Enables the kind of `snapshot` if the filter currently hides it.
-    pub fn ensure_shows(&mut self, snapshot: &SnapshotSummary) {
-        match snapshot.kind {
-            Some(SnapshotKind::Manual) => self.manual = true,
-            Some(SnapshotKind::Quick) => self.quick = true,
-            Some(SnapshotKind::Auto) => self.auto = true,
-            Some(SnapshotKind::Safety) => self.safety = true,
-            None => {}
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -141,13 +100,6 @@ impl FolderView {
     }
 }
 
-/// The restore preview the user is looking at.
-struct Preview {
-    key: PlanKey,
-    plan: RestorePlanResult,
-    confirmed: bool,
-}
-
 pub struct SaveUiApp {
     deps: AppDeps,
     jobs: Jobs,
@@ -166,21 +118,31 @@ pub struct SaveUiApp {
     /// card's headline. The snapshot table consumes it.
     pub(super) pending_reveal: Option<String>,
     filter: KindFilter,
+    text_filter: String,
+    focus_filter: bool,
+    snapshot_sort: BTreeMap<String, snapshot_table::Sort>,
     folder_view: FolderView,
     folders: Option<ListFoldersResult>,
     trash: Vec<TrashEntry>,
     selected_trash: Option<String>,
     dialog: Option<dialogs::Dialog>,
+    /// The Restore dialog, open over everything else.
+    restore: Option<restore::RestoreDialog>,
+    /// The newest plan the Restore dialog asked for.
+    plan_request: u64,
     /// "Delete for good" was ticked for the selected trash entry, or for
     /// emptying the trash.
     confirm_forever: bool,
     selected_snapshot: Option<String>,
+    /// The details panel is open (while a snapshot is selected).
+    details_open: bool,
     details: Option<ShowSnapshotResult>,
+    /// Which details answers are still wanted, and the one archive hash.
+    inspector: details::Inspector,
     label_edit: String,
-    /// Rename was chosen: focus the label field once the details load.
+    /// Rename was chosen: focus the details panel's label field.
     focus_label: bool,
     backup_label: String,
-    preview: Option<Preview>,
     settings_form: Option<settings::SettingsForm>,
     theme_settings: ThemeSettings,
     /// The theme on the window; `Some(None)` is **System**.
@@ -191,6 +153,7 @@ pub struct SaveUiApp {
     seen_quick_seq: u64,
     /// Active checkpoint-card flash `(game_slug, landed_at)`.
     card_flash: Option<(String, Instant)>,
+    toasts: toasts::Toasts,
     game_art: crate::game_art::GameArtCache,
     #[cfg(windows)]
     _tray: Option<tray_icon::TrayIcon>,
@@ -206,7 +169,15 @@ impl SaveUiApp {
             deps.hub.sender(),
             deps.shared.clone(),
         );
-        let active_game = deps.hub.settings.lock().unwrap().active_game.clone();
+        let (active_game, filter, snapshot_sort) = {
+            let settings = deps.hub.settings.lock().unwrap();
+            let sort = settings
+                .snapshot_sort
+                .iter()
+                .map(|(game, raw)| (game.clone(), snapshot_table::Sort::from_config(raw)))
+                .collect();
+            (settings.active_game.clone(), settings.snapshot_kinds, sort)
+        };
         let seen_quick_seq = deps
             .hub
             .state
@@ -233,19 +204,25 @@ impl SaveUiApp {
             quick: None,
             quick_change: Default::default(),
             pending_reveal: None,
-            filter: KindFilter::default(),
+            filter,
+            text_filter: String::new(),
+            focus_filter: false,
+            snapshot_sort,
             folder_view: FolderView::All,
             folders: None,
             trash: Vec::new(),
             selected_trash: None,
             dialog: None,
+            restore: None,
+            plan_request: 0,
             confirm_forever: false,
             selected_snapshot: None,
+            details_open: false,
             details: None,
+            inspector: Default::default(),
             label_edit: String::new(),
             focus_label: false,
             backup_label: String::new(),
-            preview: None,
             settings_form: None,
             theme_settings: ThemeSettings::default(),
             shown_theme: None,
@@ -254,6 +231,7 @@ impl SaveUiApp {
             seen_changes: 0,
             seen_quick_seq,
             card_flash: None,
+            toasts: toasts::Toasts::default(),
             game_art: crate::game_art::GameArtCache::new(shared_for_art),
             #[cfg(windows)]
             _tray: tray,
@@ -284,8 +262,8 @@ impl SaveUiApp {
             .and_then(|mut doc| app_config::set_steam_account(&mut doc, game, steam_id64));
         match result {
             Ok(()) => {
-                // A preview was planned for the old account.
-                self.preview = None;
+                // A restore was planned for the old account.
+                self.invalidate_restore_plan();
                 self.deps.hub.send(HubCommand::ReloadSettings);
                 self.reload_snapshots();
                 if self.tab == GameTab::Characters {
@@ -315,8 +293,10 @@ impl SaveUiApp {
         self.folders = None;
         self.trash.clear();
         self.folder_view = FolderView::All;
+        self.text_filter.clear();
         self.selected_trash = None;
         self.dialog = None;
+        self.restore = None;
         self.confirm_forever = false;
         self.characters = CharactersTab::default();
         if self.tab == GameTab::Characters {
@@ -327,17 +307,32 @@ impl SaveUiApp {
         self.reload_snapshots();
     }
 
+    /// Selects a snapshot (opening the details panel) or none. Only its
+    /// metadata is read: the panel verifies the archive once it shows it.
     fn select_snapshot(&mut self, id: Option<String>) {
         if self.selected_snapshot == id {
             return;
         }
         self.selected_snapshot = id.clone();
+        self.details_open = id.is_some();
         self.details = None;
-        self.preview = None;
         self.label_edit.clear();
-        if let Some(id) = id {
-            self.jobs.spawn(Job::Details { id });
+        self.focus_label = false;
+        if self
+            .restore
+            .as_ref()
+            .is_some_and(|dialog| !dialog.restoring() && Some(dialog.snapshot()) != id.as_deref())
+        {
+            self.restore = None;
         }
+        if let Some(job) = self.inspector.select(id.as_deref()) {
+            self.jobs.spawn(job);
+        }
+    }
+
+    /// A dialog is open, so the window's own keys wait.
+    fn modal_open(&self) -> bool {
+        self.dialog.is_some() || self.restore.is_some()
     }
 
     /// Selects `id` and asks the snapshot table/list to scroll it into view,
@@ -350,7 +345,21 @@ impl SaveUiApp {
                 self.folder_view = FolderView::All;
                 self.confirm_forever = false;
             }
+            let before = self.filter;
             self.filter.ensure_shows(&snapshot);
+            if self.filter != before {
+                self.save_kind_filter();
+            }
+            if !self.text_filter.trim().is_empty()
+                && !snapshot_table::matches_text_filter(
+                    &snapshot,
+                    snapshot_table::local_created(&snapshot),
+                    chrono::Local::now().naive_local(),
+                    &self.text_filter,
+                )
+            {
+                self.text_filter.clear();
+            }
         } else if self.folder_view == FolderView::Trash {
             self.folder_view = FolderView::All;
             self.confirm_forever = false;
@@ -501,6 +510,7 @@ impl SaveUiApp {
                     if !selected_is_known {
                         self.selected_game = None;
                         self.dialog = None;
+                        self.restore = None;
                         if let Some(first) = self.games.first().map(|game| game.slug.clone()) {
                             self.select_game(first);
                         }
@@ -550,15 +560,21 @@ impl SaveUiApp {
                         Err(error) => self.log_error(error),
                     }
                 }
-                Done::Details { id, result } => {
-                    if self.selected_snapshot.as_deref() != Some(&id) {
+                Done::Details {
+                    id,
+                    request,
+                    verify,
+                    result,
+                } => {
+                    let (current, next) = self.inspector.finish(request, verify);
+                    if let Some(job) = next {
+                        self.jobs.spawn(job);
+                    }
+                    if !current || self.selected_snapshot.as_deref() != Some(&id) {
                         continue;
                     }
                     match result {
-                        Ok(details) => {
-                            self.label_edit = details.snapshot.label.clone().unwrap_or_default();
-                            self.details = Some(details);
-                        }
+                        Ok(details) => self.details = Some(details),
                         Err(error) => self.log_error(error),
                     }
                 }
@@ -614,75 +630,18 @@ impl SaveUiApp {
                     }
                     Err(error) => self.log_error(format!("copying the character failed: {error}")),
                 },
-                Done::Plan { key, result } => {
-                    if self.selected_snapshot.as_deref() != Some(&key.snapshot) {
-                        continue;
-                    }
-                    match result {
-                        Ok(plan) => {
-                            self.preview = Some(Preview {
-                                key,
-                                plan,
-                                confirmed: false,
-                            })
-                        }
-                        Err(error) => self.log_error(error),
-                    }
-                }
-                Done::Restore { key, result } => match result {
-                    Ok(result) => {
-                        let mut message = format!("Restored {} into {}", key.snapshot, key.game);
-                        if let Some(id) = result.safety_backup.and_then(|backup| backup.snapshot_id)
-                        {
-                            message.push_str(&format!("; previous save kept as {id}"));
-                        }
-                        self.deps.hub.log(LogLevel::Info, message);
-                        self.preview = None;
-                        self.reload_snapshots();
-                    }
-                    Err(error) => {
-                        self.log_error(format!("restore failed: {error}"));
-                        self.preview = None;
-                    }
-                },
-                Done::Label { id, result } => match result {
-                    Ok(_) => {
-                        self.deps
-                            .hub
-                            .log(LogLevel::Info, format!("Label saved for {id}"));
-                        self.reload_snapshots();
-                    }
-                    Err(error) => self.log_error(error),
-                },
+                Done::Plan {
+                    key,
+                    request,
+                    result,
+                } => self.finish_plan(key, request, result),
+                Done::Restore { key, result } => self.finish_restore(key, result),
+                Done::Label { id, result } => self.finish_label(&id, result),
                 Done::SelectQuick {
                     game,
                     selection,
                     result,
-                } => {
-                    self.quick_change.finish(&game, &selection);
-                    match result {
-                        Ok(quick) => {
-                            if self.selected_game.as_deref() == Some(&game) {
-                                let restores = quick.current.as_ref().map(|id| {
-                                    self.snapshots
-                                        .iter()
-                                        .find(|snapshot| &snapshot.id == id)
-                                        .map_or_else(|| id.clone(), format::snapshot_name)
-                                });
-                                if let Some(restores) = restores {
-                                    self.deps.hub.log(
-                                        LogLevel::Info,
-                                        format!("Quickload now restores {restores}"),
-                                    );
-                                }
-                                self.quick = Some(quick);
-                            }
-                        }
-                        Err(error) => {
-                            self.log_error(format!("couldn't change the quick slot: {error}"))
-                        }
-                    }
-                }
+                } => self.finish_select_quick(&game, &selection, result),
             }
         }
     }
@@ -722,7 +681,7 @@ impl eframe::App for SaveUiApp {
             .as_ref()
             .is_some_and(settings::SettingsForm::is_recording);
         self.folder_shortcut(ctx);
-        if self.dialog.is_none()
+        if !self.modal_open()
             && !recording_hotkey
             && !self.theme_settings.building()
             && !ctx.egui_wants_keyboard_input()
@@ -743,11 +702,14 @@ impl eframe::App for SaveUiApp {
             .default_size(220.0)
             .size_range(160.0..=320.0)
             .show(root, |ui| self.navigator(ui));
+        self.details_panel(root);
         egui::CentralPanel::default().show(root, |ui| match self.view {
             View::Game => self.game_view(ui),
             View::Settings => self.settings_view(ui),
         });
         self.show_folder_dialog(root.ctx());
+        self.show_restore_dialog(root.ctx());
+        self.show_toasts(root.ctx());
     }
 }
 
@@ -764,7 +726,7 @@ fn follow_system_theme(ctx: &egui::Context, shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use savecore::types::SnapshotIntegrity;
+    use savecore::{snapshot::SnapshotKind, types::SnapshotIntegrity};
 
     fn summary(kind: Option<SnapshotKind>) -> SnapshotSummary {
         SnapshotSummary {
@@ -776,6 +738,7 @@ mod tests {
             label: None,
             folder: None,
             location: None,
+            attempts: 0,
             steam_id64: None,
             file_count: None,
             archive_size: None,

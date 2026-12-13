@@ -79,7 +79,8 @@ impl SaveUiApp {
                         self.jobs.spawn(Job::Organize {
                             game: game.slug.clone(),
                             action: Organize::RestoreFromTrash {
-                                id: summary.id.clone(),
+                                ids: vec![summary.id.clone()],
+                                restore_quick_slot: None,
                             },
                         });
                     }

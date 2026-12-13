@@ -61,6 +61,9 @@ pub struct SnapshotMetadata {
     /// The free-text in-game location (see [`crate::locations`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
+    /// How many times this snapshot has been quickloaded.
+    #[serde(default)]
+    pub attempts: u32,
     pub steam_id64: Option<String>,
     /// The save directory the files were copied from (informational).
     pub source_path: String,
@@ -158,6 +161,7 @@ pub(crate) fn summarize(
         label: metadata.as_ref().and_then(|meta| meta.label.clone()),
         folder: metadata.as_ref().and_then(|meta| meta.folder.clone()),
         location: metadata.as_ref().and_then(|meta| meta.location.clone()),
+        attempts: metadata.as_ref().map_or(0, |meta| meta.attempts),
         steam_id64: metadata.as_ref().and_then(|meta| meta.steam_id64.clone()),
         file_count: metadata.as_ref().map(|meta| meta.files.len()),
         archive_size,
@@ -309,5 +313,57 @@ mod tests {
         summary_json.as_object_mut().unwrap().remove("location");
         let parsed: SnapshotSummary = serde_json::from_value(summary_json).unwrap();
         assert_eq!(parsed.location, None);
+    }
+
+    #[test]
+    fn metadata_without_attempts_field_defaults_to_zero() {
+        let root = crate::test_support::temp_dir();
+        let dir = root.join("ds3/20261211T100000.000Z");
+        fs::create_dir_all(&dir).unwrap();
+        let archive_path = dir.join(PAYLOAD_FILE);
+        let contents = vec![("DS30000.sl2".to_string(), b"old save".to_vec())];
+        archive::write(&archive_path, &contents).unwrap();
+        let archive_sha256 = archive::sha256_file(&archive_path).unwrap();
+        let file_sha256 = archive::sha256_bytes(b"old save");
+
+        let legacy_json = serde_json::json!({
+            "format_version": FORMAT_VERSION,
+            "game_slug": "ds3",
+            "game_name": "Dark Souls III",
+            "created_at": "2026-12-11T10:00:00.000Z",
+            "kind": "quick",
+            "label": "Before Pontiff",
+            "notes": null,
+            "steam_id64": "76561198000000000",
+            "source_path": "/saves",
+            "files": [
+                {
+                    "path": "DS30000.sl2",
+                    "size": 8,
+                    "sha256": file_sha256,
+                }
+            ],
+            "archive_sha256": archive_sha256,
+            "app_version": "0.1.0-beta.2",
+        });
+        fs::write(
+            dir.join(METADATA_FILE),
+            serde_json::to_vec_pretty(&legacy_json).unwrap(),
+        )
+        .unwrap();
+
+        let (summary, metadata) = summarize(None, &dir);
+        assert!(summary.warnings.is_empty(), "{:?}", summary.warnings);
+        assert_eq!(summary.attempts, 0);
+        let metadata = metadata.expect("legacy metadata should parse");
+        assert_eq!(metadata.attempts, 0);
+
+        let loaded = load(None, &dir).expect("legacy snapshot should load");
+        assert_eq!(loaded.summary.attempts, 0);
+        assert_eq!(loaded.metadata.attempts, 0);
+        assert_eq!(
+            verify(&loaded.dir, &loaded.metadata).unwrap(),
+            SnapshotIntegrity::Verified
+        );
     }
 }

@@ -270,6 +270,7 @@ impl SaveReading<'_> {
             notes: details.notes.filter(|notes| !notes.trim().is_empty()),
             folder,
             location: locations::normalize(details.location.as_deref()),
+            attempts: 0,
             steam_id64: self.source.steam_id64.clone(),
             source_path: self.source.path.clone(),
             files: self.current.files.clone(),

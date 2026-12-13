@@ -15,7 +15,7 @@ use savecore::{
 };
 use std::sync::mpsc::{self, Receiver, Sender};
 
-/// Exactly what a restore preview was computed for. The restore button only
+/// Exactly what a restore plan was computed for. The restore button only
 /// runs a restore with the same key, so what you confirm is what you saw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanKey {
@@ -42,8 +42,13 @@ pub enum Job {
         game: String,
         request: u64,
     },
+    /// Reads a snapshot's metadata, and with `verify` hashes its archive.
+    /// `request` is the selection it was asked for, so answers for an older
+    /// one can be dropped.
     Details {
         id: String,
+        request: u64,
+        verify: bool,
     },
     Backup {
         game: String,
@@ -66,7 +71,12 @@ pub enum Job {
         account_changed: bool,
     },
     CopyCharacter(CopyCharacterRequest),
-    Plan(PlanKey),
+    /// Plans a restore. `request` is the Restore dialog's plan it answers,
+    /// so a plan made before the dialog changed (or closed) is dropped.
+    Plan {
+        key: PlanKey,
+        request: u64,
+    },
     Restore(PlanKey),
     Label {
         id: String,
@@ -95,11 +105,17 @@ pub enum Organize {
         id: String,
         folder: Option<String>,
     },
+    /// Moves each snapshot back to its individual prior folder (for Undo).
+    MoveMany {
+        moves: Vec<(String, Option<String>)>,
+    },
     Delete {
-        id: String,
+        ids: Vec<String>,
     },
     RestoreFromTrash {
-        id: String,
+        ids: Vec<String>,
+        /// If set, re-select this snapshot as the quick slot once restored.
+        restore_quick_slot: Option<String>,
     },
     /// Permanently deletes these trashed snapshots, or (`None`) the game's
     /// whole trash.
@@ -122,6 +138,33 @@ pub enum Organized {
     Folder {
         /// The folder to select, or All snapshots if the folder was removed.
         selected_folder: Option<String>,
+        message: String,
+    },
+    Moved {
+        ids: Vec<String>,
+        /// Canonical target folder returned by the core (`None` = Unfiled).
+        folder: Option<String>,
+        message: String,
+    },
+    MovedBack {
+        moves: Vec<(String, Option<String>)>,
+        /// `Some(folder)` when every snapshot returned to the same folder
+        /// (`None` inside means Unfiled); `None` when they went to mixed folders.
+        uniform_folder: Option<Option<String>>,
+        message: String,
+    },
+    Deleted {
+        ids: Vec<String>,
+        /// The deleted snapshot ID that was the confirmed quick slot, if any.
+        deleted_quick_slot: Option<String>,
+        /// Confirmed quick slot state after deletion, when the quick slot was deleted.
+        quick_after: Option<QuickSlotsResult>,
+        message: String,
+    },
+    RestoredFromTrash {
+        restored: Vec<SnapshotSummary>,
+        /// Re-select this snapshot as the quick slot once restored.
+        restore_quick_slot: Option<String>,
         message: String,
     },
     Snapshot(String),
@@ -150,6 +193,8 @@ pub enum Done {
     },
     Details {
         id: String,
+        request: u64,
+        verify: bool,
         result: Outcome<ShowSnapshotResult>,
     },
     Backup {
@@ -173,6 +218,7 @@ pub enum Done {
     },
     Plan {
         key: PlanKey,
+        request: u64,
         result: Outcome<RestorePlanResult>,
     },
     Restore {
@@ -205,7 +251,7 @@ impl Job {
             | Self::Snapshots { .. }
             | Self::Details { .. }
             | Self::Characters { .. }
-            | Self::Plan(_) => false,
+            | Self::Plan { .. } => false,
         }
     }
 }
@@ -298,9 +344,22 @@ fn run(job: Job, hub: &Hub) -> Done {
             game,
             request,
         },
-        Job::Details { id } => Done::Details {
-            result: ctx.and_then(|ctx| api::show_snapshot(&ctx, &id).map_err(text)),
+        Job::Details {
             id,
+            request,
+            verify,
+        } => Done::Details {
+            result: ctx.and_then(|ctx| {
+                if verify {
+                    api::show_snapshot(&ctx, &id)
+                } else {
+                    api::describe_snapshot(&ctx, &id)
+                }
+                .map_err(text)
+            }),
+            id,
+            request,
+            verify,
         },
         Job::Backup {
             game,
@@ -351,9 +410,10 @@ fn run(job: Job, hub: &Hub) -> Done {
             game: request.game_slug.clone(),
             result: ctx.and_then(|ctx| api::copy_character(&ctx, &request).map_err(text)),
         },
-        Job::Plan(key) => Done::Plan {
+        Job::Plan { key, request } => Done::Plan {
             result: ctx.and_then(|ctx| api::plan_restore(&ctx, &key.request()).map_err(text)),
             key,
+            request,
         },
         Job::Restore(key) => Done::Restore {
             result: ctx
@@ -405,18 +465,88 @@ fn organize(ctx: &Context, game: &str, action: &Organize) -> anyhow::Result<Orga
         }
         Organize::Move { id, folder } => {
             let summary = api::move_snapshot(ctx, id, folder.as_deref())?;
-            Organized::Snapshot(match summary.folder {
+            let message = match &summary.folder {
                 Some(folder) => format!("Moved {id} to \"{folder}\""),
                 None => format!("{id} is no longer in a folder"),
-            })
+            };
+            Organized::Moved {
+                ids: vec![id.clone()],
+                folder: summary.folder,
+                message,
+            }
         }
-        Organize::Delete { id } => {
-            api::delete_snapshot(ctx, id)?;
-            Organized::Snapshot(format!("Moved {id} to the trash"))
+        Organize::MoveMany { moves } => {
+            let mut moved = Vec::with_capacity(moves.len());
+            let mut first_folder: Option<Option<String>> = None;
+            let mut same_folder = true;
+            for (id, folder) in moves {
+                let summary = api::move_snapshot(ctx, id, folder.as_deref())?;
+                match &first_folder {
+                    None => first_folder = Some(summary.folder.clone()),
+                    Some(first) if *first != summary.folder => same_folder = false,
+                    Some(_) => {}
+                }
+                moved.push((id.clone(), summary.folder));
+            }
+            let uniform_folder = same_folder.then_some(first_folder).flatten();
+            let count = moved.len();
+            let message = match (count, &uniform_folder) {
+                (1, Some(Some(folder))) => format!("Moved {} back to \"{folder}\"", moved[0].0),
+                (1, Some(None)) => format!("Moved {} back to Unfiled", moved[0].0),
+                (_, Some(Some(folder))) => format!("Moved {count} snapshots back to \"{folder}\""),
+                (_, Some(None)) => format!("Moved {count} snapshots back to Unfiled"),
+                _ => format!("Moved {count} snapshots back"),
+            };
+            Organized::MovedBack {
+                moves: moved,
+                uniform_folder,
+                message,
+            }
         }
-        Organize::RestoreFromTrash { id } => {
-            api::restore_from_trash(ctx, id)?;
-            Organized::Snapshot(format!("Restored {id} from the trash"))
+        Organize::Delete { ids } => {
+            let quick_before = api::quick_slots(ctx, game)
+                .ok()
+                .and_then(|quick| quick.current);
+            let mut deleted = Vec::with_capacity(ids.len());
+            for id in ids {
+                api::delete_snapshot(ctx, id)?;
+                deleted.push(id.clone());
+            }
+            let deleted_quick_slot =
+                quick_before.filter(|current| deleted.iter().any(|id| id == current));
+            let quick_after = if deleted_quick_slot.is_some() {
+                api::quick_slots(ctx, game).ok()
+            } else {
+                None
+            };
+            let message = match deleted.as_slice() {
+                [id] => format!("Moved {id} to the trash"),
+                ids => format!("Moved {} snapshots to the trash", ids.len()),
+            };
+            Organized::Deleted {
+                ids: deleted,
+                deleted_quick_slot,
+                quick_after,
+                message,
+            }
+        }
+        Organize::RestoreFromTrash {
+            ids,
+            restore_quick_slot,
+        } => {
+            let mut restored = Vec::with_capacity(ids.len());
+            for id in ids {
+                restored.push(api::restore_from_trash(ctx, id)?);
+            }
+            let message = match ids.as_slice() {
+                [id] => format!("Restored {id} from the trash"),
+                ids => format!("Restored {} snapshots from the trash", ids.len()),
+            };
+            Organized::RestoredFromTrash {
+                restored,
+                restore_quick_slot: restore_quick_slot.clone(),
+                message,
+            }
         }
         Organize::DeleteForever { ids } => {
             let deleted = api::empty_trash(ctx, Some(game), ids.as_deref(), false)?;
@@ -503,5 +633,134 @@ mod tests {
         assert_eq!(loaded.snapshots[0].id, live);
         assert_eq!(loaded.folders.folders[0].name, "Bosses");
         assert_eq!(loaded.trash[0].summary.id, deleted);
+    }
+
+    #[test]
+    fn deleting_the_quick_slot_reports_the_fallback_and_undo_restores_it() {
+        let fixture = Fixture::ds3();
+        let ctx = fixture.ctx();
+        let older = api::quicksave(&ctx, &QuickRequest::new("ds3"))
+            .unwrap()
+            .backup
+            .snapshot_id
+            .unwrap();
+        let newer = api::quicksave(&ctx, &QuickRequest::new("ds3"))
+            .unwrap()
+            .backup
+            .snapshot_id
+            .unwrap();
+
+        // Deleting the current quick slot falls back to the older quicksave.
+        let Organized::Deleted {
+            ids,
+            deleted_quick_slot,
+            quick_after,
+            ..
+        } = organize(
+            &ctx,
+            "ds3",
+            &Organize::Delete {
+                ids: vec![newer.clone()],
+            },
+        )
+        .unwrap()
+        else {
+            panic!("expected Deleted");
+        };
+        assert_eq!(ids, vec![newer.clone()]);
+        assert_eq!(deleted_quick_slot.as_deref(), Some(newer.as_str()));
+        assert_eq!(
+            quick_after.as_ref().and_then(|q| q.current.as_deref()),
+            Some(older.as_str())
+        );
+
+        // Undo restores from Trash and then selects the restored snapshot as the quick slot.
+        let Organized::RestoredFromTrash {
+            restored,
+            restore_quick_slot,
+            ..
+        } = organize(
+            &ctx,
+            "ds3",
+            &Organize::RestoreFromTrash {
+                ids: vec![newer.clone()],
+                restore_quick_slot: Some(newer.clone()),
+            },
+        )
+        .unwrap()
+        else {
+            panic!("expected RestoredFromTrash");
+        };
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].id, newer);
+        assert_eq!(restore_quick_slot.as_deref(), Some(newer.as_str()));
+        let after_undo =
+            api::select_quick(&ctx, "ds3", &QuickSelection::Snapshot(newer.clone())).unwrap();
+        assert_eq!(after_undo.current.as_deref(), Some(newer.as_str()));
+
+        // Multi-deleting both leaves no quick slot left.
+        let Organized::Deleted {
+            ids,
+            deleted_quick_slot,
+            quick_after,
+            ..
+        } = organize(
+            &ctx,
+            "ds3",
+            &Organize::Delete {
+                ids: vec![older.clone(), newer.clone()],
+            },
+        )
+        .unwrap()
+        else {
+            panic!("expected Deleted");
+        };
+        assert_eq!(ids, vec![older, newer.clone()]);
+        assert_eq!(deleted_quick_slot.as_deref(), Some(newer.as_str()));
+        assert_eq!(
+            quick_after.as_ref().and_then(|q| q.current.as_deref()),
+            None
+        );
+    }
+
+    #[test]
+    fn move_many_restores_each_snapshots_previous_folder() {
+        let fixture = Fixture::ds3();
+        let ctx = fixture.ctx();
+        let req = BackupRequest {
+            game_slug: "ds3".into(),
+            ..Default::default()
+        };
+        let a = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
+        let b = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
+        api::move_snapshot(&ctx, &a, Some("Bosses")).unwrap();
+        api::move_snapshot(&ctx, &b, Some("Bosses")).unwrap();
+
+        let Organized::MovedBack {
+            moves,
+            uniform_folder,
+            ..
+        } = organize(
+            &ctx,
+            "ds3",
+            &Organize::MoveMany {
+                moves: vec![(a.clone(), Some("Any%".into())), (b.clone(), None)],
+            },
+        )
+        .unwrap()
+        else {
+            panic!("expected MovedBack");
+        };
+        assert_eq!(moves.len(), 2);
+        assert_eq!(uniform_folder, None);
+        assert_eq!(
+            api::show_snapshot(&ctx, &a)
+                .unwrap()
+                .snapshot
+                .folder
+                .as_deref(),
+            Some("Any%")
+        );
+        assert_eq!(api::show_snapshot(&ctx, &b).unwrap().snapshot.folder, None);
     }
 }

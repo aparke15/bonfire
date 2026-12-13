@@ -9,6 +9,15 @@ pub fn show_item(path: &Path) -> io::Result<()> {
     platform::show_item(path)
 }
 
+/// Opens `path` itself in the file manager. Call it off the UI thread.
+pub fn open_folder(path: &Path) -> io::Result<()> {
+    let path = std::path::absolute(path)?;
+    if !path.metadata()?.is_dir() {
+        return Err(io::Error::from(io::ErrorKind::NotADirectory));
+    }
+    platform::open_folder(&path)
+}
+
 #[cfg(windows)]
 mod platform {
     use super::*;
@@ -24,6 +33,13 @@ mod platform {
             .spawn()
             .map(drop)
     }
+
+    pub fn open_folder(path: &Path) -> io::Result<()> {
+        let mut quoted = std::ffi::OsString::from("\"");
+        quoted.push(path);
+        quoted.push("\"");
+        Command::new("explorer").raw_arg(quoted).spawn().map(drop)
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -32,6 +48,10 @@ mod platform {
 
     pub fn show_item(path: &Path) -> io::Result<()> {
         status(Command::new("open").arg("-R").arg(path))
+    }
+
+    pub fn open_folder(path: &Path) -> io::Result<()> {
+        status(Command::new("open").arg(path))
     }
 }
 
@@ -58,7 +78,11 @@ mod platform {
         if selected.is_ok() {
             return Ok(());
         }
-        status(Command::new("xdg-open").arg(path.parent().unwrap_or(path)))
+        open_folder(path.parent().unwrap_or(path))
+    }
+
+    pub fn open_folder(path: &Path) -> io::Result<()> {
+        status(Command::new("xdg-open").arg(path))
     }
 }
 
@@ -71,6 +95,10 @@ mod platform {
             io::ErrorKind::Unsupported,
             "no file manager on this platform",
         ))
+    }
+
+    pub fn open_folder(path: &Path) -> io::Result<()> {
+        show_item(path)
     }
 }
 

@@ -5,7 +5,7 @@
 
 use crate::{Shared, hub::Hub};
 use savecore::{
-    Context, api,
+    Context, api, locations,
     types::{
         BackupRequest, BackupResult, CharactersRequest, CharactersResult, CopyCharacterRequest,
         CopyCharacterResult, DetectGamesResult, EffectiveSettingsResult, ListFoldersResult,
@@ -132,6 +132,21 @@ pub enum Organize {
     DeleteForever {
         ids: Option<Vec<String>>,
     },
+    /// Sets each snapshot's location (`None` clears it).
+    SetLocation {
+        /// `(snapshot_id, location)`.
+        changes: Vec<(String, Option<String>)>,
+        /// `(snapshot_id, location before)`, for the Undo toast. Empty when
+        /// this is itself an Undo, which offers no Undo of its own.
+        previous: Vec<(String, Option<String>)>,
+    },
+    /// Renames a location on every snapshot of the game (Trash included).
+    RenameLocation {
+        from: String,
+        to: String,
+        /// This is an Undo, which offers no Undo of its own.
+        undo: bool,
+    },
 }
 
 impl Organize {
@@ -178,6 +193,28 @@ pub enum Organized {
         message: String,
     },
     Snapshot(String),
+    LocationSet {
+        ids: Vec<String>,
+        /// What was asked for: `(snapshot_id, location)`.
+        changes: Vec<(String, Option<String>)>,
+        /// `(snapshot_id, location before)`; empty for an Undo.
+        previous: Vec<(String, Option<String>)>,
+        message: String,
+    },
+    LocationRenamed {
+        /// The old name, as the navigator showed it.
+        from: String,
+        /// The name as stored after the rename (a merge keeps the existing
+        /// location's spelling).
+        to: String,
+        /// When the rename merged into another location: the live snapshots
+        /// that were at `from`, with their exact previous value, so Undo can
+        /// put back just those. `None` for a plain rename, undone by renaming
+        /// back.
+        merged: Option<Vec<(String, Option<String>)>>,
+        undo: bool,
+        message: String,
+    },
 }
 
 /// Everything the snapshot browser shows for one game.
@@ -594,6 +631,90 @@ fn organize(ctx: &Context, game: &str, action: &Organize) -> anyhow::Result<Orga
                 deleted.ids.len()
             ))
         }
+        Organize::SetLocation { changes, previous } => {
+            // One core call per distinct value, so a multi-selection is one
+            // write and an Undo restores each snapshot's own value.
+            let mut groups: Vec<(Option<String>, Vec<&str>)> = Vec::new();
+            for (id, location) in changes {
+                let location = locations::normalize(location.as_deref());
+                match groups.iter_mut().find(|(value, _)| *value == location) {
+                    Some((_, ids)) => ids.push(id),
+                    None => groups.push((location, vec![id])),
+                }
+            }
+            for (location, ids) in &groups {
+                api::set_location(ctx, ids.as_slice(), location.as_deref())?;
+            }
+            let ids: Vec<String> = changes.iter().map(|(id, _)| id.clone()).collect();
+            let message = match (ids.as_slice(), groups.as_slice()) {
+                ([id], [(Some(location), _)]) => {
+                    format!("Set the location of {id} to \"{location}\"")
+                }
+                ([id], _) => format!("Cleared the location of {id}"),
+                (ids, [(Some(location), _)]) => {
+                    format!(
+                        "Set the location of {} snapshots to \"{location}\"",
+                        ids.len()
+                    )
+                }
+                (ids, [(None, _)]) => format!("Cleared the location of {} snapshots", ids.len()),
+                (ids, _) => format!("Restored the locations of {} snapshots", ids.len()),
+            };
+            Organized::LocationSet {
+                ids,
+                changes: changes.clone(),
+                previous: previous.clone(),
+                message,
+            }
+        }
+        Organize::RenameLocation { from, to, undo } => {
+            let live = api::list_snapshots(ctx, Some(game), &SnapshotFilter::All)?.snapshots;
+            let at_from = |snapshot: &&SnapshotSummary| {
+                snapshot
+                    .location
+                    .as_deref()
+                    .is_some_and(|location| locations::same_name(location, from))
+            };
+            let shown = locations::summarize(&live)
+                .into_iter()
+                .map(|info| info.name)
+                .find(|name| locations::same_name(name, from))
+                .unwrap_or_else(|| from.trim().to_owned());
+            // Merging into another location can't be undone by renaming back,
+            // which would take that location's own snapshots too.
+            let merges = !locations::same_name(from, to) && {
+                let trash = api::list_trash(ctx, Some(game))?.entries;
+                live.iter()
+                    .chain(trash.iter().map(|entry| &entry.summary))
+                    .filter_map(|snapshot| snapshot.location.as_deref())
+                    .any(|location| locations::same_name(location, to))
+            };
+            let merged = merges.then(|| {
+                live.iter()
+                    .filter(at_from)
+                    .map(|snapshot| (snapshot.id.clone(), snapshot.location.clone()))
+                    .collect()
+            });
+            let renamed = api::rename_location(ctx, game, from, to)?;
+            let message = if merges {
+                format!(
+                    "Merged location \"{shown}\" into \"{}\" ({} snapshot(s))",
+                    renamed.location, renamed.updated
+                )
+            } else {
+                format!(
+                    "Renamed location \"{shown}\" to \"{}\" ({} snapshot(s))",
+                    renamed.location, renamed.updated
+                )
+            };
+            Organized::LocationRenamed {
+                from: shown,
+                to: renamed.location,
+                merged,
+                undo: *undo,
+                message,
+            }
+        }
     })
 }
 
@@ -883,5 +1004,189 @@ mod tests {
         };
         assert_eq!(result.unwrap().attempts, 2);
         hub.shutdown();
+    }
+
+    fn location_of(ctx: &Context, id: &str) -> Option<String> {
+        api::show_snapshot(ctx, id).unwrap().snapshot.location
+    }
+
+    #[test]
+    fn set_location_writes_every_snapshot_and_undo_puts_each_value_back() {
+        let fixture = Fixture::ds3();
+        let ctx = fixture.ctx();
+        let req = BackupRequest {
+            game_slug: "ds3".into(),
+            ..Default::default()
+        };
+        let a = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
+        let b = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
+        api::set_location(&ctx, &[&a], Some("Firelink Shrine")).unwrap();
+
+        let previous = vec![
+            (a.clone(), Some("Firelink Shrine".into())),
+            (b.clone(), None),
+        ];
+        let set = Organize::SetLocation {
+            changes: vec![
+                (a.clone(), Some("  Irithyll ".into())),
+                (b.clone(), Some("  Irithyll ".into())),
+            ],
+            previous: previous.clone(),
+        };
+        assert!(
+            Job::Organize {
+                game: "ds3".into(),
+                action: set.clone(),
+            }
+            .writes()
+        );
+        let Organized::LocationSet {
+            ids,
+            previous: kept,
+            message,
+            ..
+        } = organize(&ctx, "ds3", &set).unwrap()
+        else {
+            panic!("expected LocationSet");
+        };
+        assert_eq!(ids, [a.clone(), b.clone()]);
+        assert_eq!(kept, previous);
+        assert_eq!(message, "Set the location of 2 snapshots to \"Irithyll\"");
+        assert_eq!(location_of(&ctx, &a).as_deref(), Some("Irithyll"));
+        assert_eq!(location_of(&ctx, &b).as_deref(), Some("Irithyll"));
+
+        // Undo: each snapshot gets its own previous value back.
+        let Organized::LocationSet {
+            previous: none,
+            message,
+            ..
+        } = organize(
+            &ctx,
+            "ds3",
+            &Organize::SetLocation {
+                changes: previous,
+                previous: Vec::new(),
+            },
+        )
+        .unwrap()
+        else {
+            panic!("expected LocationSet");
+        };
+        assert!(none.is_empty());
+        assert_eq!(message, "Restored the locations of 2 snapshots");
+        assert_eq!(location_of(&ctx, &a).as_deref(), Some("Firelink Shrine"));
+        assert_eq!(location_of(&ctx, &b), None);
+    }
+
+    #[test]
+    fn renaming_a_location_is_undone_by_renaming_back() {
+        let fixture = Fixture::ds3();
+        let ctx = fixture.ctx();
+        let req = BackupRequest {
+            game_slug: "ds3".into(),
+            ..Default::default()
+        };
+        let a = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
+        let b = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
+        api::set_location(&ctx, &[&a], Some("High Wall")).unwrap();
+        api::set_location(&ctx, &[&b], Some("high wall")).unwrap();
+
+        let Organized::LocationRenamed {
+            from,
+            to,
+            merged,
+            undo,
+            ..
+        } = organize(
+            &ctx,
+            "ds3",
+            &Organize::RenameLocation {
+                from: "HIGH WALL".into(),
+                to: " Lothric Castle ".into(),
+                undo: false,
+            },
+        )
+        .unwrap()
+        else {
+            panic!("expected LocationRenamed");
+        };
+        assert_eq!(from, "High Wall", "the spelling the navigator showed");
+        assert_eq!(to, "Lothric Castle");
+        assert_eq!(merged, None);
+        assert!(!undo);
+        assert_eq!(location_of(&ctx, &b).as_deref(), Some("Lothric Castle"));
+
+        let Organized::LocationRenamed { undo, .. } = organize(
+            &ctx,
+            "ds3",
+            &Organize::RenameLocation {
+                from: to,
+                to: from,
+                undo: true,
+            },
+        )
+        .unwrap() else {
+            panic!("expected LocationRenamed");
+        };
+        assert!(undo);
+        assert_eq!(location_of(&ctx, &a).as_deref(), Some("High Wall"));
+        assert_eq!(location_of(&ctx, &b).as_deref(), Some("High Wall"));
+    }
+
+    #[test]
+    fn merging_locations_remembers_just_the_merged_snapshots() {
+        let fixture = Fixture::ds3();
+        let ctx = fixture.ctx();
+        let req = BackupRequest {
+            game_slug: "ds3".into(),
+            ..Default::default()
+        };
+        let merged_one = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
+        let already_there = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
+        api::set_location(&ctx, &[&merged_one], Some("undead settlement")).unwrap();
+        api::set_location(&ctx, &[&already_there], Some("Road of Sacrifices")).unwrap();
+
+        let Organized::LocationRenamed { to, merged, .. } = organize(
+            &ctx,
+            "ds3",
+            &Organize::RenameLocation {
+                from: "Undead Settlement".into(),
+                to: "road of sacrifices".into(),
+                undo: false,
+            },
+        )
+        .unwrap() else {
+            panic!("expected LocationRenamed");
+        };
+        assert_eq!(
+            to, "Road of Sacrifices",
+            "a merge keeps the existing spelling"
+        );
+        assert_eq!(
+            merged,
+            Some(vec![(
+                merged_one.clone(),
+                Some("undead settlement".to_owned())
+            )])
+        );
+
+        // Undo sets only the merged snapshot back.
+        organize(
+            &ctx,
+            "ds3",
+            &Organize::SetLocation {
+                changes: merged.unwrap(),
+                previous: Vec::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            location_of(&ctx, &merged_one).as_deref(),
+            Some("undead settlement")
+        );
+        assert_eq!(
+            location_of(&ctx, &already_there).as_deref(),
+            Some("Road of Sacrifices")
+        );
     }
 }

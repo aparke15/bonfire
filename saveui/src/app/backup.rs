@@ -26,10 +26,19 @@ impl BackupOptions {
     fn for_view(view: &FolderView) -> Self {
         let folder = match view {
             FolderView::Folder(name) => Some(name.clone()),
-            FolderView::All | FolderView::Unfiled | FolderView::Trash => None,
+            FolderView::All | FolderView::Unfiled | FolderView::Location(_) | FolderView::Trash => {
+                None
+            }
+        };
+        // A snapshot made while a location is in view is made there, so it
+        // shows in that view.
+        let location = match view {
+            FolderView::Location(name) => name.clone(),
+            _ => String::new(),
         };
         Self {
             folder,
+            location,
             ..Self::default()
         }
     }
@@ -353,6 +362,20 @@ mod tests {
                 .as_deref(),
             Some("Trash")
         );
+    }
+
+    #[test]
+    fn a_location_view_makes_new_snapshots_there_unfiled() {
+        let options = BackupOptions::for_view(&FolderView::Location("Stormhill".into()));
+        assert_eq!(options.folder, None);
+        assert_eq!(options.location, "Stormhill");
+        for view in [
+            FolderView::All,
+            FolderView::Unfiled,
+            FolderView::Folder("Bosses".into()),
+        ] {
+            assert_eq!(BackupOptions::for_view(&view).location, "");
+        }
     }
 
     #[test]

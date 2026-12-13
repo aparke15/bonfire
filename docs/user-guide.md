@@ -67,15 +67,15 @@ Quicksaves rotate: the app keeps the last 10 per game by default. Use **Older**,
 
 ### The details panel
 
-Click a snapshot to open its details on the right: its label, kind and time, folder, attempts (when above 0), Steam account, notes, any warnings, whether its archive matches its checksum, and its files. Click the label to rename it; press **Enter** or click elsewhere to save, **Esc** to cancel, and clear it to remove the label. **Make quick slot**, **Restore…** and **⋯** (the snapshot menu) are at the bottom. Press **Esc** or the **✕** to close the panel; click the snapshot again to reopen it. In a narrow window, the details float over the list instead.
+Click a snapshot to open its details on the right: its label, kind and time, folder, location (with a **Set…** button), attempts (when above 0), Steam account, notes, any warnings, whether its archive matches its checksum, and its files. Click the label to rename it; press **Enter** or click elsewhere to save, **Esc** to cancel, and clear it to remove the label. **Make quick slot**, **Restore…** and **⋯** (the snapshot menu) are at the bottom. Press **Esc** or the **✕** to close the panel; click the snapshot again to reopen it. In a narrow window, the details float over the list instead.
 
 The archive is checked when the panel shows a snapshot, and again before a restore, not every time you click a row, so moving quickly through the list stays quick.
 
 ### Sorting and filtering snapshots
 
-- **Sort any column**: click a column header (**Label**, **Kind**, **Folder**, **When**, **Attempts**, or **Size**) to sort the table, and click again to reverse. **When** starts newest first, **Attempts** and **Size** start largest first, and text columns start A→Z (labels use natural order so "Attempt 2" comes before "Attempt 10", unlabelled snapshots stay last, and folders follow your folder order with Unfiled last). Your sort order is saved separately for each game in `config.toml` under `[app.snapshot_sort]`, and selection follows the snapshot you picked.
+- **Sort any column**: click a column header (**Label**, **Kind**, **Folder**, **Location**, **When**, **Attempts**, or **Size**) to sort the table, and click again to reverse. **When** starts newest first, **Attempts** and **Size** start largest first, and text columns start A→Z (labels use natural order so "Attempt 2" comes before "Attempt 10", unlabelled snapshots stay last, folders follow your folder order with Unfiled last, and snapshots without a location come last). Your sort order is saved separately for each game in `config.toml` under `[app.snapshot_sort]`, and selection follows the snapshot you picked.
 - **Filter by kind**: open the **Kinds ▾** popover to show or hide **Manual**, **Quick**, **Auto**, and **Safety** snapshots (safety snapshots are hidden by default; incomplete snapshots always stay visible). Your choice is saved across launches.
-- **Filter by text**: press **Ctrl+F** (or click the **Filter…** field) to match snapshots by label, folder, kind, or date. Press **Esc** or click **Clear filter** to remove the text filter. If no snapshots match and some kinds are hidden, **Reset kinds** shows every kind, including Safety. Counts in the navigator always stay unfiltered.
+- **Filter by text**: press **Ctrl+F** (or click the **Filter…** field) to match snapshots by label, folder, location, kind, or date. Press **Esc** or click **Clear filter** to remove the text filter. If no snapshots match and some kinds are hidden, **Reset kinds** shows every kind, including Safety. Counts in the navigator always stay unfiltered.
 
 ### The snapshot menu
 
@@ -85,6 +85,7 @@ Right-click a snapshot (which also selects it), click the **⋯** at the end of 
 - **Restore…**: selects it and opens the [Restore dialog](#backups-and-restores).
 - **Rename**: edits its label right in its row (see [Renaming a snapshot](#renaming-a-snapshot)).
 - **Move to**: **Unfiled**, any folder (the current one is ticked), or **New folder…**, which creates a folder and moves the snapshot into it.
+- **Set location…** (**L**): sets where in the game the snapshot was made; see [Locations](#locations).
 - **Reset attempts**: sets a snapshot's quickload attempt count back to 0, with an 8-second **Undo** toast (**Ctrl+Z**). Disabled when the count is already 0.
 - **Copy a character from this…** (Elden Ring): opens **Characters** with this snapshot to copy from.
 - **Copy snapshot ID**, for `savectl`.
@@ -95,7 +96,7 @@ An incomplete snapshot only offers **Copy snapshot ID**, **Show in file manager*
 
 ### Selecting several snapshots
 
-**Ctrl**-click snapshots to add or remove them one at a time, **Shift**-click to select everything between the last one you clicked and this one, or press **Ctrl+A** to select every snapshot in the list. The details panel keeps showing the one you clicked last. With several selected, the menu's **Move to**, **Copy snapshot IDs** and **Delete** act on all of them (one **Undo** puts them all back); the other items need a single snapshot. Snapshots hidden by a new filter drop out of the selection.
+**Ctrl**-click snapshots to add or remove them one at a time, **Shift**-click to select everything between the last one you clicked and this one, or press **Ctrl+A** to select every snapshot in the list. The details panel keeps showing the one you clicked last. With several selected, the menu's **Move to**, **Set location…**, **Copy snapshot IDs** and **Delete** act on all of them (one **Undo** puts them all back); the other items need a single snapshot. Snapshots hidden by a new filter drop out of the selection.
 
 ### Renaming a snapshot
 
@@ -113,6 +114,7 @@ These work in the game view while you aren't typing in a field and no dialog or 
 | **Ctrl+R** | **Restore…** the selected snapshot |
 | **F2** | rename it |
 | **M** | open **Move to** at its row |
+| **L** | **Set location…** for it (or every selected snapshot) |
 | **Del** | move it (or every selected snapshot) to the Trash, and select the next one |
 | **Space** | show or hide the details panel |
 | **Esc** | close the details panel, then clear the selection, then clear the filter |
@@ -151,6 +153,18 @@ Folders group a game's snapshots, for example "Bosses", "Any%" or "Co-op". The *
 - Right-click a folder in the navigator and choose **Rename…** or **Remove…**. If you enter the name of another folder, choose **Merge** to combine them. Removing a folder keeps its snapshots under **Unfiled**.
 
 Filed snapshots are never rotated out, so a quicksave you move into a folder stays.
+
+## Locations
+
+A location is a free-text place name on a snapshot, such as "Stormveil Castle", separate from its folder. Use it to find every snapshot made in one place, whatever folder each is in.
+
+- Choose **Set location…** in a snapshot's [menu](#the-snapshot-menu), press **L**, or click **Set…** beside **Location** in its details. Type a place or click one of the game's locations suggested under the field, then press **Enter**. Leave the field empty to clear the location, and press **Esc** to cancel. With several snapshots selected, it sets them all.
+- The **Locations** section in the navigator, under the folders, lists each location in use with its count. It is hidden until a snapshot has a location. Click a location to see all its snapshots across folders, with a **Folder** column. **+ Back up** while viewing a location gives the new snapshot that location.
+- Right-click a location and choose **Rename…** to rename it on every snapshot of the game, the Trash included. If you enter another location's name, choose **Merge** to combine them.
+- Setting or renaming a location shows an 8-second **Undo** toast (**Ctrl+Z**) that puts the old location back.
+- Names ignore letter case and surrounding spaces when grouped, so "stormhill" and "Stormhill" are one location, shown with the first spelling used.
+
+Locations don't keep quick, auto or safety snapshots from being rotated out; the dialog says so when it applies. Labels and folders keep them.
 
 ## Deleting and the trash
 

@@ -41,8 +41,7 @@ pub(super) enum ToastKind {
 
 /// What a toast's Undo button (or Ctrl+Z) reverts.
 ///
-/// Future actions (Remove folder, Set location, Reset attempts) can add
-/// variants here and a branch in [`SaveUiApp::run_undo`] without changing the
+/// Future actions (such as Remove folder) can add variants here and a branch in [`SaveUiApp::run_undo`] without changing the
 /// toast queue or UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum UndoAction {
@@ -70,6 +69,18 @@ pub(super) enum UndoAction {
         game: String,
         id: String,
         previous: u32,
+    },
+    /// Set each snapshot's location back to what it was.
+    SetLocation {
+        game: String,
+        /// `(snapshot_id, previous_location)`.
+        previous: Vec<(String, Option<String>)>,
+    },
+    /// Rename location `from` back to `to`.
+    RenameLocation {
+        game: String,
+        from: String,
+        to: String,
     },
 }
 
@@ -509,6 +520,58 @@ pub(super) fn build_reset_attempts_toast(game: &str, id: &str, previous: u32) ->
     }
 }
 
+/// Builds the toast and Undo payload for setting (or, with `None`, clearing)
+/// the location of the snapshots in `previous`.
+pub(super) fn build_set_location_toast(
+    game: &str,
+    previous: Vec<(String, Option<String>)>,
+    location: Option<&str>,
+) -> ToastSpec {
+    let message = match (previous.len(), location) {
+        (1, Some(location)) => format!("Location set to \"{location}\""),
+        (n, Some(location)) => format!("Set the location of {n} snapshots to \"{location}\""),
+        (1, None) => "Cleared the location".to_owned(),
+        (n, None) => format!("Cleared the location of {n} snapshots"),
+    };
+    ToastSpec {
+        message,
+        undo: Some(UndoAction::SetLocation {
+            game: game.to_owned(),
+            previous,
+        }),
+    }
+}
+
+/// Builds the toast and Undo payload for renaming location `from` to `to`.
+/// A merge into another location is undone by setting the snapshots that
+/// were at `from` back (`merged`), not by renaming back, which would take the
+/// other location's snapshots too.
+pub(super) fn build_rename_location_toast(
+    game: &str,
+    from: &str,
+    to: &str,
+    merged: Option<Vec<(String, Option<String>)>>,
+) -> ToastSpec {
+    match merged {
+        Some(previous) => ToastSpec {
+            message: format!("Merged \"{from}\" into \"{to}\""),
+            // Only trashed snapshots were there: nothing Undo could set back.
+            undo: (!previous.is_empty()).then(|| UndoAction::SetLocation {
+                game: game.to_owned(),
+                previous,
+            }),
+        },
+        None => ToastSpec {
+            message: format!("Renamed the location to \"{to}\""),
+            undo: Some(UndoAction::RenameLocation {
+                game: game.to_owned(),
+                from: to.to_owned(),
+                to: from.to_owned(),
+            }),
+        },
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct PendingRename {
     pub game: String,
@@ -843,6 +906,25 @@ impl SaveUiApp {
                 self.jobs.spawn(Job::SetAttempts {
                     id,
                     attempts: previous,
+                });
+            }
+            UndoAction::SetLocation { game, previous } => {
+                self.jobs.spawn(Job::Organize {
+                    game,
+                    action: Organize::SetLocation {
+                        changes: previous,
+                        previous: Vec::new(),
+                    },
+                });
+            }
+            UndoAction::RenameLocation { game, from, to } => {
+                self.jobs.spawn(Job::Organize {
+                    game,
+                    action: Organize::RenameLocation {
+                        from,
+                        to,
+                        undo: true,
+                    },
                 });
             }
         }
@@ -1295,6 +1377,73 @@ mod tests {
                 quick_slot: Some("er/q_deleted".into()),
             })
         );
+    }
+
+    #[test]
+    fn set_location_toast_records_each_snapshots_previous_location() {
+        let previous = vec![
+            ("er/1".to_owned(), Some("Stormhill".to_owned())),
+            ("er/2".to_owned(), None),
+        ];
+        let single = build_set_location_toast("er", previous[..1].to_vec(), Some("Liurnia"));
+        assert_eq!(single.message, "Location set to \"Liurnia\"");
+        assert_eq!(
+            single.undo,
+            Some(UndoAction::SetLocation {
+                game: "er".into(),
+                previous: previous[..1].to_vec(),
+            })
+        );
+        let multi = build_set_location_toast("er", previous.clone(), Some("Liurnia"));
+        assert_eq!(
+            multi.message,
+            "Set the location of 2 snapshots to \"Liurnia\""
+        );
+        assert_eq!(
+            multi.undo,
+            Some(UndoAction::SetLocation {
+                game: "er".into(),
+                previous: previous.clone(),
+            })
+        );
+        assert_eq!(
+            build_set_location_toast("er", previous[..1].to_vec(), None).message,
+            "Cleared the location"
+        );
+        assert_eq!(
+            build_set_location_toast("er", previous, None).message,
+            "Cleared the location of 2 snapshots"
+        );
+    }
+
+    #[test]
+    fn rename_location_toast_renames_back_or_sets_merged_snapshots_back() {
+        let renamed = build_rename_location_toast("er", "Stormhill", "Limgrave", None);
+        assert_eq!(renamed.message, "Renamed the location to \"Limgrave\"");
+        assert_eq!(
+            renamed.undo,
+            Some(UndoAction::RenameLocation {
+                game: "er".into(),
+                from: "Limgrave".into(),
+                to: "Stormhill".into(),
+            })
+        );
+
+        let previous = vec![("er/1".to_owned(), Some("stormhill".to_owned()))];
+        let merged =
+            build_rename_location_toast("er", "Stormhill", "Limgrave", Some(previous.clone()));
+        assert_eq!(merged.message, "Merged \"Stormhill\" into \"Limgrave\"");
+        assert_eq!(
+            merged.undo,
+            Some(UndoAction::SetLocation {
+                game: "er".into(),
+                previous,
+            })
+        );
+
+        // Only trashed snapshots were merged: nothing to set back.
+        let trash_only = build_rename_location_toast("er", "Stormhill", "Limgrave", Some(vec![]));
+        assert_eq!(trash_only.undo, None);
     }
 
     #[test]

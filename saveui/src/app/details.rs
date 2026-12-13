@@ -6,7 +6,7 @@ use super::{
     FolderView, GameTab, SaveUiApp, View,
     checkpoint_card::marker_for_game,
     format::{kind_title, when},
-    snapshot_menu::{Item, MenuContext, MenuTarget, State, snapshot_menu, state},
+    snapshot_menu::{Item, MenuContext, MenuTarget, State, item_action, snapshot_menu, state},
     snapshots::SnapshotAction,
 };
 use crate::{
@@ -251,6 +251,23 @@ impl SaveUiApp {
             .show(ui, |ui| {
                 ui.label(RichText::new("Folder").color(colors.dim));
                 ui.label(summary.folder.as_deref().unwrap_or("Unfiled"));
+                ui.end_row();
+                ui.label(RichText::new("Location").color(colors.dim));
+                ui.horizontal(|ui| {
+                    match summary.location.as_deref() {
+                        Some(location) => ui.label(location),
+                        None => ui.label(RichText::new("None").color(colors.dim)),
+                    };
+                    let set = state(&target, Item::SetLocation);
+                    let response =
+                        ui.add_enabled(set == State::Enabled, egui::Button::new("Set…").small());
+                    if response.clicked()
+                        && let Some(action) = item_action(&target, Item::SetLocation)
+                    {
+                        actions.push(action);
+                    }
+                    explain(response, &set, "Set location (L)");
+                });
                 ui.end_row();
                 if summary.attempts > 0 {
                     ui.label(RichText::new("Attempts").color(colors.dim));

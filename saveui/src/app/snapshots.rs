@@ -28,6 +28,7 @@ enum SnapshotEmpty {
     NoSaveFolder,
     NoSnapshots,
     EmptyFolder,
+    EmptyLocation,
     NoMatches,
 }
 
@@ -41,6 +42,8 @@ fn snapshot_empty_state(
         None
     } else if snapshots.iter().any(|snapshot| view.shows(snapshot)) {
         Some(SnapshotEmpty::NoMatches)
+    } else if matches!(view, FolderView::Location(_)) {
+        Some(SnapshotEmpty::EmptyLocation)
     } else if *view != FolderView::All {
         Some(SnapshotEmpty::EmptyFolder)
     } else if has_save_folder {
@@ -114,6 +117,10 @@ pub(super) enum SnapshotAction {
     CopyIds {
         ids: Vec<String>,
     },
+    /// Ask for a location and set it on these snapshots.
+    SetLocation {
+        ids: Vec<String>,
+    },
 }
 
 impl SnapshotAction {
@@ -148,6 +155,7 @@ impl SnapshotAction {
             | Self::CopyCharacterFrom { .. }
             | Self::CopyId { .. }
             | Self::CopyIds { .. }
+            | Self::SetLocation { .. }
             | Self::ShowInFileManager { .. } => return None,
         })
     }
@@ -238,7 +246,7 @@ impl SaveUiApp {
             let filter_response = edit
                 .response
                 .response
-                .on_hover_text("Filter by label, folder, kind or date (Ctrl+F)");
+                .on_hover_text("Filter by label, folder, location, kind or date (Ctrl+F)");
             if std::mem::take(&mut self.focus_filter) {
                 filter_response.request_focus();
                 edit.state
@@ -318,7 +326,7 @@ impl SaveUiApp {
             return;
         }
 
-        let show_folder = self.folder_view == FolderView::All;
+        let show_folder = self.folder_view.spans_folders();
         let now = chrono::Local::now().naive_local();
         let after_kind = self
             .snapshots
@@ -552,6 +560,24 @@ impl SaveUiApp {
                     self.select_folder_view(FolderView::All);
                 }
             }
+            SnapshotEmpty::EmptyLocation => {
+                let FolderView::Location(name) = &self.folder_view else {
+                    return;
+                };
+                let all = empty_state::show(
+                    ui,
+                    Icon::Search,
+                    &format!("No snapshots at \"{name}\""),
+                    "Snapshots you set this location on appear here, whatever folder they're in.",
+                    |ui| {
+                        ui.add_enabled(enabled, egui::Button::new("All snapshots"))
+                            .clicked()
+                    },
+                );
+                if all {
+                    self.select_folder_view(FolderView::All);
+                }
+            }
             SnapshotEmpty::NoMatches => {
                 let text_active = !self.text_filter.trim().is_empty();
                 let kinds_active = self.filter != KindFilter::ALL;
@@ -606,6 +632,7 @@ impl SaveUiApp {
             SnapshotAction::MoveToNewFolder { id } => {
                 self.open_folder_dialog(Dialog::new_folder_for(id));
             }
+            SnapshotAction::SetLocation { ids } => self.open_set_location(ids),
             SnapshotAction::CopyCharacterFrom { id } => self.copy_character_from(id),
             SnapshotAction::CopyId { id } => {
                 ctx.copy_text(id.clone());
@@ -707,6 +734,15 @@ mod tests {
             snapshot_empty_state(&snapshots, &snapshots, &folder, false),
             None
         );
+        assert_eq!(
+            snapshot_empty_state(
+                &[],
+                &snapshots,
+                &FolderView::Location("Stormhill".into()),
+                true
+            ),
+            Some(SnapshotEmpty::EmptyLocation)
+        );
     }
 
     #[test]
@@ -783,6 +819,12 @@ mod tests {
             action.into_job("ds3").unwrap(),
             Job::Organize { action: Organize::Delete { ids: deleted }, .. } if deleted == ids
         ));
+        assert!(
+            SnapshotAction::SetLocation { ids: ids.clone() }
+                .into_job("ds3")
+                .is_none(),
+            "Set location asks for the location first"
+        );
         assert!(SnapshotAction::CopyIds { ids }.into_job("ds3").is_none());
     }
 

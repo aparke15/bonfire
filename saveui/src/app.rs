@@ -89,6 +89,8 @@ pub enum FolderView {
     All,
     Unfiled,
     Folder(String),
+    /// Every snapshot at this location, across folders.
+    Location(String),
     Trash,
 }
 
@@ -98,9 +100,16 @@ impl FolderView {
             Self::All => SnapshotFilter::All,
             Self::Unfiled => SnapshotFilter::Unfiled,
             Self::Folder(name) => SnapshotFilter::Folder(name.clone()),
+            Self::Location(name) => SnapshotFilter::Location(name.clone()),
             Self::Trash => return false,
         };
         filter.matches(snapshot)
+    }
+
+    /// Rows can come from several folders, so the table shows the Folder
+    /// column.
+    pub fn spans_folders(&self) -> bool {
+        matches!(self, Self::All | Self::Location(_))
     }
 }
 

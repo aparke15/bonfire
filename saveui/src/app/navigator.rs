@@ -8,7 +8,10 @@ use crate::{
     theme,
 };
 use eframe::egui::{self, AtomExt as _, RichText};
-use savecore::types::ListFoldersResult;
+use savecore::{
+    locations,
+    types::{ListFoldersResult, LocationInfo},
+};
 
 impl SaveUiApp {
     pub(super) fn navigator(&mut self, ui: &mut egui::Ui) {
@@ -177,15 +180,29 @@ impl SaveUiApp {
                 }
             });
         });
-        let rows = folder_rows(
+        let mut rows = folder_rows(
             self.folders.as_ref(),
             self.snapshots.len(),
             self.trash.len(),
         );
+        // Trash comes last, after the locations.
+        let trash = rows.pop();
+        let locations = location_rows(&locations::summarize(&self.snapshots));
         egui::ScrollArea::vertical()
             .id_salt(("folder_list", self.selected_game.as_deref()))
             .show(ui, |ui| {
                 for (view, count) in rows {
+                    self.folder_row(ui, view, count);
+                }
+                if !locations.is_empty() {
+                    ui.add_space(4.0);
+                    ui.strong("Locations");
+                    for (view, count) in locations {
+                        self.folder_row(ui, view, count);
+                    }
+                    ui.add_space(4.0);
+                }
+                if let Some((view, count)) = trash {
                     self.folder_row(ui, view, count);
                 }
             });
@@ -196,7 +213,7 @@ impl SaveUiApp {
         let name = match &view {
             FolderView::All => "All snapshots",
             FolderView::Unfiled => "Unfiled",
-            FolderView::Folder(name) => name,
+            FolderView::Folder(name) | FolderView::Location(name) => name,
             FolderView::Trash => "Trash",
         };
         let button = match &view {
@@ -222,11 +239,26 @@ impl SaveUiApp {
             })
             .inner;
         let clicked = response.clicked();
-        if let FolderView::Folder(name) = &view {
-            let response = response
-                .accessible_name(format!("Folder {name}, {count} snapshots"))
-                .on_hover_text(name);
-            response.context_menu(|ui| self.folder_menu(ui, name));
+        match &view {
+            FolderView::Folder(name) => {
+                let response = response
+                    .accessible_name(format!("Folder {name}, {count} snapshots"))
+                    .on_hover_text(name);
+                response.context_menu(|ui| self.folder_menu(ui, name));
+            }
+            FolderView::Location(name) => {
+                let unit = if count == 1 { "snapshot" } else { "snapshots" };
+                let response = response
+                    .accessible_name(format!("Location {name}, {count} {unit}"))
+                    .on_hover_text(name);
+                response.context_menu(|ui| {
+                    if ui.button("Rename…").clicked() {
+                        ui.close();
+                        self.open_rename_location(name.clone());
+                    }
+                });
+            }
+            _ => {}
         }
         if clicked {
             self.select_folder_view(view);
@@ -250,6 +282,20 @@ impl SaveUiApp {
             self.open_folder_dialog(Dialog::remove(name.into()));
         }
     }
+}
+
+/// The navigator's Locations section: each location in use with its count,
+/// in the core's order (first used first).
+fn location_rows(locations: &[LocationInfo]) -> Vec<(FolderView, usize)> {
+    locations
+        .iter()
+        .map(|location| {
+            (
+                FolderView::Location(location.name.clone()),
+                location.snapshot_count,
+            )
+        })
+        .collect()
 }
 
 fn folder_rows(
@@ -305,6 +351,28 @@ mod tests {
                 (FolderView::Folder("Trash".into()), 2),
                 (FolderView::Folder("Bosses".into()), 0),
                 (FolderView::Trash, 3),
+            ]
+        );
+    }
+
+    #[test]
+    fn location_rows_name_each_location_in_use_with_its_count() {
+        assert!(location_rows(&[]).is_empty(), "hidden when none is in use");
+        let rows = location_rows(&[
+            LocationInfo {
+                name: "Stormhill".into(),
+                snapshot_count: 5,
+            },
+            LocationInfo {
+                name: "Altus Plateau".into(),
+                snapshot_count: 2,
+            },
+        ]);
+        assert_eq!(
+            rows,
+            [
+                (FolderView::Location("Stormhill".into()), 5),
+                (FolderView::Location("Altus Plateau".into()), 2),
             ]
         );
     }

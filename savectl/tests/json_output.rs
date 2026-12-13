@@ -214,11 +214,25 @@ fn quicksave_and_quickload_round_trip() {
 
     let loaded = fixture.json(&["quickload", "ds3"]);
     assert_eq!(loaded["snapshot_id"], first_id.as_str());
+    assert_eq!(loaded["attempts"], 1);
+    assert_eq!(loaded["restore"]["plan"]["snapshot"]["attempts"], 1);
     assert_eq!(fs::read(fixture.save_file()).unwrap(), b"fake save");
     assert_eq!(
         loaded["restore"]["safety_backup"]["metadata"]["kind"],
         "safety"
     );
+
+    let text = fixture.stdout(&["quickload", "ds3"]);
+    assert!(text.contains("attempt 2"), "{text}");
+
+    let shown = fixture.json(&["show-snapshot", &first_id]);
+    assert_eq!(shown["snapshot"]["attempts"], 2);
+    assert_eq!(shown["metadata"]["attempts"], 2);
+    let shown_text = fixture.stdout(&["show-snapshot", &first_id]);
+    assert!(shown_text.contains("attempts: 2"), "{shown_text}");
+
+    let list_text = fixture.stdout(&["list-snapshots", "ds3"]);
+    assert!(list_text.contains("(2 attempts)"), "{list_text}");
 }
 
 #[test]

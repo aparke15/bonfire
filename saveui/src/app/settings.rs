@@ -239,7 +239,7 @@ fn normalize_optional_path(text: &str) -> Option<String> {
 }
 
 /// True when two hotkey strings refer to the same key combination.
-fn hotkeys_equal(a: &str, b: &str) -> bool {
+pub(super) fn hotkeys_equal(a: &str, b: &str) -> bool {
     let a = a.trim();
     let b = b.trim();
     match (a.parse::<HotKey>(), b.parse::<HotKey>()) {
@@ -407,7 +407,7 @@ fn hotkey_key_name(key: egui::Key) -> Option<&'static str> {
 /// Formats a captured key press into the config string format (e.g. `F5`,
 /// `Ctrl+F9`, `Alt+Shift+Q`). Returns `None` for Escape, standalone modifiers,
 /// or keys that cannot be bound as global hotkeys.
-fn format_hotkey(
+pub(super) fn format_hotkey(
     modifiers: egui::Modifiers,
     key: egui::Key,
     physical_key: Option<egui::Key>,

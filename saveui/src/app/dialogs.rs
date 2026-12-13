@@ -599,6 +599,11 @@ impl SaveUiApp {
                 if let Organize::Move { id, .. } = action {
                     self.toasts.discard_pending_move(id);
                 }
+                if let Organize::MoveAll { ids, .. } = action {
+                    for id in ids {
+                        self.toasts.discard_pending_move(id);
+                    }
+                }
                 if same_game
                     && let Some(dialog) = &mut self.dialog
                     && dialog.waits_for(action)

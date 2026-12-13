@@ -11,10 +11,13 @@
 //!   moves when the core confirms it.
 //! - Each row's menu ([`snapshot_menu`]), opened by right-click, the hover
 //!   `⋯`, or Shift+F10 / the Menu key on the selected row.
+//! - Multi-selection (Ctrl-click, Shift-click) and the label edited in its
+//!   cell ([`InlineRename`]); the keys themselves are read by the window.
 
 use super::{
     format::{kind_name, kind_title, when as absolute_when},
-    snapshot_menu::{MenuContext, MenuTarget, snapshot_menu},
+    selection::InlineRename,
+    snapshot_menu::{self, MenuContext, MenuTarget, move_menu, snapshot_menu},
     snapshots::SnapshotAction,
 };
 use crate::{
@@ -25,7 +28,7 @@ use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, Utc};
 use eframe::egui::{
     self, Align2, Color32, Id, Popup, PopupAnchor, Rangef, Rect, RectAlign, Role, Sense,
     SetOpenCommand, Spinner, Ui, WidgetInfo, pos2,
-    text::{LayoutJob, TextWrapping},
+    text::{CCursorRange, LayoutJob, TextWrapping},
     vec2,
 };
 use savecore::{
@@ -836,6 +839,12 @@ impl Layout {
 pub(super) enum TableEvent {
     /// Clicked a row.
     Select(String),
+    /// Ctrl-clicked a row: add it to the selection or take it out.
+    Toggle(String),
+    /// Shift-clicked a row: select every row from the anchor to it.
+    Extend(String),
+    /// The label editor closed: save the label unless `cancelled`.
+    EndRename { cancelled: bool },
     /// Clicked a column header to change the sort.
     Sort(Sort),
     /// Asked for something to be done to a snapshot.
@@ -858,6 +867,13 @@ pub(super) struct SnapshotTable<'a> {
     pub menu: MenuContext<'a>,
     /// The table may take keys: no dialog is open.
     pub keys: bool,
+    /// The label being edited in its cell.
+    pub rename: Option<&'a mut InlineRename>,
+    /// A snapshot to keep in view, scrolling as little as possible (the
+    /// keyboard moved the selection to it).
+    pub follow: Option<&'a str>,
+    /// Open the Move to menu at the selected row (the M key).
+    pub move_menu: bool,
     /// True when the text filter is active, for the empty-state message.
     pub filtered: bool,
 }
@@ -921,6 +937,9 @@ enum TableMode<'a> {
 
 enum AnyEvent {
     Select(String),
+    Toggle(String),
+    Extend(String),
+    EndRename { cancelled: bool },
     Sort(Sort),
     LiveAction(SnapshotAction),
     TrashAction(TrashAction),
@@ -933,6 +952,10 @@ struct TableCore<'a> {
     selected: Option<&'a str>,
     reveal: Option<&'a str>,
     keys: bool,
+    /// A row to keep in view, scrolling as little as possible.
+    follow: Option<&'a str>,
+    /// Open the Move to menu at the selected row (the M key).
+    move_menu: bool,
     scroll_id: &'static str,
     mode: TableMode<'a>,
 }
@@ -947,16 +970,21 @@ impl SnapshotTable<'_> {
             selected: self.selected,
             reveal: self.reveal,
             keys: self.keys,
+            follow: self.follow,
+            move_menu: self.move_menu,
             scroll_id: "snapshot_table",
             mode: TableMode::Live {
                 menu: self.menu,
                 filtered: self.filtered,
             },
         };
-        core.show(ui, &rows)
+        core.show(ui, &rows, self.rename)
             .into_iter()
             .filter_map(|event| match event {
                 AnyEvent::Select(id) => Some(TableEvent::Select(id)),
+                AnyEvent::Toggle(id) => Some(TableEvent::Toggle(id)),
+                AnyEvent::Extend(id) => Some(TableEvent::Extend(id)),
+                AnyEvent::EndRename { cancelled } => Some(TableEvent::EndRename { cancelled }),
                 AnyEvent::Sort(sort) => Some(TableEvent::Sort(sort)),
                 AnyEvent::LiveAction(action) => Some(TableEvent::Action(action)),
                 AnyEvent::TrashAction(_) => None,
@@ -981,26 +1009,36 @@ impl TrashTable<'_> {
             selected: self.selected,
             reveal: self.reveal,
             keys: self.keys,
+            follow: None,
+            move_menu: false,
             scroll_id: "trash_table",
             mode: TableMode::Trash {
                 writing: self.writing,
                 never_expires: self.trash_days == Some(0),
             },
         };
-        core.show(ui, &rows)
+        core.show(ui, &rows, None)
             .into_iter()
             .filter_map(|event| match event {
                 AnyEvent::Select(id) => Some(TrashTableEvent::Select(id)),
                 AnyEvent::Sort(sort) => Some(TrashTableEvent::Sort(sort)),
                 AnyEvent::TrashAction(action) => Some(TrashTableEvent::Action(action)),
-                AnyEvent::LiveAction(_) => None,
+                AnyEvent::LiveAction(_)
+                | AnyEvent::Toggle(_)
+                | AnyEvent::Extend(_)
+                | AnyEvent::EndRename { .. } => None,
             })
             .collect()
     }
 }
 
 impl TableCore<'_> {
-    fn show(&self, ui: &mut Ui, rows: &[Row<'_>]) -> Vec<AnyEvent> {
+    fn show(
+        &self,
+        ui: &mut Ui,
+        rows: &[Row<'_>],
+        mut rename: Option<&mut InlineRename>,
+    ) -> Vec<AnyEvent> {
         let tokens = theme::tokens(ui.ctx());
         let mut events = Vec::new();
         let now_utc = Utc::now();
@@ -1027,6 +1065,14 @@ impl TableCore<'_> {
                 )
             })
             .filter(|_| menu_key_pressed(ui));
+        let position = |id: &str| {
+            lines
+                .iter()
+                .position(|line| matches!(*line, Line::Row(row) if rows[row].snapshot.id == id))
+        };
+        let keyboard_move = self.selected.filter(|_| self.move_menu).and_then(position);
+        let renaming = rename.as_ref().and_then(|rename| position(&rename.id));
+        let follow = self.follow.and_then(position);
 
         let width = ui.available_width();
         let left = ui.max_rect().left();
@@ -1060,18 +1106,28 @@ impl TableCore<'_> {
                         |line| matches!(*line, Line::Row(row) if rows[row].snapshot.id == reveal),
                     )
                 });
-                if let Some(index) = reveal.or(keyboard_menu) {
+                if let Some(index) = reveal.or(keyboard_menu).or(keyboard_move) {
                     let y = top + index as f32 * ROW_HEIGHT;
                     ui.scroll_to_rect(
                         Rect::from_x_y_ranges(x, y..=y + ROW_HEIGHT),
                         Some(egui::Align::Center),
                     );
+                } else if let Some(index) = follow {
+                    let y = top + index as f32 * ROW_HEIGHT;
+                    ui.scroll_to_rect(Rect::from_x_y_ranges(x, y..=y + ROW_HEIGHT), None);
                 }
                 let first = (viewport.min.y / ROW_HEIGHT).floor().max(0.0) as usize;
                 let last = ((viewport.max.y / ROW_HEIGHT).ceil() as usize + 1).min(lines.len());
-                // A row whose menu the keyboard opens is drawn even while it
-                // scrolls into view, so the menu stays open.
-                let offscreen = keyboard_menu.filter(|index| !(first..last).contains(index));
+                // A row whose menu the keyboard opens, or whose label is being
+                // edited, is drawn even while it scrolls into view, so the
+                // menu stays open and the editor keeps its focus.
+                let mut offscreen: Vec<usize> = [keyboard_menu, keyboard_move, renaming]
+                    .into_iter()
+                    .flatten()
+                    .filter(|index| !(first..last).contains(index))
+                    .collect();
+                offscreen.sort_unstable();
+                offscreen.dedup();
                 for index in (first..last).chain(offscreen) {
                     let line = &lines[index];
                     let y = top + index as f32 * ROW_HEIGHT;
@@ -1088,7 +1144,11 @@ impl TableCore<'_> {
                             now,
                             now_utc,
                             separate,
-                            keyboard_menu == Some(index),
+                            RowKeys {
+                                open_menu: keyboard_menu == Some(index),
+                                open_move: keyboard_move == Some(index),
+                                rename: rename.as_deref_mut().filter(|_| renaming == Some(index)),
+                            },
                             &tokens,
                             &mut events,
                         ),
@@ -1188,13 +1248,24 @@ impl TableCore<'_> {
         now: NaiveDateTime,
         now_utc: DateTime<Utc>,
         under_separator: bool,
-        open_menu: bool,
+        keys: RowKeys,
         tokens: &Tokens,
         events: &mut Vec<AnyEvent>,
     ) {
+        let RowKeys {
+            open_menu,
+            open_move,
+            rename,
+        } = keys;
         let snapshot = row.snapshot;
         let id = ui.scope_id().with(("snapshot_row", &snapshot.id));
-        let selected = self.selected == Some(snapshot.id.as_str());
+        let live_menu = match self.mode {
+            TableMode::Live { menu, .. } => Some(menu),
+            TableMode::Trash { .. } => None,
+        };
+        let multi = live_menu.map_or(&[][..], |menu| menu.selection);
+        let primary = self.selected == Some(snapshot.id.as_str());
+        let selected = primary || multi.iter().any(|selected| selected.id == snapshot.id);
 
         let label = snapshot
             .label
@@ -1230,6 +1301,15 @@ impl TableCore<'_> {
         if selected {
             ui.painter()
                 .rect_filled(rect, 0.0, tokens.surfaces.selection);
+            // Among several, the one the details and single actions use.
+            if primary && multi.len() > 1 {
+                ui.painter().rect_stroke(
+                    rect,
+                    0.0,
+                    (1.0, tokens.accent.gamma_multiply(0.6)),
+                    egui::StrokeKind::Inside,
+                );
+            }
         } else if response.hovered() {
             ui.painter().rect_filled(rect, 0.0, tokens.surfaces.panel);
         }
@@ -1247,12 +1327,19 @@ impl TableCore<'_> {
         let show_more = menu_open || ui.rect_contains_pointer(rect);
 
         let mut tooltip = None;
+        let mut label_cell = None;
         let pointer = response
             .hover_pos()
             .filter(|pointer| !(show_more && more_rect.contains(*pointer)));
         let created_under_separator = under_separator && self.sort.column == Column::When;
         for &(column, x) in &layout.cells {
             let cell = Rect::from_x_y_ranges(x, rect.y_range());
+            if column == Column::Label {
+                label_cell = Some(cell);
+                if rename.is_some() {
+                    continue;
+                }
+            }
             let (text, full, color) = match column {
                 Column::Label => match &label {
                     Some(label) => (label.clone(), Some(label.clone()), tokens.ink),
@@ -1307,9 +1394,44 @@ impl TableCore<'_> {
                 tooltip = full;
             }
         }
-        // Right-click selects the row, then opens its menu.
-        if response.clicked() || response.secondary_clicked() {
+        let target = live_menu.map(|context| MenuTarget {
+            snapshot,
+            quick_slot: row.marker == Marker::QuickSlot,
+            context,
+        });
+        let modifiers = ui.input(|input| input.modifiers);
+        if response.clicked() {
+            events.push(if target.is_none() {
+                AnyEvent::Select(snapshot.id.clone())
+            } else if modifiers.command {
+                AnyEvent::Toggle(snapshot.id.clone())
+            } else if modifiers.shift {
+                AnyEvent::Extend(snapshot.id.clone())
+            } else {
+                AnyEvent::Select(snapshot.id.clone())
+            });
+        } else if response.secondary_clicked() && !selected {
+            // Right-click selects the row, then opens its menu; inside a
+            // multi-selection the menu acts on all of it.
             events.push(AnyEvent::Select(snapshot.id.clone()));
+        }
+        // Double-clicking the label renames it.
+        if let Some(target) = &target
+            && response.double_clicked()
+            && !modifiers.any()
+            && rename.is_none()
+            && label_cell
+                .zip(response.interact_pointer_pos())
+                .is_some_and(|(cell, pointer)| cell.contains(pointer))
+            && snapshot_menu::state(target, snapshot_menu::Item::Rename)
+                == snapshot_menu::State::Enabled
+        {
+            events.push(AnyEvent::LiveAction(SnapshotAction::StartRename {
+                id: snapshot.id.clone(),
+            }));
+        }
+        if let (Some(rename), Some(cell)) = (rename, label_cell) {
+            label_editor(ui, cell, id, rename, events);
         }
 
         let gutter = Rect::from_x_y_ranges(layout.gutter, rect.y_range());
@@ -1319,12 +1441,24 @@ impl TableCore<'_> {
 
         let more_clicked =
             show_more && more_button(ui, more_rect, id, selected, menu_open, tokens).clicked();
-        if open_menu {
+        if open_menu || open_move {
             // Arrow keys move from the row into its menu.
             response.request_focus();
         }
         if let Some(event) = self.row_menu(&response, menu, open_menu, more_clicked, row) {
             events.push(event);
+        }
+        // Move to on its own, opened at the row by the M key.
+        if let Some(target) = &target
+            && let Some(action) = Popup::menu(&response)
+                .id(id.with("move_menu"))
+                .open_memory(open_move.then_some(SetOpenCommand::Bool(true)))
+                .align(RectAlign::BOTTOM_START)
+                .accessible_name("Move to")
+                .show(|ui| move_menu(ui, target))
+                .and_then(|shown| shown.inner)
+        {
+            events.push(AnyEvent::LiveAction(action));
         }
         if let Some(tooltip) = tooltip {
             response.on_hover_text_at_pointer(tooltip);
@@ -1375,6 +1509,55 @@ impl TableCore<'_> {
                 .and_then(|shown| shown.inner)
                 .map(AnyEvent::TrashAction),
         }
+    }
+}
+
+/// What the keyboard asked of one row.
+struct RowKeys<'r> {
+    /// Open its menu (Shift+F10 / the Menu key).
+    open_menu: bool,
+    /// Open Move to at it (M).
+    open_move: bool,
+    /// Its label is being edited.
+    rename: Option<&'r mut InlineRename>,
+}
+
+/// The label being edited in its cell. It starts with the text selected;
+/// once it loses focus (Enter, Tab, a click elsewhere, or Esc) the table
+/// reports [`TableEvent::EndRename`].
+fn label_editor(
+    ui: &mut Ui,
+    cell: Rect,
+    row_id: Id,
+    rename: &mut InlineRename,
+    events: &mut Vec<AnyEvent>,
+) {
+    let rect = Rect::from_x_y_ranges(
+        cell.left() - 4.0..=cell.right(),
+        cell.top() + 2.0..=cell.bottom() - 2.0,
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let mut edit = egui::TextEdit::singleline(&mut rename.draft)
+        .id(row_id.with("rename"))
+        .desired_width(rect.width())
+        .margin(vec2(4.0, 1.0))
+        .show(&mut child);
+    let response = edit.response.response.clone();
+    rename.drawn = ui.ctx().cumulative_pass_nr();
+    if !rename.started {
+        rename.started = true;
+        response.request_focus();
+        edit.state
+            .cursor
+            .set_char_range(Some(CCursorRange::select_all_str(&rename.draft)));
+        edit.state.store(ui.ctx(), response.id);
+    } else if !response.has_focus() {
+        let cancelled = ui.input(|input| input.key_pressed(egui::Key::Escape));
+        events.push(AnyEvent::EndRename { cancelled });
     }
 }
 
@@ -2377,6 +2560,9 @@ mod tests {
                     reveal: None,
                     menu: MenuContext::default(),
                     keys: true,
+                    rename: None,
+                    follow: None,
+                    move_menu: false,
                     filtered: false,
                 }
                 .show(ui);
@@ -2395,6 +2581,260 @@ mod tests {
         reported.extend(frame(vec![button(false)]));
         reported.extend(frame(Vec::new()));
         reported
+    }
+
+    /// What a table test sets up: the selection and the label being edited.
+    #[derive(Default)]
+    struct Setup<'a> {
+        selected: Option<&'a str>,
+        selection: &'a [SnapshotSummary],
+        rename: Option<InlineRename>,
+    }
+
+    /// Runs one frame per entry of `frames` over a table of `snapshots` and
+    /// returns everything it reported, and the rename state after.
+    fn run_frames(
+        snapshots: &[SnapshotSummary],
+        mut setup: Setup,
+        frames: Vec<Vec<egui::Event>>,
+    ) -> (Vec<TableEvent>, Option<InlineRename>) {
+        let ctx = egui::Context::default();
+        let columns = columns(true);
+        let mut reported = Vec::new();
+        let mut ended = None;
+        for events in frames {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(700.0, 400.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                reported.extend(
+                    SnapshotTable {
+                        snapshots,
+                        columns: &columns,
+                        sort: Sort::default(),
+                        quick: QuickSlotState::default(),
+                        marker_icon: Icon::Flame,
+                        selected: setup.selected,
+                        reveal: None,
+                        menu: MenuContext {
+                            selection: setup.selection,
+                            ..MenuContext::default()
+                        },
+                        keys: true,
+                        rename: setup.rename.as_mut(),
+                        follow: None,
+                        move_menu: false,
+                        filtered: false,
+                    }
+                    .show(ui),
+                );
+            });
+            output.textures_delta.clear();
+            // The window ends the rename when the editor reports it.
+            if ended.is_none()
+                && reported
+                    .iter()
+                    .any(|event| matches!(event, TableEvent::EndRename { .. }))
+            {
+                ended = setup.rename.take();
+            }
+        }
+        (reported, ended.or(setup.rename))
+    }
+
+    /// A click at `pos` with `modifiers`, over the frames egui needs.
+    fn click_frames(
+        pos: egui::Pos2,
+        button: egui::PointerButton,
+        modifiers: egui::Modifiers,
+        times: usize,
+    ) -> Vec<Vec<egui::Event>> {
+        let event = |pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers,
+        };
+        let mut frames = vec![vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::ModifiersChanged(modifiers),
+        ]];
+        for _ in 0..times {
+            frames.push(vec![event(true)]);
+            frames.push(vec![event(false)]);
+        }
+        frames.push(Vec::new());
+        frames
+    }
+
+    fn key_frames(key: egui::Key) -> Vec<Vec<egui::Event>> {
+        let event = |pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![vec![event(true)], vec![event(false)], Vec::new()]
+    }
+
+    /// Two rows under one day separator; `y` of the newer (first) row and
+    /// the older (second).
+    fn two_rows() -> ([SnapshotSummary; 2], f32, f32) {
+        let newer = quick("20261210T120001.000Z");
+        let older = quick("20261210T120000.000Z");
+        let top = HEADER_HEIGHT + egui::Style::default().spacing.item_spacing.y;
+        (
+            [older, newer],
+            top + ROW_HEIGHT * 1.5,
+            top + ROW_HEIGHT * 2.5,
+        )
+    }
+
+    #[test]
+    fn ctrl_and_shift_clicks_toggle_and_extend_the_selection() {
+        let (snapshots, newer_y, _) = two_rows();
+        let newer = &snapshots[1].id;
+        let clicks = [
+            (egui::Modifiers::COMMAND, "toggle"),
+            (egui::Modifiers::SHIFT, "extend"),
+            (egui::Modifiers::NONE, "select"),
+        ];
+        for (modifiers, expected) in clicks {
+            let (events, _) = run_frames(
+                &snapshots,
+                Setup::default(),
+                click_frames(
+                    pos2(200.0, newer_y),
+                    egui::PointerButton::Primary,
+                    modifiers,
+                    1,
+                ),
+            );
+            let got = match events.as_slice() {
+                [TableEvent::Toggle(id)] if id == newer => "toggle",
+                [TableEvent::Extend(id)] if id == newer => "extend",
+                [TableEvent::Select(id)] if id == newer => "select",
+                _ => "other",
+            };
+            assert_eq!(got, expected, "{modifiers:?}");
+        }
+    }
+
+    #[test]
+    fn a_right_click_inside_a_multi_selection_keeps_it() {
+        let (snapshots, newer_y, _) = two_rows();
+        let (events, _) = run_frames(
+            &snapshots,
+            Setup {
+                selected: Some(&snapshots[0].id),
+                selection: &snapshots,
+                rename: None,
+            },
+            click_frames(
+                pos2(200.0, newer_y),
+                egui::PointerButton::Secondary,
+                egui::Modifiers::NONE,
+                1,
+            ),
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, TableEvent::Select(_))),
+            "the selection stays for the menu to act on"
+        );
+    }
+
+    #[test]
+    fn double_clicking_the_label_starts_renaming_it() {
+        let (snapshots, newer_y, _) = two_rows();
+        let newer = &snapshots[1].id;
+        let label_x = GUTTER + 40.0;
+        let (events, _) = run_frames(
+            &snapshots,
+            Setup::default(),
+            click_frames(
+                pos2(label_x, newer_y),
+                egui::PointerButton::Primary,
+                egui::Modifiers::NONE,
+                2,
+            ),
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            TableEvent::Action(SnapshotAction::StartRename { id }) if id == newer
+        )));
+        // Double-clicking another column doesn't.
+        let size_x = 650.0;
+        let (events, _) = run_frames(
+            &snapshots,
+            Setup::default(),
+            click_frames(
+                pos2(size_x, newer_y),
+                egui::PointerButton::Primary,
+                egui::Modifiers::NONE,
+                2,
+            ),
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, TableEvent::Action(_)))
+        );
+    }
+
+    fn editing(id: &str) -> Setup<'_> {
+        Setup {
+            selected: Some(id),
+            selection: &[],
+            rename: Some(InlineRename::new("ds3", id, Some("Boss"), 0)),
+        }
+    }
+
+    fn end_events(events: &[TableEvent]) -> Vec<bool> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                TableEvent::EndRename { cancelled } => Some(*cancelled),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_label_editor_starts_focused_and_enter_saves() {
+        let (snapshots, _, _) = two_rows();
+        let id = snapshots[1].id.clone();
+        let mut frames = vec![Vec::new(), Vec::new()];
+        frames.push(vec![egui::Event::Text("Margit".into())]);
+        frames.extend(key_frames(egui::Key::Enter));
+        let (events, rename) = run_frames(&snapshots, editing(&id), frames);
+        assert_eq!(end_events(&events), [false]);
+        // The text started selected, so typing replaced it.
+        assert_eq!(rename.unwrap().draft, "Margit");
+    }
+
+    #[test]
+    fn the_label_editor_cancels_on_escape_and_saves_on_click_away() {
+        let (snapshots, _, older_y) = two_rows();
+        let id = snapshots[1].id.clone();
+        let mut frames = vec![Vec::new(), Vec::new()];
+        frames.extend(key_frames(egui::Key::Escape));
+        let (events, _) = run_frames(&snapshots, editing(&id), frames);
+        assert_eq!(end_events(&events), [true]);
+
+        let mut frames = vec![Vec::new(), Vec::new()];
+        frames.extend(click_frames(
+            pos2(200.0, older_y),
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+            1,
+        ));
+        let (events, _) = run_frames(&snapshots, editing(&id), frames);
+        assert_eq!(end_events(&events), [false]);
     }
 
     #[test]

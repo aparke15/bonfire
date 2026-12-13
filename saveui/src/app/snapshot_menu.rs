@@ -22,6 +22,11 @@ use savecore::{
 pub(super) const WAIT: &str = "Wait for the current operation to finish";
 /// Tooltip of items an incomplete snapshot can't do.
 pub(super) const INCOMPLETE: &str = "Not available: this snapshot is incomplete or unreadable";
+/// Tooltip of items that act on one snapshot while several are selected.
+pub(super) const ONE_ONLY: &str = "Select just one snapshot for this";
+/// Tooltip of items a selection with an incomplete snapshot can't do.
+pub(super) const SOME_INCOMPLETE: &str =
+    "Not available: some of the selected snapshots are incomplete or unreadable";
 /// Tooltip of Reset attempts when the snapshot has no recorded attempts.
 pub(super) const NO_ATTEMPTS: &str = "This snapshot has no attempts to reset";
 
@@ -34,6 +39,8 @@ pub(super) struct MenuContext<'a> {
     pub characters: bool,
     /// A job that writes is running, here or from a hotkey.
     pub writing: bool,
+    /// The selected snapshots, in table order, when more than one is.
+    pub selection: &'a [SnapshotSummary],
 }
 
 /// The snapshot a menu is for.
@@ -47,8 +54,36 @@ pub(super) struct MenuTarget<'a> {
 
 impl MenuTarget<'_> {
     fn complete(&self) -> bool {
-        self.snapshot.kind.is_some() && self.snapshot.warnings.is_empty()
+        is_complete(self.snapshot)
     }
+
+    /// The menu acts on every selected snapshot: several are selected and
+    /// this is one of them.
+    pub(super) fn multi(&self) -> bool {
+        self.context.selection.len() > 1
+            && self
+                .context
+                .selection
+                .iter()
+                .any(|selected| selected.id == self.snapshot.id)
+    }
+
+    /// The IDs the menu acts on.
+    fn ids(&self) -> Vec<String> {
+        if self.multi() {
+            self.context
+                .selection
+                .iter()
+                .map(|selected| selected.id.clone())
+                .collect()
+        } else {
+            vec![self.snapshot.id.clone()]
+        }
+    }
+}
+
+fn is_complete(snapshot: &SnapshotSummary) -> bool {
+    snapshot.kind.is_some() && snapshot.warnings.is_empty()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +111,11 @@ impl Item {
     /// Needs a complete, readable snapshot.
     fn needs_complete(self) -> bool {
         !matches!(self, Self::CopyId | Self::ShowInFileManager | Self::Delete)
+    }
+
+    /// Acts on every selected snapshot when several are.
+    fn acts_on_all(self) -> bool {
+        matches!(self, Self::MoveTo | Self::CopyId | Self::Delete)
     }
 
     fn label(self, state: &State) -> &'static str {
@@ -137,6 +177,17 @@ pub(super) fn sections(target: &MenuTarget) -> Vec<Vec<Item>> {
 }
 
 pub(super) fn state(target: &MenuTarget, item: Item) -> State {
+    if target.multi() {
+        return if !item.acts_on_all() {
+            State::Disabled(ONE_ONLY)
+        } else if item.needs_complete() && !target.context.selection.iter().all(is_complete) {
+            State::Disabled(SOME_INCOMPLETE)
+        } else if item.writes() && target.context.writing {
+            State::Disabled(WAIT)
+        } else {
+            State::Enabled
+        };
+    }
     if item.needs_complete() && !target.complete() {
         State::Disabled(INCOMPLETE)
     } else if item == Item::MakeQuickSlot && target.quick_slot {
@@ -151,15 +202,45 @@ pub(super) fn state(target: &MenuTarget, item: Item) -> State {
 }
 
 /// Move to's choices: Unfiled (`None`), then each folder, with whether the
-/// snapshot is already there.
+/// snapshot (or every selected snapshot) is already there.
 pub(super) fn move_targets(target: &MenuTarget) -> Vec<(Option<String>, bool)> {
-    let current = target.snapshot.folder.as_deref();
-    std::iter::once((None, current.is_none()))
-        .chain(target.context.folders.iter().map(|folder| {
-            let here = current.is_some_and(|current| same_name(current, &folder.name));
-            (Some(folder.name.clone()), here)
-        }))
+    let moving = if target.multi() {
+        target.context.selection
+    } else {
+        std::slice::from_ref(target.snapshot)
+    };
+    let all_in = |folder: Option<&str>| {
+        moving
+            .iter()
+            .all(|snapshot| match (snapshot.folder.as_deref(), folder) {
+                (None, None) => true,
+                (Some(current), Some(folder)) => same_name(current, folder),
+                _ => false,
+            })
+    };
+    std::iter::once((None, all_in(None)))
+        .chain(
+            target
+                .context
+                .folders
+                .iter()
+                .map(|folder| (Some(folder.name.clone()), all_in(Some(&folder.name)))),
+        )
         .collect()
+}
+
+/// What choosing `item` does for `target`: on every selected snapshot when
+/// several are, otherwise on the target alone.
+pub(super) fn item_action(target: &MenuTarget, item: Item) -> Option<SnapshotAction> {
+    if target.multi() {
+        let ids = target.ids();
+        return match item {
+            Item::CopyId => Some(SnapshotAction::CopyIds { ids }),
+            Item::Delete => Some(SnapshotAction::DeleteAll { ids }),
+            _ => None,
+        };
+    }
+    item.action(target.snapshot)
 }
 
 /// Draws the menu's items into a menu `ui` and returns what was chosen.
@@ -173,7 +254,10 @@ pub(super) fn snapshot_menu(ui: &mut Ui, target: &MenuTarget) -> Option<Snapshot
         for item in section {
             let state = state(target, item);
             let enabled = state == State::Enabled;
-            let label = item.label(&state);
+            let label = match item {
+                Item::CopyId if target.multi() => "Copy snapshot IDs",
+                _ => item.label(&state),
+            };
             let response = if item == Item::MoveTo {
                 let inner = ui.add_enabled_ui(enabled, |ui| {
                     ui.menu_button(label, |ui| move_menu(ui, target)).inner
@@ -194,7 +278,7 @@ pub(super) fn snapshot_menu(ui: &mut Ui, target: &MenuTarget) -> Option<Snapshot
                 }
                 let response = ui.add_enabled(enabled, button);
                 if response.clicked() {
-                    chosen = item.action(target.snapshot);
+                    chosen = item_action(target, item);
                 }
                 response
             };
@@ -204,6 +288,9 @@ pub(super) fn snapshot_menu(ui: &mut Ui, target: &MenuTarget) -> Option<Snapshot
                 }
                 State::Current => {
                     response.on_disabled_hover_text(super::snapshot_table::QUICK_SLOT_TOOLTIP);
+                }
+                State::Enabled if item == Item::Delete && target.multi() => {
+                    response.on_hover_text("Move the selected snapshots to Trash");
                 }
                 State::Enabled if item == Item::Delete => {
                     response.on_hover_text("Move to Trash");
@@ -215,8 +302,10 @@ pub(super) fn snapshot_menu(ui: &mut Ui, target: &MenuTarget) -> Option<Snapshot
     chosen
 }
 
-fn move_menu(ui: &mut Ui, target: &MenuTarget) -> Option<SnapshotAction> {
+/// Move to's choices: also the menu the M key opens at the row.
+pub(super) fn move_menu(ui: &mut Ui, target: &MenuTarget) -> Option<SnapshotAction> {
     let id = &target.snapshot.id;
+    let multi = target.multi();
     let mut chosen = None;
     for (folder, here) in move_targets(target) {
         let name = folder.as_deref().unwrap_or("Unfiled").to_owned();
@@ -226,14 +315,24 @@ fn move_menu(ui: &mut Ui, target: &MenuTarget) -> Option<SnapshotAction> {
         }
         // Choosing where it already is does nothing, so it just closes.
         if ui.add(button).clicked() && !here {
-            chosen = Some(SnapshotAction::Move {
-                id: id.clone(),
-                folder,
+            chosen = Some(if multi {
+                SnapshotAction::MoveAll {
+                    ids: target.ids(),
+                    folder,
+                }
+            } else {
+                SnapshotAction::Move {
+                    id: id.clone(),
+                    folder,
+                }
             });
         }
     }
     ui.separator();
-    if ui.button("New folder…").clicked() {
+    let new_folder = ui
+        .add_enabled(!multi, egui::Button::new("New folder…"))
+        .on_disabled_hover_text("Select just one snapshot to move it into a new folder");
+    if new_folder.clicked() {
         chosen = Some(SnapshotAction::MoveToNewFolder { id: id.clone() });
     }
     chosen
@@ -436,6 +535,113 @@ mod tests {
                 (Some("Bosses".into()), true),
                 (Some("Co-op".into()), false),
             ]
+        );
+    }
+
+    #[test]
+    fn a_multi_selection_moves_copies_and_deletes_all_and_disables_the_rest() {
+        let first = snapshot();
+        let second = SnapshotSummary {
+            id: "er/20000102T000000.000Z".into(),
+            folder: Some("Bosses".into()),
+            ..snapshot()
+        };
+        let selection = [first.clone(), second.clone()];
+        let mut target = target(&second);
+        target.context.characters = true;
+        target.context.selection = &selection;
+        assert!(target.multi());
+        for item in all_items(&target) {
+            let expected = match item {
+                Item::MoveTo | Item::CopyId | Item::Delete => State::Enabled,
+                _ => State::Disabled(ONE_ONLY),
+            };
+            assert_eq!(state(&target, item), expected, "{item:?}");
+        }
+        let ids = vec![first.id.clone(), second.id.clone()];
+        assert!(matches!(
+            item_action(&target, Item::Delete),
+            Some(SnapshotAction::DeleteAll { ids: deleted }) if deleted == ids
+        ));
+        assert!(matches!(
+            item_action(&target, Item::CopyId),
+            Some(SnapshotAction::CopyIds { ids: copied }) if copied == ids
+        ));
+        assert!(item_action(&target, Item::Restore).is_none());
+
+        // A write in progress, or an incomplete one among them, still stops a move.
+        target.context.writing = true;
+        assert_eq!(state(&target, Item::MoveTo), State::Disabled(WAIT));
+        assert_eq!(state(&target, Item::CopyId), State::Enabled);
+        target.context.writing = false;
+        let broken = [
+            first.clone(),
+            SnapshotSummary {
+                kind: None,
+                ..second.clone()
+            },
+        ];
+        target.context.selection = &broken;
+        assert_eq!(
+            state(&target, Item::MoveTo),
+            State::Disabled(SOME_INCOMPLETE)
+        );
+        assert_eq!(state(&target, Item::Delete), State::Enabled);
+    }
+
+    #[test]
+    fn a_row_outside_the_multi_selection_gets_its_own_menu() {
+        let first = snapshot();
+        let second = SnapshotSummary {
+            id: "er/20000102T000000.000Z".into(),
+            ..snapshot()
+        };
+        let other = SnapshotSummary {
+            id: "er/20000103T000000.000Z".into(),
+            ..snapshot()
+        };
+        let selection = [first, second];
+        let mut target = target(&other);
+        target.context.selection = &selection;
+        assert!(!target.multi());
+        assert_eq!(state(&target, Item::Restore), State::Enabled);
+        assert!(matches!(
+            item_action(&target, Item::Delete),
+            Some(SnapshotAction::Delete { id }) if id == other.id
+        ));
+    }
+
+    #[test]
+    fn move_to_checks_a_folder_only_when_every_selected_snapshot_is_there() {
+        let folders = [FolderInfo {
+            name: "Bosses".into(),
+            snapshot_count: 2,
+        }];
+        let filed = SnapshotSummary {
+            folder: Some("Bosses".into()),
+            ..snapshot()
+        };
+        let also_filed = SnapshotSummary {
+            id: "er/20000102T000000.000Z".into(),
+            ..filed.clone()
+        };
+        let unfiled = SnapshotSummary {
+            id: "er/20000103T000000.000Z".into(),
+            ..snapshot()
+        };
+        let both = [filed.clone(), also_filed];
+        let mut target = target(&filed);
+        target.context.folders = &folders;
+        target.context.selection = &both;
+        assert_eq!(
+            move_targets(&target),
+            vec![(None, false), (Some("Bosses".into()), true)]
+        );
+        let mixed = [filed.clone(), unfiled];
+        target.context.selection = &mixed;
+        assert_eq!(
+            move_targets(&target),
+            vec![(None, false), (Some("Bosses".into()), false)]
         );
     }
 

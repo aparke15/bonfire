@@ -125,6 +125,7 @@ impl SaveUiApp {
         if self.details_open
             && self.dialog.is_none()
             && self.restore.is_none()
+            && self.rename.is_none()
             && !ctx.text_edit_focused()
             && !egui::Popup::is_any_open(&ctx)
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -218,6 +219,7 @@ impl SaveUiApp {
             .as_ref()
             .map(|folders| folders.folders.clone())
             .unwrap_or_default();
+        let selection = self.multi_selection();
         let target = MenuTarget {
             snapshot: summary,
             quick_slot,
@@ -225,6 +227,7 @@ impl SaveUiApp {
                 folders: &folders,
                 characters: game.characters,
                 writing,
+                selection: &selection,
             },
         };
 

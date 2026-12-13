@@ -31,7 +31,7 @@ The app needs an X11 or Wayland desktop. It runs on any recent distribution (bui
 
 ## First run
 
-The app finds your Steam libraries and lists the supported games you have installed in the navigator on the left. Select a game to see where its saves are. Hover over the icons beside a game to see whether it's running, is the hotkey target, has auto-backup on or has a problem. If no save folder exists yet, start the game and play until it saves once.
+The app finds your Steam libraries and lists the supported games you have installed in the navigator on the left. If no games are found, use **Refresh** or choose **Set Steam folder…** to open **Settings → Locations on disk**. Select a game to see where its saves are. Hover over the icons beside a game to see whether it's running, is the hotkey target, has auto-backup on or has a problem. If no save folder exists yet, start the game, play until it saves once, then choose **Refresh**.
 
 Use **Refresh** at the bottom of the navigator to scan again. Open **Settings** with the gear or **Ctrl+,**. Click the gear again, press **Esc**, or click **✕** to close Settings.
 
@@ -75,7 +75,7 @@ The archive is checked when the panel shows a snapshot, and again before a resto
 
 - **Sort any column**: click a column header (**Label**, **Kind**, **Folder**, **Location**, **When**, **Attempts**, or **Size**) to sort the table, and click again to reverse. **When** starts newest first, **Attempts** and **Size** start largest first, and text columns start A→Z (labels use natural order so "Attempt 2" comes before "Attempt 10", unlabelled snapshots stay last, folders follow your folder order with Unfiled last, and snapshots without a location come last). Your sort order is saved separately for each game in `config.toml` under `[app.snapshot_sort]`, and selection follows the snapshot you picked.
 - **Filter by kind**: open the **Kinds ▾** popover to show or hide **Manual**, **Quick**, **Auto**, and **Safety** snapshots (safety snapshots are hidden by default; incomplete snapshots always stay visible). Your choice is saved across launches.
-- **Filter by text**: press **Ctrl+F** (or click the **Filter…** field) to match snapshots by label, folder, location, kind, or date. Press **Esc** or click **Clear filter** in the footer (**Showing N of M · Clear filter**) to show everything again. Counts in the navigator always stay unfiltered.
+- **Filter by text**: press **Ctrl+F** (or click the **Filter…** field) to match snapshots by label, folder, location, kind, or date. Press **Esc** or click **Clear filter** to remove the text filter. If no snapshots match and some kinds are hidden, **Reset kinds** shows every kind, including Safety. Counts in the navigator always stay unfiltered.
 
 ### The snapshot menu
 
@@ -131,6 +131,8 @@ Every quickload first keeps the save it replaces as a *safety* snapshot, unless 
 
 ## Backups and restores
 
+If the game has a save folder and no snapshots yet, the snapshot view shows your configured quicksave key when hotkeys are enabled. You can also choose **Quicksave** in the app.
+
 - Click **+ Back up** above the snapshot table to make a manual snapshot in the folder you're viewing. From **All snapshots**, **Unfiled** or **Trash**, it goes to **Unfiled**. Manual snapshots are never deleted automatically.
 - Click the arrow next to **+ Back up**, or press **Ctrl+B** when you're outside a text field, menu or dialog, to add a label, choose a different folder or enter an in-game location. You can also choose a location from the ones already saved for the game. Press **Enter** or click **Back up** to save, or **Esc** to cancel.
 - The new snapshot is selected when it's visible. If the current view or filters hide it, click **Show snapshot** in the toast to see it.
@@ -146,7 +148,7 @@ How many quick, auto and safety snapshots to keep is in **Settings** (0 keeps al
 Folders group a game's snapshots, for example "Bosses", "Any%" or "Co-op". The **Folders** section in the navigator shows **All snapshots**, **Unfiled**, the selected game's folders and **Trash**, each with a count. Kind filters leave these counts as they are.
 
 - Click the folder-plus button beside **Folders** or press **Ctrl+Shift+N**, enter a name, then choose **Create**. If the folder already exists, choose **Open** to go to it.
-- Click a folder to see only its snapshots. **+ Back up** while viewing a folder puts the new snapshot into it. **Unfiled** shows snapshots in no folder, and **All snapshots** shows every snapshot outside the Trash.
+- Click a folder to see only its snapshots. **+ Back up** while viewing a folder puts the new snapshot into it. An empty folder offers **Back up into this folder** when the game has a save folder, and **All snapshots** to go back. **Unfiled** shows snapshots in no folder, and **All snapshots** shows every snapshot outside the Trash.
 - To move a snapshot, use **Move to** in its [menu](#the-snapshot-menu), which is also under **⋯** in its details. **Move to ▸ New folder…** creates a folder and moves the snapshot into it in one go.
 - Right-click a folder in the navigator and choose **Rename…** or **Remove…**. If you enter the name of another folder, choose **Merge** to combine them. Removing a folder keeps its snapshots under **Unfiled**.
 
@@ -169,6 +171,8 @@ Locations don't keep quick, auto or safety snapshots from being rotated out; the
 **Delete** in a snapshot's menu moves it straight to the game's **Trash** without asking for confirmation, and shows a toast with **Undo** for 8 seconds (or press **Ctrl+Z** while the toast is visible). Moving or renaming a snapshot also shows an 8-second **Undo** toast that puts it back in its previous folder or restores its previous label.
 
 To restore a deleted snapshot later, choose **Trash** in the navigator. The Trash uses the same table with **Label**, **Kind**, **Deleted**, **Expires** and **Size** columns (sorted by newest deleted first; click any header to re-sort for the session). Right-click a row or click its **⋯** to choose **Restore from Trash** (putting it back as it was) or **Delete for good…**. Snapshots stay in the trash for 30 days by default; change the retention under **Settings → Trash**, where 0 keeps them until you delete them for good. Use **Empty trash…** in the toolbar to remove everything in the Trash at once. Both **Delete for good…** and **Empty trash…** open a confirmation dialog where you tick that you understand it can't be undone; **Enter** never confirms them.
+
+When the Trash is empty, the view shows how long deleted snapshots are kept and offers **All snapshots** to go back.
 
 Deleting the quick slot makes quickload fall back to the newest remaining quicksave, and the toast names what quickload now restores (or says no quick slot is left). Choosing **Undo** restores the snapshot from the Trash and makes it the quick slot again. A snapshot that was the quick slot when you deleted it shows a dimmed quick-slot marker in the Trash during that session.
 
@@ -293,7 +297,7 @@ Add `--json` to any command for machine-readable output. The README has the full
 ## Troubleshooting
 
 - **The game isn't listed.** It has to be installed through Steam. Choose **Refresh** after installing. If Steam lives somewhere unusual, set the Steam folder in **Settings**.
-- **"No save folder found."** Play until the game saves once, then choose **Refresh**.
+- **"No save folder yet."** Play until the game saves once, then choose **Refresh**.
 - **"Several save directories exist."** More than one Steam account has saves on this computer. Pick the account in the game's header.
 - **Quickload didn't take.** You were probably past the point where the game writes its save. Quit to the title screen, quickload, then continue.
 - **"The game is running" when restoring.** Quit to the title screen and use quickload. Or tick that the game is at the title screen, or close the game first.

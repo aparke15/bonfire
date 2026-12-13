@@ -23,8 +23,6 @@ impl SaveUiApp {
         ui.separator();
         ui.strong("Games");
         if self.games.is_empty() {
-            ui.label("No supported games found in your Steam libraries.");
-            ui.weak(crate::APP_TAGLINE);
             return;
         }
 

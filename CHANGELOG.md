@@ -5,6 +5,7 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 ## [Unreleased]
 
 ### Added
+- Empty views offer next steps for game detection, missing save folders, first quicksaves, empty snapshot folders, filters and Trash.
 - The game header's **⋯** menu opens the game's save or backup folder, copies the save path and lets you choose a Steam account.
 - Attempt counts on snapshots: each successful quickload increments `attempts` in the restored snapshot's metadata (surviving restarts, switching the quick slot, and Trash round trips), with a core operation to set or reset the count and display in `savectl` (`quickload`, `show-snapshot`, `list-snapshots`, `quick`).
 - Attempt counts in the desktop app: the checkpoint card shows `attempt n` for the quick slot (hidden at 0, with a **Show attempt count** switch under **Settings → Practice & hotkeys**), the details panel shows **Attempts** when above 0, the snapshot table has a sortable **Attempts** column (hidden on narrow windows after Size), and the snapshot menu has **Reset attempts** with an 8-second **Undo** toast.

@@ -31,6 +31,7 @@ mod characters;
 pub mod checkpoint_card;
 mod details;
 mod dialogs;
+mod empty_state;
 mod format;
 mod game;
 mod keys;
@@ -166,6 +167,7 @@ pub struct SaveUiApp {
     backup_dialog: Option<backup::BackupDialog>,
     pending_backup_selection: Option<backup::BackupSelection>,
     settings_form: Option<settings::SettingsForm>,
+    settings_open_section: settings::SettingsSection,
     theme_settings: ThemeSettings,
     /// The theme on the window; `Some(None)` is **System**.
     shown_theme: Option<Option<ThemeColors>>,
@@ -252,6 +254,7 @@ impl SaveUiApp {
             backup_dialog: None,
             pending_backup_selection: None,
             settings_form: None,
+            settings_open_section: settings::SettingsSection::default(),
             theme_settings: ThemeSettings::default(),
             shown_theme: None,
             activity_open: false,

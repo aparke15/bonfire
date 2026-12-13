@@ -2,14 +2,16 @@
 //! and deleting them for good.
 
 use super::{
-    SaveUiApp,
+    FolderView, SaveUiApp,
     checkpoint_card::marker_for_game,
     dialogs::Dialog,
+    empty_state,
     format::snapshot_name,
     snapshot_menu::WAIT,
     snapshot_table::{Sort, TrashAction, TrashTable, TrashTableEvent},
 };
 use crate::{
+    icons::Icon,
     jobs::{Job, Organize},
     theme,
 };
@@ -77,25 +79,41 @@ impl SaveUiApp {
             .core_settings
             .as_ref()
             .map(|settings| settings.retention.trash_days);
+        let note = retention_note(trash_days);
+        if self.trash.is_empty() {
+            self.trash_state.reveal = None;
+            let all = empty_state::show(
+                ui,
+                Icon::Trash,
+                "Trash is empty",
+                note.as_deref()
+                    .unwrap_or("Deleted snapshots are kept according to Settings → Trash."),
+                |ui| {
+                    ui.add_enabled(!self.modal_open(), egui::Button::new("All snapshots"))
+                        .clicked()
+                },
+            );
+            if all {
+                self.select_folder_view(FolderView::All);
+            }
+            return;
+        }
         let writing = self.jobs.writing() || self.deps.hub.state.lock().unwrap().busy;
 
         let mut open_empty_trash = false;
         egui::Sides::new().shrink_left().show(
             ui,
             |ui| {
-                if let Some(note) = retention_note(trash_days) {
+                if let Some(note) = note {
                     ui.add(egui::Label::new(RichText::new(note).color(tokens.dim)).truncate());
                 }
             },
             |ui| {
-                let enabled = !self.trash.is_empty() && !writing;
-                let button = ui.add_enabled(enabled, egui::Button::new("Empty trash…"));
+                let button = ui.add_enabled(!writing, egui::Button::new("Empty trash…"));
                 if button.clicked() {
                     open_empty_trash = true;
                 }
-                if self.trash.is_empty() {
-                    button.on_disabled_hover_text("The trash is empty");
-                } else if writing {
+                if writing {
                     button.on_disabled_hover_text(WAIT);
                 } else {
                     button.on_hover_text("Permanently delete every snapshot in the Trash");

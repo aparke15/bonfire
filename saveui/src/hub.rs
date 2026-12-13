@@ -154,13 +154,16 @@ pub enum AutoStatus {
 }
 
 /// The most recent successful quicksave or quickload, so the window can
-/// flash the checkpoint card even when triggered from hotkeys or the tray.
+/// flash the checkpoint card and refresh its attempt count even when
+/// triggered from hotkeys or the tray.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuickEvent {
     pub seq: u64,
     pub game: String,
     pub action: QuickAction,
     pub at: Instant,
+    /// For quickload, the restored snapshot ID and its confirmed attempt count.
+    pub quickload_attempts: Option<(String, u32)>,
 }
 
 #[derive(Debug, Default)]
@@ -348,6 +351,13 @@ struct RunningAuto {
     events: Receiver<AutoBackupEvent>,
 }
 
+#[derive(Debug)]
+struct QuickOutcome {
+    game: String,
+    message: String,
+    quickload_attempts: Option<(String, u32)>,
+}
+
 struct Worker {
     hub: Hub,
     autos: BTreeMap<String, RunningAuto>,
@@ -420,13 +430,14 @@ impl Worker {
         self.hub.update(|state| {
             state.busy = false;
             state.snapshots_changed += 1;
-            if let Ok((game, _)) = &outcome {
+            if let Ok(result) = &outcome {
                 let seq = state.last_quick.as_ref().map_or(0, |event| event.seq) + 1;
                 state.last_quick = Some(QuickEvent {
                     seq,
-                    game: game.clone(),
+                    game: result.game.clone(),
                     action,
                     at: Instant::now(),
+                    quickload_attempts: result.quickload_attempts.clone(),
                 });
             }
         });
@@ -436,10 +447,10 @@ impl Worker {
             notify::sound(outcome.is_ok());
         }
         match outcome {
-            Ok((_, message)) => {
-                self.hub.log(LogLevel::Info, &message);
+            Ok(result) => {
+                self.hub.log(LogLevel::Info, &result.message);
                 if notifications {
-                    notify::show(action.label(), &message);
+                    notify::show(action.label(), &result.message);
                 }
             }
             Err(error) => {
@@ -452,11 +463,7 @@ impl Worker {
         }
     }
 
-    fn run_quick(
-        &self,
-        action: QuickAction,
-        game: Option<String>,
-    ) -> anyhow::Result<(String, String)> {
+    fn run_quick(&self, action: QuickAction, game: Option<String>) -> anyhow::Result<QuickOutcome> {
         let ctx = self.hub.context().map_err(anyhow::Error::msg)?;
         let settings = self.settings();
         let game = match game {
@@ -469,10 +476,11 @@ impl Worker {
         match action {
             QuickAction::Quicksave => {
                 let result = api::quicksave(&ctx, &request)?;
-                Ok((
+                Ok(QuickOutcome {
                     game,
-                    format!("{name}: quicksaved ({})", result.backup.display_id()),
-                ))
+                    message: format!("{name}: quicksaved ({})", result.backup.display_id()),
+                    quickload_attempts: None,
+                })
             }
             QuickAction::Quickload => {
                 let result = api::quickload(&ctx, &request)?;
@@ -485,7 +493,11 @@ impl Worker {
                 if running {
                     message.push_str(". Load your character from the title screen now");
                 }
-                Ok((game, message))
+                Ok(QuickOutcome {
+                    game,
+                    message,
+                    quickload_attempts: Some((result.snapshot_id, result.attempts)),
+                })
             }
         }
     }
@@ -920,12 +932,16 @@ mod tests {
             setup.processes.set_running(DS3_EXE);
             setup.hub.settings.lock().unwrap().active_game = Some("elden-ring".into());
 
-            let (slug, message) = Worker::new(setup.hub.clone())
+            let outcome = Worker::new(setup.hub.clone())
                 .run_quick(QuickAction::Quicksave, None)
                 .unwrap();
 
-            assert_eq!(slug, "ds3");
-            assert!(message.contains("quicksaved (ds3/"), "{message}");
+            assert_eq!(outcome.game, "ds3");
+            assert!(
+                outcome.message.contains("quicksaved (ds3/"),
+                "{}",
+                outcome.message
+            );
             assert_eq!(quicksaves(&setup), 1);
             // The quick action used the hub's context, not a new one.
             assert_eq!(setup.loads.load(Ordering::SeqCst), 1);
@@ -939,9 +955,13 @@ mod tests {
             assert!(error.to_string().contains("no active game"), "{error}");
 
             setup.hub.settings.lock().unwrap().active_game = Some("ds3".into());
-            let (slug, message) = worker.run_quick(QuickAction::Quicksave, None).unwrap();
-            assert_eq!(slug, "ds3");
-            assert!(message.contains("quicksaved (ds3/"), "{message}");
+            let outcome = worker.run_quick(QuickAction::Quicksave, None).unwrap();
+            assert_eq!(outcome.game, "ds3");
+            assert!(
+                outcome.message.contains("quicksaved (ds3/"),
+                "{}",
+                outcome.message
+            );
             assert_eq!(quicksaves(&setup), 1);
         }
 
@@ -1084,6 +1104,7 @@ mod tests {
             assert_eq!(first.seq, 1);
             assert_eq!(first.game, "ds3");
             assert_eq!(first.action, QuickAction::Quicksave);
+            assert_eq!(first.quickload_attempts, None);
 
             // Succeeds via window route for quickload.
             worker.handle(HubCommand::QuickFor {
@@ -1101,6 +1122,23 @@ mod tests {
             assert_eq!(second.seq, 2);
             assert_eq!(second.game, "ds3");
             assert_eq!(second.action, QuickAction::Quickload);
+            assert_eq!(second.quickload_attempts.as_ref().map(|(_, n)| *n), Some(1));
+
+            // A second quickload increments the confirmed count to 2.
+            worker.handle(HubCommand::QuickFor {
+                action: QuickAction::Quickload,
+                game: "ds3".into(),
+            });
+            let third = setup
+                .hub
+                .state
+                .lock()
+                .unwrap()
+                .last_quick
+                .clone()
+                .expect("second quickload recorded");
+            assert_eq!(third.seq, 3);
+            assert_eq!(third.quickload_attempts.as_ref().map(|(_, n)| *n), Some(2));
         }
     }
 }

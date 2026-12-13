@@ -108,6 +108,8 @@ pub struct AppSettings {
     /// Show the game's locally cached Steam hero art behind the checkpoint
     /// card.
     pub show_game_art: bool,
+    /// Show the attempt count ("attempt n") on the checkpoint card.
+    pub show_attempt_count: bool,
     /// Per-game snapshot table sort order in `[app.snapshot_sort]`, e.g.
     /// `elden-ring = "label.asc"`. Read here, but changed only through
     /// [`set_snapshot_sort`], outside the Settings draft.
@@ -135,6 +137,7 @@ impl Default for AppSettings {
             active_game: None,
             quickload_hint_dismissed: false,
             show_game_art: true,
+            show_attempt_count: true,
             snapshot_sort: BTreeMap::new(),
             snapshot_kinds: KindFilter::default(),
         }
@@ -187,6 +190,7 @@ pub fn app_settings(doc: &ConfigDocument) -> AppSettings {
             defaults.quickload_hint_dismissed,
         ),
         show_game_art: bool_or("show_game_art", defaults.show_game_art),
+        show_attempt_count: bool_or("show_attempt_count", defaults.show_attempt_count),
         snapshot_sort: app
             .get("snapshot_sort")
             .and_then(Item::as_table_like)
@@ -426,6 +430,7 @@ pub fn set_app_settings(doc: &mut ConfigDocument, settings: &AppSettings) -> any
         settings.quickload_hint_dismissed,
     );
     set_value(app, "show_game_art", settings.show_game_art);
+    set_value(app, "show_attempt_count", settings.show_attempt_count);
     Ok(())
 }
 
@@ -807,6 +812,21 @@ mod tests {
 
         let reloaded = app_settings(&ConfigDocument::load(&path).unwrap());
         assert!(!reloaded.show_game_art);
+    }
+
+    #[test]
+    fn show_attempt_count_defaults_on_and_round_trips() {
+        let (_dir, path) = temp_config("");
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        let mut settings = app_settings(&doc);
+        assert!(settings.show_attempt_count);
+
+        settings.show_attempt_count = false;
+        set_app_settings(&mut doc, &settings).unwrap();
+        doc.save().unwrap();
+
+        let reloaded = app_settings(&ConfigDocument::load(&path).unwrap());
+        assert!(!reloaded.show_attempt_count);
     }
 
     #[test]

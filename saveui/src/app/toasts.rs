@@ -65,6 +65,12 @@ pub(super) enum UndoAction {
         /// `(snapshot_id, previous_label)`.
         previous: Vec<(String, Option<String>)>,
     },
+    /// Restore a snapshot's attempt count after resetting it.
+    ResetAttempts {
+        game: String,
+        id: String,
+        previous: u32,
+    },
 }
 
 /// A toast message paired with its optional Undo payload.
@@ -491,11 +497,30 @@ pub(super) fn build_rename_toast(
     }
 }
 
+/// Builds the toast and Undo payload for resetting a snapshot's attempt count.
+pub(super) fn build_reset_attempts_toast(game: &str, id: &str, previous: u32) -> ToastSpec {
+    ToastSpec {
+        message: "Reset attempts".to_owned(),
+        undo: Some(UndoAction::ResetAttempts {
+            game: game.to_owned(),
+            id: id.to_owned(),
+            previous,
+        }),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct PendingRename {
     pub game: String,
     pub old_label: Option<String>,
     pub kind: Option<SnapshotKind>,
+    pub is_undo: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PendingAttemptsReset {
+    pub game: String,
+    pub old_attempts: u32,
     pub is_undo: bool,
 }
 
@@ -517,6 +542,7 @@ pub(super) struct Toasts {
     shown_label_retention_hint: bool,
     pending_moves: HashMap<String, VecDeque<Option<String>>>,
     pending_renames: HashMap<String, VecDeque<PendingRename>>,
+    pending_attempts: HashMap<String, VecDeque<PendingAttemptsReset>>,
     pending_quick_undo: Option<PendingQuickUndo>,
 }
 
@@ -619,6 +645,43 @@ impl Toasts {
         entry
     }
 
+    pub(super) fn remember_reset_attempts(&mut self, game: &str, id: &str, old_attempts: u32) {
+        self.pending_attempts
+            .entry(id.to_owned())
+            .or_default()
+            .push_back(PendingAttemptsReset {
+                game: game.to_owned(),
+                old_attempts,
+                is_undo: false,
+            });
+    }
+
+    pub(super) fn remember_undo_attempts(&mut self, game: &str, id: &str) {
+        self.pending_attempts
+            .entry(id.to_owned())
+            .or_default()
+            .push_back(PendingAttemptsReset {
+                game: game.to_owned(),
+                old_attempts: 0,
+                is_undo: true,
+            });
+    }
+
+    pub(super) fn take_pending_attempts(&mut self, id: &str) -> Option<PendingAttemptsReset> {
+        let entry = self
+            .pending_attempts
+            .get_mut(id)
+            .and_then(VecDeque::pop_front);
+        if self
+            .pending_attempts
+            .get(id)
+            .is_some_and(VecDeque::is_empty)
+        {
+            self.pending_attempts.remove(id);
+        }
+        entry
+    }
+
     /// Returns `true` at most once per session when labelling a quick, auto or
     /// safety snapshot, so the toast can explain that labelled snapshots are kept.
     pub(super) fn take_label_retention_hint(&mut self, kind: Option<SnapshotKind>) -> bool {
@@ -697,6 +760,22 @@ impl SaveUiApp {
         self.toasts.remember_rename(game, id, old_label, kind);
     }
 
+    pub(super) fn remember_reset_attempts(&mut self, game: &str, id: &str) {
+        let old_attempts = self
+            .snapshots
+            .iter()
+            .find(|snapshot| snapshot.id == id)
+            .map(|snapshot| snapshot.attempts)
+            .or_else(|| {
+                self.quick
+                    .as_ref()
+                    .and_then(|quick| quick.quicksaves.iter().find(|s| s.id == id))
+                    .map(|snapshot| snapshot.attempts)
+            })
+            .unwrap_or(0);
+        self.toasts.remember_reset_attempts(game, id, old_attempts);
+    }
+
     pub(super) fn show_toasts(&mut self, ctx: &egui::Context) {
         let recording_hotkey = self
             .settings_form
@@ -759,6 +838,13 @@ impl SaveUiApp {
                     });
                 }
             }
+            UndoAction::ResetAttempts { game, id, previous } => {
+                self.toasts.remember_undo_attempts(&game, &id);
+                self.jobs.spawn(Job::SetAttempts {
+                    id,
+                    attempts: previous,
+                });
+            }
         }
     }
 
@@ -797,6 +883,43 @@ impl SaveUiApp {
                             summary.label.as_deref(),
                             retention_hint,
                         );
+                        self.toasts.push_undo(spec);
+                    }
+                    _ => {}
+                }
+                self.reload_snapshots();
+            }
+            Err(error) => self.log_error(error),
+        }
+    }
+
+    pub(super) fn finish_set_attempts(&mut self, id: &str, result: Outcome<SnapshotSummary>) {
+        let pending = self.toasts.take_pending_attempts(id);
+        match result {
+            Ok(summary) => {
+                let message = if summary.attempts == 0 {
+                    format!("Reset attempts for {id}")
+                } else {
+                    format!("Set attempts for {id} to {}", summary.attempts)
+                };
+                self.deps.hub.log(LogLevel::Info, message);
+                self.apply_attempts_update(id, summary.attempts);
+                match pending {
+                    Some(PendingAttemptsReset { is_undo: true, .. }) => {
+                        let unit = if summary.attempts == 1 {
+                            "attempt"
+                        } else {
+                            "attempts"
+                        };
+                        self.toasts
+                            .push_info(format!("Restored {} {unit}", summary.attempts));
+                    }
+                    Some(PendingAttemptsReset {
+                        game,
+                        old_attempts,
+                        is_undo: false,
+                    }) if summary.attempts != old_attempts => {
+                        let spec = build_reset_attempts_toast(&game, id, old_attempts);
                         self.toasts.push_undo(spec);
                     }
                     _ => {}
@@ -1257,6 +1380,32 @@ mod tests {
         assert!(toasts.take_label_retention_hint(Some(SnapshotKind::Quick)));
         assert!(!toasts.take_label_retention_hint(Some(SnapshotKind::Auto)));
         assert!(!toasts.take_label_retention_hint(Some(SnapshotKind::Safety)));
+    }
+
+    #[test]
+    fn reset_attempts_toast_records_previous_count_for_undo() {
+        let spec = build_reset_attempts_toast("er", "er/1", 18);
+        assert_eq!(spec.message, "Reset attempts");
+        assert_eq!(
+            spec.undo,
+            Some(UndoAction::ResetAttempts {
+                game: "er".into(),
+                id: "er/1".into(),
+                previous: 18,
+            })
+        );
+
+        let mut toasts = Toasts::default();
+        toasts.remember_reset_attempts("er", "er/1", 18);
+        let pending = toasts.take_pending_attempts("er/1").unwrap();
+        assert_eq!(pending.game, "er");
+        assert_eq!(pending.old_attempts, 18);
+        assert!(!pending.is_undo);
+        assert!(toasts.take_pending_attempts("er/1").is_none());
+
+        toasts.remember_undo_attempts("er", "er/1");
+        let undo_pending = toasts.take_pending_attempts("er/1").unwrap();
+        assert!(undo_pending.is_undo);
     }
 
     fn ctrl_z() -> egui::Event {

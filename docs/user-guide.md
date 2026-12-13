@@ -83,7 +83,7 @@ Right-click a snapshot (which also selects it), click the **⋯** at the end of 
 
 - **Make quick slot**: quickload restores this snapshot until you quicksave again. On the current quick slot it reads **Quick slot**, ticked.
 - **Restore…**: selects it and opens the [Restore dialog](#backups-and-restores).
-- **Rename**: edits its label in the details panel.
+- **Rename**: edits its label right in its row (see [Renaming a snapshot](#renaming-a-snapshot)).
 - **Move to**: **Unfiled**, any folder (the current one is ticked), or **New folder…**, which creates a folder and moves the snapshot into it.
 - **Copy a character from this…** (Elden Ring): opens **Characters** with this snapshot to copy from.
 - **Copy snapshot ID**, for `savectl`.
@@ -91,6 +91,38 @@ Right-click a snapshot (which also selects it), click the **⋯** at the end of 
 - **Delete**: moves it straight to the Trash without asking to confirm, with an 8-second **Undo** toast (**Ctrl+Z**).
 
 An incomplete snapshot only offers **Copy snapshot ID**, **Show in file manager** and **Delete**. While a backup, restore or other change is running, items that would change something wait until it finishes.
+
+### Selecting several snapshots
+
+**Ctrl**-click snapshots to add or remove them one at a time, **Shift**-click to select everything between the last one you clicked and this one, or press **Ctrl+A** to select every snapshot in the list. The details panel keeps showing the one you clicked last. With several selected, the menu's **Move to**, **Copy snapshot IDs** and **Delete** act on all of them (one **Undo** puts them all back); the other items need a single snapshot. Snapshots hidden by a new filter drop out of the selection.
+
+### Renaming a snapshot
+
+Press **F2**, double-click the label, or choose **Rename** in the snapshot's menu to edit the label in its row, with the old label selected so you can type straight over it. Press **Enter** or click elsewhere to save, **Esc** to cancel, and clear it to remove the label. While you type, no other shortcut fires. The first time you label a quicksave, auto-backup or safety snapshot, the toast reminds you that labelled snapshots are kept until you delete them.
+
+### Keyboard shortcuts
+
+These work in the game view while you aren't typing in a field and no dialog or menu is open. The app never takes your quicksave and quickload hotkeys for itself.
+
+| Key | Does |
+| --- | --- |
+| **↑ ↓**, **Home End**, **PgUp PgDn** | move the selection; add **Shift** to select a range |
+| **Ctrl+A** | select every snapshot in the list |
+| **Enter** | make the selected snapshot the quick slot |
+| **Ctrl+R** | **Restore…** the selected snapshot |
+| **F2** | rename it |
+| **M** | open **Move to** at its row |
+| **Del** | move it (or every selected snapshot) to the Trash, and select the next one |
+| **Space** | show or hide the details panel |
+| **Esc** | close the details panel, then clear the selection, then clear the filter |
+| **Shift+F10** or **Menu** | open the snapshot menu |
+| **Ctrl+F** | filter the list |
+| **Ctrl+Z** | undo, while an **Undo** toast is showing |
+| **Alt+←** / **Alt+→** | step the quick slot to the older / newer quicksave |
+| **Ctrl+1**…**Ctrl+9** | switch to the first to ninth game in the navigator |
+| **Ctrl+Shift+N** | new folder |
+| **Ctrl+,** | Settings |
+| **Ctrl+`** | the Activity drawer |
 
 Every quickload first keeps the save it replaces as a *safety* snapshot, unless that exact save is already stored. A mistaken quickload is never a lost save.
 

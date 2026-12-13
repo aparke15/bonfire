@@ -17,7 +17,7 @@ use crate::{
 use eframe::egui::{self, text::CCursorRange};
 use savecore::{
     config::ConfigDocument,
-    types::{DetectGame, QuickSelection},
+    types::{DetectGame, FolderInfo, QuickSelection},
 };
 use std::path::Path;
 
@@ -41,7 +41,8 @@ pub(super) enum SnapshotAction {
     OpenRestore {
         id: String,
     },
-    /// Select it and edit its label in the details panel.
+    /// Edit its label in its table row, or in the details panel when the
+    /// table doesn't show it.
     StartRename {
         id: String,
     },
@@ -58,6 +59,19 @@ pub(super) enum SnapshotAction {
     },
     ShowInFileManager {
         dir: String,
+    },
+    /// Move every selected snapshot to one folder.
+    MoveAll {
+        ids: Vec<String>,
+        folder: Option<String>,
+    },
+    /// Move every selected snapshot to the Trash.
+    DeleteAll {
+        ids: Vec<String>,
+    },
+    /// Copy the selected snapshots' IDs, one per line.
+    CopyIds {
+        ids: Vec<String>,
     },
 }
 
@@ -78,11 +92,20 @@ impl SnapshotAction {
                 game: game.to_owned(),
                 action: Organize::Delete { ids: vec![id] },
             },
+            Self::MoveAll { ids, folder } => Job::Organize {
+                game: game.to_owned(),
+                action: Organize::MoveAll { ids, folder },
+            },
+            Self::DeleteAll { ids } => Job::Organize {
+                game: game.to_owned(),
+                action: Organize::Delete { ids },
+            },
             Self::OpenRestore { .. }
             | Self::StartRename { .. }
             | Self::MoveToNewFolder { .. }
             | Self::CopyCharacterFrom { .. }
             | Self::CopyId { .. }
+            | Self::CopyIds { .. }
             | Self::ShowInFileManager { .. } => return None,
         })
     }
@@ -150,6 +173,7 @@ impl SaveUiApp {
                 ui.ctx().memory_mut(|mem| mem.surrender_focus(filter_id));
             } else if !filter_focused
                 && !ui.ctx().text_edit_focused()
+                && self.rename.is_none()
                 && self.selected_snapshot.is_none()
                 && !self.text_filter.is_empty()
                 && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -261,9 +285,41 @@ impl SaveUiApp {
         let columns = snapshot_table::columns(show_folder);
         let sort = self.sort_for_game(&game.slug);
         let writing = self.jobs.writing() || self.deps.hub.state.lock().unwrap().busy;
+        let folders: Vec<FolderInfo> = self
+            .folders
+            .as_ref()
+            .map(|folders| folders.folders.clone())
+            .unwrap_or_default();
+
+        // The rows in table order, for the selection and the keys.
+        let order: Vec<&str> = {
+            let quick = QuickSlotState {
+                current: self
+                    .quick
+                    .as_ref()
+                    .and_then(|quick| quick.current.as_deref()),
+                pending: None,
+            };
+            snapshot_table::rows(&visible, quick, sort, &folders)
+                .iter()
+                .map(|row| row.snapshot.id.as_str())
+                .collect()
+        };
+        self.sync_selection(&order);
+        let mut menu_selection = self.multi_selection();
+        let context = MenuContext {
+            folders: &folders,
+            characters: game.characters,
+            writing,
+            selection: &menu_selection,
+        };
+        self.table_keys(ui, game, &order, context);
+        // The keys may have changed the selection.
+        menu_selection = self.multi_selection();
+        let keys = !self.modal_open();
 
         let mut actions = Vec::new();
-        let mut select = None;
+        let mut selection_events = Vec::new();
         let mut sort_changed = None;
         let mut clear_filter = false;
         {
@@ -311,25 +367,28 @@ impl SaveUiApp {
                 selected: self.selected_snapshot.as_deref(),
                 reveal: self.pending_reveal.as_deref(),
                 menu: MenuContext {
-                    folders: self
-                        .folders
-                        .as_ref()
-                        .map_or(&[][..], |folders| folders.folders.as_slice()),
+                    folders: &folders,
                     characters: game.characters,
                     writing,
+                    selection: &menu_selection,
                 },
-                keys: !self.modal_open(),
+                keys,
+                rename: self.rename.as_mut(),
+                follow: self.follow.as_deref(),
+                move_menu: self.open_move_menu,
                 filtered: filter_active,
             };
             for event in table.show(ui) {
                 match event {
-                    TableEvent::Select(id) => select = Some(id),
                     TableEvent::Sort(new_sort) => sort_changed = Some(new_sort),
                     TableEvent::Action(action) => actions.push(action),
+                    event => selection_events.push(event),
                 }
             }
         }
         self.pending_reveal = None;
+        self.follow = None;
+        self.open_move_menu = false;
         if clear_filter {
             self.text_filter.clear();
         }
@@ -340,11 +399,8 @@ impl SaveUiApp {
                 ui.ctx().request_repaint();
             }
         }
-        if let Some(id) = select {
-            self.select_snapshot(Some(id));
-            // Clicking the selected row reopens a closed panel.
-            self.details_open = true;
-            ui.ctx().request_repaint();
+        for event in selection_events {
+            self.table_selection_event(ui.ctx(), &order, event);
         }
         for action in actions {
             self.dispatch(ui.ctx(), &game.slug, action);
@@ -365,11 +421,7 @@ impl SaveUiApp {
                 );
             }
             SnapshotAction::OpenRestore { id } => self.open_restore(game, id),
-            SnapshotAction::StartRename { id } => {
-                self.select_snapshot(Some(id));
-                self.details_open = true;
-                self.focus_label = true;
-            }
+            SnapshotAction::StartRename { id } => self.start_rename(ctx, game, id),
             SnapshotAction::MoveToNewFolder { id } => {
                 self.open_folder_dialog(Dialog::new_folder_for(id));
             }
@@ -380,6 +432,14 @@ impl SaveUiApp {
                     .hub
                     .log(LogLevel::Info, format!("Copied the snapshot ID {id}"));
                 self.toasts.push_info("Copied snapshot ID");
+            }
+            SnapshotAction::CopyIds { ids } => {
+                ctx.copy_text(ids.join("\n"));
+                self.deps
+                    .hub
+                    .log(LogLevel::Info, format!("Copied {} snapshot IDs", ids.len()));
+                self.toasts
+                    .push_info(format!("Copied {} snapshot IDs", ids.len()));
             }
             SnapshotAction::ShowInFileManager { dir } => {
                 let hub = self.deps.hub.clone();
@@ -395,6 +455,11 @@ impl SaveUiApp {
             action => {
                 match &action {
                     SnapshotAction::Move { id, .. } => self.remember_move(id),
+                    SnapshotAction::MoveAll { ids, .. } => {
+                        for id in ids {
+                            self.remember_move(id);
+                        }
+                    }
                     SnapshotAction::Rename { id, .. } => self.remember_rename(game, id),
                     _ => {}
                 }
@@ -449,6 +514,26 @@ mod tests {
                     if game == "ds3" && id == ID && target == folder
             ));
         }
+    }
+
+    #[test]
+    fn a_multi_selection_moves_and_deletes_together() {
+        let ids = vec![ID.to_owned(), "ds3/20000102T000000.000Z".to_owned()];
+        let action = SnapshotAction::MoveAll {
+            ids: ids.clone(),
+            folder: Some("Bosses".into()),
+        };
+        assert!(matches!(
+            action.into_job("ds3").unwrap(),
+            Job::Organize { game, action: Organize::MoveAll { ids: moved, folder: Some(folder) } }
+                if game == "ds3" && moved == ids && folder == "Bosses"
+        ));
+        let action = SnapshotAction::DeleteAll { ids: ids.clone() };
+        assert!(matches!(
+            action.into_job("ds3").unwrap(),
+            Job::Organize { action: Organize::Delete { ids: deleted }, .. } if deleted == ids
+        ));
+        assert!(SnapshotAction::CopyIds { ids }.into_job("ds3").is_none());
     }
 
     #[test]

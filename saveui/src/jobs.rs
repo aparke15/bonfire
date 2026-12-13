@@ -105,6 +105,11 @@ pub enum Organize {
         id: String,
         folder: Option<String>,
     },
+    /// Moves every snapshot in `ids` to one folder (a multi-selection).
+    MoveAll {
+        ids: Vec<String>,
+        folder: Option<String>,
+    },
     /// Moves each snapshot back to its individual prior folder (for Undo).
     MoveMany {
         moves: Vec<(String, Option<String>)>,
@@ -475,6 +480,23 @@ fn organize(ctx: &Context, game: &str, action: &Organize) -> anyhow::Result<Orga
                 message,
             }
         }
+        Organize::MoveAll { ids, folder } => {
+            let mut moved = Vec::with_capacity(ids.len());
+            let mut target = folder.clone();
+            for id in ids {
+                target = api::move_snapshot(ctx, id, folder.as_deref())?.folder;
+                moved.push(id.clone());
+            }
+            let message = match &target {
+                Some(folder) => format!("Moved {} snapshots to \"{folder}\"", moved.len()),
+                None => format!("Moved {} snapshots to Unfiled", moved.len()),
+            };
+            Organized::Moved {
+                ids: moved,
+                folder: target,
+                message,
+            }
+        }
         Organize::MoveMany { moves } => {
             let mut moved = Vec::with_capacity(moves.len());
             let mut first_folder: Option<Option<String>> = None;
@@ -721,6 +743,46 @@ mod tests {
             quick_after.as_ref().and_then(|q| q.current.as_deref()),
             None
         );
+    }
+
+    #[test]
+    fn move_all_files_every_snapshot_in_one_folder() {
+        let fixture = Fixture::ds3();
+        let ctx = fixture.ctx();
+        let req = BackupRequest {
+            game_slug: "ds3".into(),
+            ..Default::default()
+        };
+        let a = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
+        let b = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
+        api::create_folder(&ctx, "ds3", "Bosses").unwrap();
+        let Organized::Moved { ids, folder, .. } = organize(
+            &ctx,
+            "ds3",
+            &Organize::MoveAll {
+                ids: vec![a.clone(), b.clone()],
+                folder: Some("bosses".into()),
+            },
+        )
+        .unwrap() else {
+            panic!("expected Moved");
+        };
+        assert_eq!(ids, vec![a.clone(), b.clone()]);
+        assert_eq!(
+            folder.as_deref(),
+            Some("Bosses"),
+            "the folder's own spelling"
+        );
+        for id in [&a, &b] {
+            assert_eq!(
+                api::show_snapshot(&ctx, id)
+                    .unwrap()
+                    .snapshot
+                    .folder
+                    .as_deref(),
+                Some("Bosses")
+            );
+        }
     }
 
     #[test]

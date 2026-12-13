@@ -32,9 +32,11 @@ mod details;
 mod dialogs;
 mod format;
 mod game;
+mod keys;
 mod log;
 mod navigator;
 mod restore;
+mod selection;
 mod settings;
 mod snapshot_menu;
 mod snapshot_table;
@@ -133,7 +135,19 @@ pub struct SaveUiApp {
     /// "Delete for good" was ticked for the selected trash entry, or for
     /// emptying the trash.
     confirm_forever: bool,
+    /// The primary selected snapshot: the one the details panel and
+    /// single-snapshot actions use. Always one of `selection`.
     selected_snapshot: Option<String>,
+    /// Every selected snapshot (Ctrl-click, Shift-click, Ctrl+A).
+    selection: selection::Selection,
+    /// The snapshot table's rows, by ID, in the order last drawn.
+    table_order: Vec<String>,
+    /// The label being edited in its table cell.
+    rename: Option<selection::InlineRename>,
+    /// A snapshot the table keeps in view after the keyboard moved to it.
+    follow: Option<String>,
+    /// The M key asked for the Move to menu at the selected row.
+    open_move_menu: bool,
     /// The details panel is open (while a snapshot is selected).
     details_open: bool,
     details: Option<ShowSnapshotResult>,
@@ -217,6 +231,11 @@ impl SaveUiApp {
             plan_request: 0,
             confirm_forever: false,
             selected_snapshot: None,
+            selection: Default::default(),
+            table_order: Vec::new(),
+            rename: None,
+            follow: None,
+            open_move_menu: false,
             details_open: false,
             details: None,
             inspector: Default::default(),
@@ -297,6 +316,8 @@ impl SaveUiApp {
         self.selected_trash = None;
         self.dialog = None;
         self.restore = None;
+        self.rename = None;
+        self.table_order.clear();
         self.confirm_forever = false;
         self.characters = CharactersTab::default();
         if self.tab == GameTab::Characters {
@@ -307,9 +328,16 @@ impl SaveUiApp {
         self.reload_snapshots();
     }
 
-    /// Selects a snapshot (opening the details panel) or none. Only its
-    /// metadata is read: the panel verifies the archive once it shows it.
+    /// Selects just this snapshot (opening the details panel) or none. Only
+    /// its metadata is read: the panel verifies the archive once it shows it.
     fn select_snapshot(&mut self, id: Option<String>) {
+        self.selection.reset(id.as_deref());
+        self.focus_snapshot(id);
+    }
+
+    /// Makes `id` the primary selected snapshot, which the details panel
+    /// shows, leaving the rest of the selection as it is.
+    fn focus_snapshot(&mut self, id: Option<String>) {
         if self.selected_snapshot == id {
             return;
         }
@@ -681,6 +709,8 @@ impl eframe::App for SaveUiApp {
             .as_ref()
             .is_some_and(settings::SettingsForm::is_recording);
         self.folder_shortcut(ctx);
+        self.game_keys(ctx, recording_hotkey);
+        self.end_stale_rename(ctx);
         if !self.modal_open()
             && !recording_hotkey
             && !self.theme_settings.building()

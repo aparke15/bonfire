@@ -438,10 +438,28 @@ impl<'a> LockedSnapshotStore<'a> {
         id: &SnapshotId,
         change: impl FnOnce(&mut SnapshotMetadata),
     ) -> anyhow::Result<StoredSnapshot> {
-        let mut loaded = self.load(id)?;
+        self.update_metadata_in(id, Location::Live, change)
+    }
+
+    /// Loads a snapshot's metadata in `location`, applies `change` and writes
+    /// it back.
+    pub fn update_metadata_in(
+        &self,
+        id: &SnapshotId,
+        location: Location,
+        change: impl FnOnce(&mut SnapshotMetadata),
+    ) -> anyhow::Result<StoredSnapshot> {
+        let dir = self.dir(id, location);
+        if !dir.is_dir() {
+            match location {
+                Location::Live => bail!("snapshot not found: {id}"),
+                Location::Trash => bail!("{id} is not in the trash"),
+            }
+        }
+        let mut loaded = snapshot::load(Some(id), &dir)?;
         change(&mut loaded.metadata);
         snapshot::write_metadata(&loaded.dir, &loaded.metadata)?;
-        Ok(self.read(id.clone(), &loaded.dir, Location::Live))
+        Ok(self.read(id.clone(), &loaded.dir, location))
     }
 }
 
@@ -515,6 +533,7 @@ mod tests {
             label: None,
             notes: None,
             folder: None,
+            location: None,
             steam_id64: None,
             source_path: "/saves".into(),
             files: Vec::new(),

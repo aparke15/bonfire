@@ -249,6 +249,7 @@ mod tests {
             kind: Some(SnapshotKind::Manual),
             label: None,
             folder: None,
+            location: None,
             steam_id64: None,
             file_count: None,
             archive_size: None,

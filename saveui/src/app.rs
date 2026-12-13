@@ -775,6 +775,7 @@ mod tests {
             kind,
             label: None,
             folder: None,
+            location: None,
             steam_id64: None,
             file_count: None,
             archive_size: None,

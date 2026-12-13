@@ -53,6 +53,9 @@ enum Cmd {
         /// File the snapshot in this folder (created if needed).
         #[arg(long)]
         folder: Option<String>,
+        /// Free-text in-game location (e.g. "Altus Plateau").
+        #[arg(long)]
+        location: Option<String>,
         /// Write the snapshot into this directory instead of the backup root.
         #[arg(long, value_name = "DIR")]
         out: Option<Utf8PathBuf>,
@@ -142,11 +145,14 @@ enum Cmd {
     ListSnapshots {
         game_slug: Option<String>,
         /// Only snapshots in this folder.
-        #[arg(long, conflicts_with = "unfiled")]
+        #[arg(long, conflicts_with_all = ["unfiled", "location"])]
         folder: Option<String>,
         /// Only snapshots in no folder.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "location")]
         unfiled: bool,
+        /// Only snapshots at this location (across all folders).
+        #[arg(long)]
+        location: Option<String>,
     },
     /// List the character slots of the live save or a snapshot (Elden Ring).
     Characters {
@@ -196,6 +202,9 @@ enum Cmd {
     /// A game's snapshot folders.
     #[command(subcommand)]
     Folder(FolderCmd),
+    /// A game's snapshot locations.
+    #[command(subcommand)]
+    Location(LocationCmd),
     /// File a snapshot in a folder (created if needed); omit the folder to
     /// unfile it.
     Move {
@@ -255,6 +264,32 @@ enum FolderCmd {
     },
 }
 
+#[derive(Subcommand)]
+enum LocationCmd {
+    /// List a game's locations and how many snapshots each holds.
+    List { game_slug: String },
+    /// Set the location on one or more snapshots (pass "" to clear).
+    Set {
+        /// Free-text location (pass "" to clear).
+        location: String,
+        /// Snapshot ID(s) (`<game>/<timestamp>`).
+        #[arg(required = true)]
+        snapshots: Vec<String>,
+    },
+    /// Clear the location on one or more snapshots.
+    Clear {
+        /// Snapshot ID(s) (`<game>/<timestamp>`).
+        #[arg(required = true)]
+        snapshots: Vec<String>,
+    },
+    /// Rename a location across every snapshot of a game (including Trash).
+    Rename {
+        game_slug: String,
+        from: String,
+        to: String,
+    },
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let json = cli.json;
@@ -305,6 +340,7 @@ fn run(cli: Cli) -> Result<()> {
             label,
             notes,
             folder,
+            location,
             out,
             steam_id64,
             dry_run,
@@ -317,6 +353,7 @@ fn run(cli: Cli) -> Result<()> {
                     label,
                     notes,
                     folder,
+                    location,
                     out_dir: out.map(|path| path.to_string()),
                     dry_run,
                     ..Default::default()
@@ -518,11 +555,13 @@ fn run(cli: Cli) -> Result<()> {
             game_slug,
             folder,
             unfiled,
+            location,
         } => {
-            let filter = match folder {
-                Some(folder) => SnapshotFilter::Folder(folder),
-                None if unfiled => SnapshotFilter::Unfiled,
-                None => SnapshotFilter::All,
+            let filter = match (folder, location) {
+                (Some(folder), _) => SnapshotFilter::Folder(folder),
+                (None, Some(location)) => SnapshotFilter::Location(location),
+                (None, None) if unfiled => SnapshotFilter::Unfiled,
+                (None, None) => SnapshotFilter::All,
             };
             let result = api::list_snapshots(&ctx, game_slug.as_deref(), &filter)?;
             if json {
@@ -726,6 +765,65 @@ fn run(cli: Cli) -> Result<()> {
                 result.unfiled
             );
         }
+        Cmd::Location(LocationCmd::List { game_slug }) => {
+            let result = api::list_locations(&ctx, &game_slug)?;
+            if json {
+                return print_json(&result);
+            }
+            if result.locations.is_empty() {
+                println!("no locations for {}", result.game_slug);
+            }
+            for location in &result.locations {
+                println!(
+                    "{}  ({} snapshot(s))",
+                    location.name, location.snapshot_count
+                );
+            }
+        }
+        Cmd::Location(LocationCmd::Set {
+            location,
+            snapshots,
+        }) => {
+            let result = api::set_location(&ctx, &snapshots, Some(&location))?;
+            if json {
+                return print_json(&result);
+            }
+            match &result.location {
+                Some(location) => {
+                    for snapshot in &result.snapshots {
+                        println!("{}: location set to \"{location}\"", snapshot.id);
+                    }
+                }
+                None => {
+                    for snapshot in &result.snapshots {
+                        println!("{}: location cleared", snapshot.id);
+                    }
+                }
+            }
+        }
+        Cmd::Location(LocationCmd::Clear { snapshots }) => {
+            let result = api::set_location(&ctx, &snapshots, None)?;
+            if json {
+                return print_json(&result);
+            }
+            for snapshot in &result.snapshots {
+                println!("{}: location cleared", snapshot.id);
+            }
+        }
+        Cmd::Location(LocationCmd::Rename {
+            game_slug,
+            from,
+            to,
+        }) => {
+            let result = api::rename_location(&ctx, &game_slug, &from, &to)?;
+            if json {
+                return print_json(&result);
+            }
+            println!(
+                "renamed \"{from}\" to \"{}\" ({} snapshot(s))",
+                result.location, result.updated
+            );
+        }
         Cmd::Move { snapshot, folder } => {
             let result = api::move_snapshot(&ctx, &snapshot, folder.as_deref())?;
             if json {
@@ -754,6 +852,9 @@ fn run(cli: Cli) -> Result<()> {
                 }
                 if let Some(folder) = &metadata.folder {
                     println!("folder: {folder}");
+                }
+                if let Some(location) = &metadata.location {
+                    println!("location: {location}");
                 }
                 if let Some(notes) = &metadata.notes {
                     println!("notes: {notes}");
@@ -1003,7 +1104,12 @@ fn print_snapshot_line(snapshot: &SnapshotSummary) {
         .as_deref()
         .map(|folder| format!("  [{folder}]"))
         .unwrap_or_default();
-    println!("{}  {kind}{label}{folder}", snapshot.id);
+    let location = snapshot
+        .location
+        .as_deref()
+        .map(|location| format!("  @ {location}"))
+        .unwrap_or_default();
+    println!("{}  {kind}{label}{folder}{location}", snapshot.id);
     if !snapshot.warnings.is_empty() {
         println!("  warnings: {:?}", snapshot.warnings);
     }

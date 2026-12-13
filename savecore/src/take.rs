@@ -267,6 +267,7 @@ impl SaveReading<'_> {
             label: details.label.filter(|label| !label.trim().is_empty()),
             notes: details.notes.filter(|notes| !notes.trim().is_empty()),
             folder,
+            attempts: 0,
             steam_id64: self.source.steam_id64.clone(),
             source_path: self.source.path.clone(),
             files: self.current.files.clone(),

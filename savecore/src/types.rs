@@ -287,6 +287,9 @@ pub struct SnapshotSummary {
     /// The folder the snapshot is filed in.
     #[serde(default)]
     pub folder: Option<String>,
+    /// How many times this snapshot has been quickloaded.
+    #[serde(default)]
+    pub attempts: u32,
     pub steam_id64: Option<String>,
     pub file_count: Option<usize>,
     pub archive_size: Option<u64>,
@@ -359,8 +362,11 @@ pub struct QuicksaveResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuickloadResult {
-    /// The quicksave that was restored.
+    /// The quick slot snapshot that was restored.
     pub snapshot_id: String,
+    /// The snapshot's attempt count after this quickload.
+    #[serde(default)]
+    pub attempts: u32,
     pub restore: RestoreResult,
 }
 

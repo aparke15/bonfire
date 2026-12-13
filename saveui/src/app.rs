@@ -1,5 +1,6 @@
 //! The window.
 
+pub use crate::app_config::KindFilter;
 use crate::{
     Shared, WindowCommand,
     app_config::{self, AppSettings},
@@ -12,7 +13,6 @@ use crate::{
 use eframe::egui;
 use savecore::{
     config::ConfigDocument,
-    snapshot::SnapshotKind,
     types::{
         CharactersResult, DetectGame, EffectiveSettingsResult, ListFoldersResult, QuickSlotsResult,
         RestorePlanResult, ShowSnapshotResult, SnapshotFilter, SnapshotSummary, TrashEntry,
@@ -20,6 +20,7 @@ use savecore::{
 };
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
     rc::Rc,
     sync::{atomic::Ordering, mpsc::Receiver, mpsc::Sender},
     time::{Duration, Instant},
@@ -53,50 +54,6 @@ pub struct AppDeps {
 enum View {
     Game,
     Settings,
-}
-
-/// Which snapshot kinds the browser shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KindFilter {
-    pub manual: bool,
-    pub quick: bool,
-    pub auto: bool,
-    pub safety: bool,
-}
-
-impl Default for KindFilter {
-    fn default() -> Self {
-        Self {
-            manual: true,
-            quick: true,
-            auto: true,
-            safety: false,
-        }
-    }
-}
-
-impl KindFilter {
-    pub fn shows(&self, snapshot: &SnapshotSummary) -> bool {
-        match snapshot.kind {
-            Some(SnapshotKind::Manual) => self.manual,
-            Some(SnapshotKind::Quick) => self.quick,
-            Some(SnapshotKind::Auto) => self.auto,
-            Some(SnapshotKind::Safety) => self.safety,
-            // Incomplete or unreadable snapshots always show, with a warning.
-            None => true,
-        }
-    }
-
-    /// Enables the kind of `snapshot` if the filter currently hides it.
-    pub fn ensure_shows(&mut self, snapshot: &SnapshotSummary) {
-        match snapshot.kind {
-            Some(SnapshotKind::Manual) => self.manual = true,
-            Some(SnapshotKind::Quick) => self.quick = true,
-            Some(SnapshotKind::Auto) => self.auto = true,
-            Some(SnapshotKind::Safety) => self.safety = true,
-            None => {}
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -167,6 +124,9 @@ pub struct SaveUiApp {
     /// card's headline. The snapshot table consumes it.
     pub(super) pending_reveal: Option<String>,
     filter: KindFilter,
+    text_filter: String,
+    focus_filter: bool,
+    snapshot_sort: BTreeMap<String, snapshot_table::Sort>,
     folder_view: FolderView,
     folders: Option<ListFoldersResult>,
     trash: Vec<TrashEntry>,
@@ -208,7 +168,15 @@ impl SaveUiApp {
             deps.hub.sender(),
             deps.shared.clone(),
         );
-        let active_game = deps.hub.settings.lock().unwrap().active_game.clone();
+        let (active_game, filter, snapshot_sort) = {
+            let settings = deps.hub.settings.lock().unwrap();
+            let sort = settings
+                .snapshot_sort
+                .iter()
+                .map(|(game, raw)| (game.clone(), snapshot_table::Sort::from_config(raw)))
+                .collect();
+            (settings.active_game.clone(), settings.snapshot_kinds, sort)
+        };
         let seen_quick_seq = deps
             .hub
             .state
@@ -235,7 +203,10 @@ impl SaveUiApp {
             quick: None,
             quick_change: Default::default(),
             pending_reveal: None,
-            filter: KindFilter::default(),
+            filter,
+            text_filter: String::new(),
+            focus_filter: false,
+            snapshot_sort,
             folder_view: FolderView::All,
             folders: None,
             trash: Vec::new(),
@@ -318,6 +289,7 @@ impl SaveUiApp {
         self.folders = None;
         self.trash.clear();
         self.folder_view = FolderView::All;
+        self.text_filter.clear();
         self.selected_trash = None;
         self.dialog = None;
         self.confirm_forever = false;
@@ -353,7 +325,21 @@ impl SaveUiApp {
                 self.folder_view = FolderView::All;
                 self.confirm_forever = false;
             }
+            let before = self.filter;
             self.filter.ensure_shows(&snapshot);
+            if self.filter != before {
+                self.save_kind_filter();
+            }
+            if !self.text_filter.trim().is_empty()
+                && !snapshot_table::matches_text_filter(
+                    &snapshot,
+                    snapshot_table::local_created(&snapshot),
+                    chrono::Local::now().naive_local(),
+                    &self.text_filter,
+                )
+            {
+                self.text_filter.clear();
+            }
         } else if self.folder_view == FolderView::Trash {
             self.folder_view = FolderView::All;
             self.confirm_forever = false;
@@ -736,7 +722,7 @@ fn follow_system_theme(ctx: &egui::Context, shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use savecore::types::SnapshotIntegrity;
+    use savecore::{snapshot::SnapshotKind, types::SnapshotIntegrity};
 
     fn summary(kind: Option<SnapshotKind>) -> SnapshotSummary {
         SnapshotSummary {
@@ -747,6 +733,7 @@ mod tests {
             kind,
             label: None,
             folder: None,
+            attempts: 0,
             steam_id64: None,
             file_count: None,
             archive_size: None,

@@ -2,6 +2,7 @@
 
 use super::{
     FolderView, SaveUiApp,
+    checkpoint_card::marker_for_game,
     snapshot_table::{self, QuickSlotState, SnapshotTable, Sort, TableEvent},
 };
 use crate::{
@@ -80,6 +81,7 @@ impl SaveUiApp {
                         .and_then(|quick| quick.current.as_deref()),
                     pending: self.quick_change.pending(&game.slug),
                 },
+                marker_icon: marker_for_game(&game.slug),
                 selected: self.selected_snapshot.as_deref(),
                 reveal: self.pending_reveal.as_deref(),
             };

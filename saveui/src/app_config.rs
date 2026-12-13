@@ -9,11 +9,73 @@ use anyhow::{Context as _, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use savecore::{
     config::{ConfigDocument, CoreConfig, set_value},
+    snapshot::SnapshotKind,
     toml_edit::{self, Item, TableLike},
+    types::SnapshotSummary,
 };
+use std::collections::BTreeMap;
 
 pub const DEFAULT_QUICKSAVE_KEY: &str = "F5";
 pub const DEFAULT_QUICKLOAD_KEY: &str = "F9";
+
+/// Which snapshot kinds the browser shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KindFilter {
+    pub manual: bool,
+    pub quick: bool,
+    pub auto: bool,
+    pub safety: bool,
+}
+
+impl Default for KindFilter {
+    fn default() -> Self {
+        Self {
+            manual: true,
+            quick: true,
+            auto: true,
+            safety: false,
+        }
+    }
+}
+
+impl KindFilter {
+    pub fn shows(&self, snapshot: &SnapshotSummary) -> bool {
+        match snapshot.kind {
+            Some(SnapshotKind::Manual) => self.manual,
+            Some(SnapshotKind::Quick) => self.quick,
+            Some(SnapshotKind::Auto) => self.auto,
+            Some(SnapshotKind::Safety) => self.safety,
+            // Incomplete or unreadable snapshots always show, with a warning.
+            None => true,
+        }
+    }
+
+    /// Enables the kind of `snapshot` if the filter currently hides it.
+    pub fn ensure_shows(&mut self, snapshot: &SnapshotSummary) {
+        match snapshot.kind {
+            Some(SnapshotKind::Manual) => self.manual = true,
+            Some(SnapshotKind::Quick) => self.quick = true,
+            Some(SnapshotKind::Auto) => self.auto = true,
+            Some(SnapshotKind::Safety) => self.safety = true,
+            None => {}
+        }
+    }
+
+    /// How the toolbar's Kinds popover button names the current selection.
+    pub fn button_label(&self) -> &'static str {
+        match usize::from(self.manual)
+            + usize::from(self.quick)
+            + usize::from(self.auto)
+            + usize::from(self.safety)
+        {
+            4 => "All kinds",
+            3 => "3 of 4 kinds",
+            2 => "2 of 4 kinds",
+            1 => "1 of 4 kinds",
+            _ => "0 of 4 kinds",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppSettings {
@@ -46,6 +108,14 @@ pub struct AppSettings {
     /// Show the game's locally cached Steam hero art behind the checkpoint
     /// card.
     pub show_game_art: bool,
+    /// Per-game snapshot table sort order in `[app.snapshot_sort]`, e.g.
+    /// `elden-ring = "label.asc"`. Read here, but changed only through
+    /// [`set_snapshot_sort`], outside the Settings draft.
+    pub snapshot_sort: BTreeMap<String, String>,
+    /// Which snapshot kinds the browser shows (`[app].snapshot_kinds`). Read
+    /// here, but changed only through [`set_snapshot_kinds`], outside the
+    /// Settings draft.
+    pub snapshot_kinds: KindFilter,
 }
 
 impl Default for AppSettings {
@@ -65,6 +135,8 @@ impl Default for AppSettings {
             active_game: None,
             quickload_hint_dismissed: false,
             show_game_art: true,
+            snapshot_sort: BTreeMap::new(),
+            snapshot_kinds: KindFilter::default(),
         }
     }
 }
@@ -115,6 +187,43 @@ pub fn app_settings(doc: &ConfigDocument) -> AppSettings {
             defaults.quickload_hint_dismissed,
         ),
         show_game_art: bool_or("show_game_art", defaults.show_game_art),
+        snapshot_sort: app
+            .get("snapshot_sort")
+            .and_then(Item::as_table_like)
+            .map(|table| {
+                table
+                    .iter()
+                    .filter_map(|(game, item)| {
+                        item.as_str()
+                            .map(|sort| (game.to_string(), sort.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        snapshot_kinds: app
+            .get("snapshot_kinds")
+            .and_then(Item::as_array)
+            .map(|kinds| {
+                let mut filter = KindFilter {
+                    manual: false,
+                    quick: false,
+                    auto: false,
+                    safety: false,
+                };
+                for kind in kinds.iter().filter_map(toml_edit::Value::as_str) {
+                    if kind.eq_ignore_ascii_case("manual") {
+                        filter.manual = true;
+                    } else if kind.eq_ignore_ascii_case("quick") {
+                        filter.quick = true;
+                    } else if kind.eq_ignore_ascii_case("auto") {
+                        filter.auto = true;
+                    } else if kind.eq_ignore_ascii_case("safety") {
+                        filter.safety = true;
+                    }
+                }
+                filter
+            })
+            .unwrap_or_default(),
     }
 }
 
@@ -163,6 +272,36 @@ fn theme_colors(item: &Item) -> Result<ThemeColors, String> {
 /// Switches to the theme `id`.
 pub fn set_theme(doc: &mut ConfigDocument, id: &str) {
     set_value(doc.table_mut("app"), "theme", id);
+}
+
+/// Saves `game`'s snapshot table sort order in `[app.snapshot_sort]`, without
+/// touching other games or the Settings draft.
+pub fn set_snapshot_sort(doc: &mut ConfigDocument, game: &str, sort: &str) -> anyhow::Result<()> {
+    let app = doc.table_mut("app");
+    let table = app
+        .entry("snapshot_sort")
+        .or_insert_with(toml_edit::table)
+        .as_table_like_mut()
+        .context("`app.snapshot_sort` in the settings file isn't a table")?;
+    set_value(table, game, sort);
+    Ok(())
+}
+
+/// Saves the snapshot kind filter in `[app].snapshot_kinds`, without touching
+/// the Settings draft.
+pub fn set_snapshot_kinds(doc: &mut ConfigDocument, kinds: KindFilter) {
+    let mut array = toml_edit::Array::new();
+    for (enabled, name) in [
+        (kinds.manual, "manual"),
+        (kinds.quick, "quick"),
+        (kinds.auto, "auto"),
+        (kinds.safety, "safety"),
+    ] {
+        if enabled {
+            array.push(name);
+        }
+    }
+    set_value(doc.table_mut("app"), "snapshot_kinds", array);
 }
 
 /// Adds the player's theme, or replaces the one called `original`, and
@@ -668,5 +807,178 @@ mod tests {
 
         let reloaded = app_settings(&ConfigDocument::load(&path).unwrap());
         assert!(!reloaded.show_game_art);
+    }
+
+    #[test]
+    fn snapshot_sort_is_saved_per_game_outside_settings_draft() {
+        let (_dir, path) = temp_config(
+            "[app]\nquicksave_key = \"oops\"\nsounds = true # beep\n\n\
+             [app.snapshot_sort]\nelden-ring = \"label.asc\" # bosses\n",
+        );
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        assert_eq!(
+            app_settings(&doc)
+                .snapshot_sort
+                .get("elden-ring")
+                .map(String::as_str),
+            Some("label.asc")
+        );
+
+        // Changing one game's sort writes alone (even with invalid hotkeys) and
+        // preserves other games and comments.
+        set_snapshot_sort(&mut doc, "ds3", "size.desc").unwrap();
+        doc.save().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("elden-ring = \"label.asc\" # bosses\n"),
+            "{text}"
+        );
+        assert!(text.contains("ds3 = \"size.desc\"\n"), "{text}");
+
+        // Saving regular app settings leaves `[app.snapshot_sort]` untouched.
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        let mut settings = app_settings(&doc);
+        settings.quicksave_key = "F5".into();
+        settings.snapshot_sort.clear();
+        set_app_settings(&mut doc, &settings).unwrap();
+        doc.save().unwrap();
+        let reloaded = app_settings(&ConfigDocument::load(&path).unwrap());
+        assert_eq!(
+            reloaded.snapshot_sort.get("elden-ring").map(String::as_str),
+            Some("label.asc")
+        );
+        assert_eq!(
+            reloaded.snapshot_sort.get("ds3").map(String::as_str),
+            Some("size.desc")
+        );
+    }
+
+    #[test]
+    fn snapshot_sort_can_be_inline_and_mistyped_falls_back() {
+        let (_dir, path) = temp_config("[app]\nsnapshot_sort = { ds3 = \"kind.asc\" }\n");
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        assert_eq!(
+            app_settings(&doc)
+                .snapshot_sort
+                .get("ds3")
+                .map(String::as_str),
+            Some("kind.asc")
+        );
+        set_snapshot_sort(&mut doc, "sekiro", "label.desc").unwrap();
+        doc.save().unwrap();
+        let reloaded = app_settings(&ConfigDocument::load(&path).unwrap());
+        assert_eq!(
+            reloaded.snapshot_sort.get("ds3").map(String::as_str),
+            Some("kind.asc")
+        );
+        assert_eq!(
+            reloaded.snapshot_sort.get("sekiro").map(String::as_str),
+            Some("label.desc")
+        );
+
+        let (_dir, path) = temp_config("[app]\nsnapshot_sort = 42\n");
+        let doc = ConfigDocument::load(&path).unwrap();
+        assert!(app_settings(&doc).snapshot_sort.is_empty());
+    }
+
+    #[test]
+    fn snapshot_kinds_round_trip_and_older_configs_keep_defaults() {
+        // Older config without `snapshot_kinds` loads default (safety off).
+        let (_dir, path) = temp_config("[app]\nquicksave_key = \"oops\"\nsounds = true\n");
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        assert_eq!(app_settings(&doc).snapshot_kinds, KindFilter::default());
+
+        // Written alone, even with invalid hotkeys.
+        let all = KindFilter {
+            manual: true,
+            quick: true,
+            auto: true,
+            safety: true,
+        };
+        set_snapshot_kinds(&mut doc, all);
+        doc.save().unwrap();
+        assert_eq!(
+            app_settings(&ConfigDocument::load(&path).unwrap()).snapshot_kinds,
+            all
+        );
+
+        // Empty selection is distinct from missing key.
+        let none = KindFilter {
+            manual: false,
+            quick: false,
+            auto: false,
+            safety: false,
+        };
+        set_snapshot_kinds(&mut doc, none);
+        doc.save().unwrap();
+        assert_eq!(
+            app_settings(&ConfigDocument::load(&path).unwrap()).snapshot_kinds,
+            none
+        );
+
+        // Saving regular app settings leaves `snapshot_kinds` untouched.
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        let mut settings = app_settings(&doc);
+        settings.quicksave_key = "F5".into();
+        settings.snapshot_kinds = all;
+        set_app_settings(&mut doc, &settings).unwrap();
+        doc.save().unwrap();
+        assert_eq!(
+            app_settings(&ConfigDocument::load(&path).unwrap()).snapshot_kinds,
+            none
+        );
+
+        // Unknown values in array are ignored; mistyped value falls back to default.
+        let (_dir, path) =
+            temp_config("[app]\nsnapshot_kinds = [\"manual\", \"future-kind\", \"Safety\"]\n");
+        assert_eq!(
+            app_settings(&ConfigDocument::load(&path).unwrap()).snapshot_kinds,
+            KindFilter {
+                manual: true,
+                quick: false,
+                auto: false,
+                safety: true,
+            }
+        );
+        let (_dir, path) = temp_config("[app]\nsnapshot_kinds = \"manual\"\n");
+        assert_eq!(
+            app_settings(&ConfigDocument::load(&path).unwrap()).snapshot_kinds,
+            KindFilter::default()
+        );
+    }
+
+    #[test]
+    fn kind_filter_button_label_names_selection() {
+        assert_eq!(KindFilter::default().button_label(), "3 of 4 kinds");
+        assert_eq!(
+            KindFilter {
+                manual: true,
+                quick: true,
+                auto: true,
+                safety: true,
+            }
+            .button_label(),
+            "All kinds"
+        );
+        assert_eq!(
+            KindFilter {
+                manual: true,
+                quick: false,
+                auto: false,
+                safety: false,
+            }
+            .button_label(),
+            "1 of 4 kinds"
+        );
+        assert_eq!(
+            KindFilter {
+                manual: false,
+                quick: false,
+                auto: false,
+                safety: false,
+            }
+            .button_label(),
+            "0 of 4 kinds"
+        );
     }
 }

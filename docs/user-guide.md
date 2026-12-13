@@ -65,6 +65,12 @@ The checkpoint card at the top of the game view shows what **Quickload** will re
 
 Quicksaves rotate: the app keeps the last 10 per game by default. Use **Older**, **Newer** and **Newest** on the checkpoint card to step the quick slot through your quicksaves in time order, or click the space to the left of any snapshot in the list (including manual snapshots) to make it the quick slot until you quicksave again. A small marker in the game's own style marks the current quick slot: a flame on a coiled stem (Dark Souls), a point of light (Elden Ring, Nightreign), a carved idol (Sekiro), a lantern (Lies of P), a diamond (Armored Core VI) or a plain flame for any other game.
 
+### Sorting and filtering snapshots
+
+- **Sort any column**: click a column header (**Label**, **Kind**, **Folder**, **When**, or **Size**) to sort the table, and click again to reverse. **When** starts newest first, **Size** starts largest first, and text columns start A→Z (labels use natural order so "Attempt 2" comes before "Attempt 10", unlabelled snapshots stay last, and folders follow your folder order with Unfiled last). Your sort order is saved separately for each game in `config.toml` under `[app.snapshot_sort]`, and selection follows the snapshot you picked.
+- **Filter by kind**: open the **Kinds ▾** popover to show or hide **Manual**, **Quick**, **Auto**, and **Safety** snapshots (safety snapshots are hidden by default; incomplete snapshots always stay visible). Your choice is saved across launches.
+- **Filter by text**: press **Ctrl+F** (or click the **Filter…** field) to match snapshots by label, folder, kind, or date. Press **Esc** or click **Clear filter** in the footer (**Showing N of M · Clear filter**) to show everything again. Counts in the navigator always stay unfiltered.
+
 ### The snapshot menu
 
 Right-click a snapshot (which also selects it), click the **⋯** at the end of its row, or press **Shift+F10** or the **Menu** key on the selected snapshot to open its menu:

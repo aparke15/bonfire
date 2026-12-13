@@ -53,7 +53,6 @@ impl SaveUiApp {
             ui.checkbox(&mut self.filter.auto, "auto");
             ui.checkbox(&mut self.filter.safety, "safety");
         });
-        self.folder_toolbar(ui);
         if self.folder_view == FolderView::Trash {
             self.trash_browser(ui, game);
             return;

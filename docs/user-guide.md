@@ -31,7 +31,9 @@ The app needs an X11 or Wayland desktop. It runs on any recent distribution (bui
 
 ## First run
 
-The app finds your Steam libraries and lists the supported games you have installed. Select one: the header shows where its saves are. A game that's running has a green name and a **RUNNING** tag. If it says no save folder exists yet, start the game and play until it saves once.
+The app finds your Steam libraries and lists the supported games you have installed in the navigator on the left. Select a game to see where its saves are. Hover over the icons beside a game to see whether it's running, is the hotkey target, has auto-backup on or has a problem. If no save folder exists yet, start the game and play until it saves once.
+
+Use **Refresh** at the bottom of the navigator to scan again. Open **Settings** with the gear or **Ctrl+,**. Click the gear again, press **Esc**, or click **✕** to close Settings.
 
 If you use more than one Steam account on this computer, pick the account in the game's header; backups and quickloads then use that account's saves. The choice is saved in `config.toml` under `[steam_ids]`, so `savectl` uses the same account.
 
@@ -57,7 +59,7 @@ FromSoft games read your save when you continue from the title screen, and write
 
 The timing matters at step 3. The game reads the save when you continue, and writes its own state back soon after. In Elden Ring, a quickload made at the title screen counts as long as it lands before the "updating save data" message that appears after the online login prompt. If you quickload while in the game, the game will overwrite it.
 
-The checkpoint card at the top of the game view shows what **Quickload** will restore — your **quick slot** — with **Quicksave** and **Quickload** buttons that display your configured hotkey keycaps whenever hotkeys currently route to that game. Click the card's headline to select and scroll to that snapshot in the list (switching back to **All** and enabling its kind if a filter hides it). While the game is running, the card's border glows and shows a dismissible title-screen reminder; whenever a quicksave or quickload lands (from the card, a hotkey or the tray), the border flashes to confirm it.
+The checkpoint card at the top of the game view shows what **Quickload** will restore — your **quick slot** — with **Quicksave** and **Quickload** buttons that display your configured hotkey keycaps whenever hotkeys currently route to that game. Click the card's headline to select and scroll to that snapshot in the list. The app switches to **All snapshots** if the current folder hides the snapshot and enables its kind if a kind filter hides it. While the game is running, the card's border glows and shows a dismissible title-screen reminder. The border flashes when a quicksave or quickload lands from the card, a hotkey or the tray.
 
 Quicksaves rotate: the app keeps the last 10 per game by default. Use **Older**, **Newer** and **Newest** on the checkpoint card to step the quick slot through your quicksaves in time order, or click the space to the left of any snapshot in the list (including manual snapshots) to make it the quick slot until you quicksave again. The flame marks the current quick slot.
 
@@ -75,18 +77,18 @@ How many quick, auto and safety snapshots to keep is in **Settings** (0 keeps al
 
 ## Folders
 
-Folders group a game's snapshots, for example "Bosses", "Any%" or "Co-op". They sit under **Folders** in the left sidebar.
+Folders group a game's snapshots, for example "Bosses", "Any%" or "Co-op". The **Folders** section in the navigator shows **All snapshots**, **Unfiled**, the selected game's folders and **Trash**, each with a count. Kind filters leave these counts as they are.
 
-- Click the folder-plus button or press **Ctrl+Shift+N**, enter a name, then choose **Create**. If the folder already exists, choose **Open** to go to it.
+- Click the folder-plus button beside **Folders** or press **Ctrl+Shift+N**, enter a name, then choose **Create**. If the folder already exists, choose **Open** to go to it.
 - Click a folder to see only its snapshots. **Back up now** while viewing a folder puts the new snapshot into it. **Unfiled** shows snapshots in no folder, and **All snapshots** shows every snapshot outside the Trash.
 - To move a snapshot, select it and pick a folder under **Folder** in its details.
-- Right-click a folder or open **Folder actions** above its snapshot list to rename or remove it. If you enter the name of another folder, choose **Merge** to combine them. Removing a folder keeps its snapshots under **Unfiled**.
+- Right-click a folder in the navigator and choose **Rename…** or **Remove…**. If you enter the name of another folder, choose **Merge** to combine them. Removing a folder keeps its snapshots under **Unfiled**.
 
 Filed snapshots are never rotated out, so a quicksave you move into a folder stays.
 
 ## Deleting and the trash
 
-**Delete** in a snapshot's details moves it to the game's **Trash**. From there, select it and choose **Restore from trash** to put it back exactly as it was. Snapshots stay in the trash for 30 days (change this under **Settings → Trash**; 0 keeps them until you empty the trash) and are then deleted for good. **Delete for good** and **Empty trash** do it sooner, after you tick that you understand it can't be undone.
+**Delete** in a snapshot's details moves it to the game's **Trash**. Choose **Trash** in the navigator, then select the snapshot and choose **Restore from trash** to put it back exactly as it was. Snapshots stay in the trash for 30 days by default. Change the retention under **Settings → Trash**, where 0 keeps them until you empty the trash. **Delete for good** and **Empty trash** remove snapshots sooner, after you tick that you understand it can't be undone.
 
 Deleting the snapshot quickload would restore makes quickload use the newest quicksave instead.
 
@@ -111,7 +113,7 @@ From the command line: `savectl characters elden-ring` lists the slots, and `sav
 
 The defaults are **F5** for quicksave and **F9** for quickload. Change them in **Settings** using names like `F6`, `Ctrl+F9` or `Alt+Shift+KeyQ`.
 
-Hotkeys act on the supported game that's running. If none is running, or several are, they act on the game you marked **Hotkey target**.
+Hotkeys act on the supported game that's running. If none is running, or several are, they act on the game you marked **Hotkey target**. The hotkey summary at the bottom of the navigator shows which game the keys will act on. Hover over it for registration details.
 
 While the app runs it takes these keys for itself, so other programs won't see them. Pick keys your game and other software don't need.
 
@@ -133,9 +135,9 @@ While the app runs it takes these keys for itself, so other programs won't see t
 
 Hotkeys work while any game has focus, including Dark Souls III and Sekiro, which block ordinary hotkeys: the app also watches the keyboard directly.
 
-The exception is a game that runs as administrator, which it also does when Steam does. Windows hides its key presses from programs that aren't administrator. The app marks such a game **hotkeys blocked** in the game list and says so in the activity log. Either start Steam and the game normally, or right-click Bonfire and choose **Run as administrator**; a copy already running in the tray quits and the new one takes over.
+The exception is a game that runs as administrator, which it also does when Steam does. Windows hides its key presses from programs that aren't administrator. Bonfire shows a warning icon beside the game with a **hotkeys blocked** tooltip and records the warning in Activity. Either start Steam and the game normally, or right-click Bonfire and choose **Run as administrator**. A copy already running in the tray quits and the new one takes over.
 
-If a key press arrives through more than one of these, it still counts once. The hotkey line at the top of the app shows what's registered; hover over it for details.
+If a key press arrives through more than one of these, it still counts once.
 
 ## The tray icon
 
@@ -213,7 +215,7 @@ Add `--json` to any command for machine-readable output. The README has the full
 - **"Several save directories exist."** More than one Steam account has saves on this computer. Pick the account in the game's header.
 - **Quickload didn't take.** You were probably past the point where the game writes its save. Quit to the title screen, quickload, then continue.
 - **"The game is running" when restoring.** Quit to the title screen and use quickload. Or tick that the game is at the title screen, or close the game first.
-- **Hotkeys do nothing.** Check the hotkey line at the top of the app. Another program may already use the key: pick another in **Settings**. If the game says **hotkeys blocked**, see [Windows](#windows). On Wayland, see [Linux and Wayland](#linux-and-wayland).
+- **Hotkeys do nothing.** Check the hotkey summary at the bottom of the navigator. If another program already uses the key, pick another in **Settings**. If the game shows **hotkeys blocked**, see [Windows](#windows). On Wayland, see [Linux and Wayland](#linux-and-wayland).
 - **A save from another Steam account.** The restore preview warns about it. The game may refuse to load a save that belongs to a different account.
 
 Problems and requests: open an issue on the project's GitHub page. Include `saveui.log` and what `savectl detect` and `savectl show-config` print, which you can trim of anything personal.

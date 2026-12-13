@@ -849,6 +849,7 @@ mod tests {
             archive_size: None,
             integrity: SnapshotIntegrity::Unchecked,
             warnings: Vec::new(),
+            attempts: 0,
         }
     }
 

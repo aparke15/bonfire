@@ -1,15 +1,20 @@
 //! Folder dialogs and their validation.
 
-use super::{FolderView, SaveUiApp, View};
+use super::{
+    FolderView, SaveUiApp, View,
+    format::short_snapshot_name,
+    toasts::{build_delete_toast, build_move_back_message, build_move_toast},
+};
 use crate::{
     hub::LogLevel,
     jobs::{Job, Organize, Organized, Outcome},
     theme,
 };
+use chrono::Local;
 use eframe::egui::{self, text::CCursorRange};
 use savecore::{
     folders::{MAX_NAME_CHARS, normalize_name, same_name},
-    types::FolderInfo,
+    types::{FolderInfo, QuickSelection},
 };
 
 const SHOW_COUNT_AT: usize = 48;
@@ -352,6 +357,9 @@ impl SaveUiApp {
                 if let Some(game) = self.selected_game.clone() {
                     dialog.pending = true;
                     dialog.error = None;
+                    if let Organize::Move { id, .. } = &action {
+                        self.remember_move(id);
+                    }
                     self.jobs.spawn(Job::Organize { game, action });
                 }
             }
@@ -377,6 +385,109 @@ impl SaveUiApp {
                         selected_folder.map_or(FolderView::All, FolderView::Folder),
                     );
                 }
+                self.toasts.push_info(message.clone());
+                message
+            }
+            Ok(Organized::Moved {
+                ids,
+                folder,
+                message,
+            }) => {
+                if same_game
+                    && self
+                        .dialog
+                        .as_ref()
+                        .is_some_and(|dialog| dialog.waits_for(action))
+                {
+                    self.dialog = None;
+                }
+                let previous = self.toasts.take_pending_moves(&ids);
+                if let Some(details) = &mut self.details
+                    && ids.iter().any(|id| id == &details.snapshot.id)
+                {
+                    details.snapshot.folder = folder.clone();
+                }
+                self.toasts
+                    .push_undo(build_move_toast(game, previous, folder.as_deref()));
+                message
+            }
+            Ok(Organized::MovedBack {
+                moves,
+                uniform_folder,
+                message,
+            }) => {
+                if let Some(details) = &mut self.details
+                    && let Some((_, folder)) =
+                        moves.iter().find(|(id, _)| id == &details.snapshot.id)
+                {
+                    details.snapshot.folder = folder.clone();
+                }
+                let uniform = uniform_folder.as_ref().map(|folder| folder.as_deref());
+                self.toasts
+                    .push_info(build_move_back_message(moves.len(), uniform));
+                message
+            }
+            Ok(Organized::Deleted {
+                ids,
+                deleted_quick_slot,
+                quick_after,
+                message,
+            }) => {
+                let today = Local::now().date_naive();
+                let spec = build_delete_toast(
+                    game,
+                    ids,
+                    deleted_quick_slot,
+                    quick_after.as_ref(),
+                    &self.snapshots,
+                    today,
+                );
+                if same_game && let Some(quick) = quick_after {
+                    self.quick = Some(quick);
+                }
+                self.toasts.push_undo(spec);
+                message
+            }
+            Ok(Organized::RestoredFromTrash {
+                restored,
+                restore_quick_slot,
+                message,
+            }) => {
+                let count = restored.len();
+                if let Some(quick_id) = restore_quick_slot {
+                    let today = Local::now().date_naive();
+                    let restored_name = restored
+                        .iter()
+                        .find(|snapshot| snapshot.id == quick_id)
+                        .map(|snapshot| short_snapshot_name(snapshot, today));
+                    let selection = QuickSelection::Snapshot(quick_id.clone());
+                    if self.quick_change.start(game, selection.clone()) {
+                        self.toasts.expect_quick_slot_restore(
+                            game,
+                            &quick_id,
+                            count,
+                            restored_name,
+                        );
+                        self.jobs.spawn(Job::SelectQuick {
+                            game: game.to_owned(),
+                            selection,
+                        });
+                    } else {
+                        self.deps.hub.log(
+                            LogLevel::Warning,
+                            "Wait for the current quick slot change to finish",
+                        );
+                        self.toasts.push_info(match count {
+                            1 => "Restored from Trash".to_owned(),
+                            n => format!("Restored {n} snapshots from Trash"),
+                        });
+                    }
+                } else {
+                    self.toasts.push_info(match count {
+                        1 => "Restored from Trash".to_owned(),
+                        n => format!("Restored {n} snapshots from Trash"),
+                    });
+                }
                 message
             }
             Ok(Organized::Snapshot(message)) => {
@@ -388,9 +499,13 @@ impl SaveUiApp {
                 {
                     self.dialog = None;
                 }
+                self.toasts.push_info(message.clone());
                 message
             }
             Err(error) => {
+                if let Organize::Move { id, .. } = action {
+                    self.toasts.discard_pending_move(id);
+                }
                 if same_game
                     && let Some(dialog) = &mut self.dialog
                     && dialog.waits_for(action)

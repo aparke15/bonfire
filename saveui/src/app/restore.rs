@@ -388,6 +388,7 @@ mod tests {
                 archive_size: None,
                 integrity: SnapshotIntegrity::Verified,
                 warnings: Vec::new(),
+                attempts: 0,
             },
             restore_destination_path: Some("/saves".into()),
             target_exists: true,

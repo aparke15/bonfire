@@ -231,6 +231,16 @@ impl Hub {
         self.context.lock().unwrap().clone()
     }
 
+    /// Discovered Steam roots from the current context (empty if loading failed).
+    pub fn steam_roots(&self) -> Vec<camino::Utf8PathBuf> {
+        self.context
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|ctx| ctx.steam().roots.clone())
+            .unwrap_or_default()
+    }
+
     /// The slug and blocked state of the target from the last running-game poll.
     pub fn hotkey_target_slug(&self, active: Option<&str>) -> Option<(String, bool)> {
         let state = self.state.lock().unwrap();

@@ -62,7 +62,7 @@ impl SaveUiApp {
         );
         ui.add_space(6.0);
 
-        self.checkpoint_card(ui, &game, &settings);
+        self.checkpoint_card(ui, &game, &settings, chosen.as_deref());
         ui.add_space(4.0);
         self.game_controls(ui, &game, &settings);
         ui.separator();
@@ -93,7 +93,13 @@ impl SaveUiApp {
         }
     }
 
-    fn checkpoint_card(&mut self, ui: &mut egui::Ui, game: &DetectGame, settings: &AppSettings) {
+    fn checkpoint_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        game: &DetectGame,
+        settings: &AppSettings,
+        chosen_steam_id64: Option<&str>,
+    ) {
         let (hub_busy, running) = {
             let state = self.deps.hub.state.lock().unwrap();
             (state.busy, state.running.contains(&game.slug))
@@ -133,7 +139,26 @@ impl SaveUiApp {
             _ => 0.0,
         };
 
-        if let Some(action) = checkpoint_card::show(ui, &model, flash, None) {
+        let backdrop = if settings.show_game_art
+            && let Some(appid) = game.steam_appid
+        {
+            let roots = self.deps.hub.steam_roots();
+            let steam_id64 = chosen_steam_id64.map(str::to_string).or_else(|| {
+                let mut ids = game
+                    .save_candidates
+                    .iter()
+                    .filter(|candidate| candidate.exists)
+                    .filter_map(|candidate| candidate.steam_id64.as_deref());
+                let first = ids.next()?;
+                ids.all(|other| other == first).then(|| first.to_string())
+            });
+            self.game_art
+                .backdrop(ui.ctx(), &game.slug, appid, steam_id64.as_deref(), &roots)
+        } else {
+            None
+        };
+
+        if let Some(action) = checkpoint_card::show(ui, &model, flash, backdrop) {
             match action {
                 CardAction::Quicksave => {
                     self.deps.hub.send(HubCommand::QuickFor {

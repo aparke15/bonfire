@@ -14,6 +14,7 @@ pub mod autostart;
 #[cfg(target_os = "linux")]
 mod color_scheme;
 mod elevation;
+pub mod game_art;
 pub mod hotkeys;
 pub mod hub;
 pub mod icons;

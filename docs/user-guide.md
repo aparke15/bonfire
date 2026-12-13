@@ -59,7 +59,7 @@ FromSoft games read your save when you continue from the title screen, and write
 
 The timing matters at step 3. The game reads the save when you continue, and writes its own state back soon after. In Elden Ring, a quickload made at the title screen counts as long as it lands before the "updating save data" message that appears after the online login prompt. If you quickload while in the game, the game will overwrite it.
 
-The checkpoint card at the top of the game view shows what **Quickload** will restore — your **quick slot** — with **Quicksave** and **Quickload** buttons that display your configured hotkey keycaps whenever hotkeys currently route to that game. Click the card's headline to select and scroll to that snapshot in the list. The app switches to **All snapshots** if the current folder hides the snapshot and enables its kind if a kind filter hides it. While the game is running, the card's border glows and shows a dismissible title-screen reminder. The border flashes when a quicksave or quickload lands from the card, a hotkey or the tray.
+The checkpoint card at the top of the game view shows what **Quickload** will restore — your **quick slot** — with **Quicksave** and **Quickload** buttons that display your configured hotkey keycaps whenever hotkeys currently route to that game. Click the card's headline to select and scroll to that snapshot in the list. The app switches to **All snapshots** if the current folder hides the snapshot and enables its kind if a kind filter hides it. While the game is running, the card's border glows and shows a dismissible title-screen reminder. The border flashes when a quicksave or quickload lands from the card, a hotkey or the tray. When your Steam client has cached library hero art for the game, the card shows it behind a theme-matched scrim.
 
 Quicksaves rotate: the app keeps the last 10 per game by default. Use **Older**, **Newer** and **Newest** on the checkpoint card to step the quick slot through your quicksaves in time order, or click the space to the left of any snapshot in the list (including manual snapshots) to make it the quick slot until you quicksave again. The flame marks the current quick slot.
 
@@ -164,6 +164,8 @@ background = "#1a0808"
 text = "#f5e6e0"
 accent = "#e5484d"
 ```
+
+Under **Settings → Appearance**, **Show game art** (on by default) controls whether the checkpoint card shows the game's Steam library hero art. Art comes only from images your own Steam client has already cached locally (nothing is downloaded or bundled); games without cached hero art show the plain card.
 
 ## Notifications and sounds
 

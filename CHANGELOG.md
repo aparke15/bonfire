@@ -4,6 +4,9 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+- Steam library hero art behind the checkpoint card, using only images your Steam client has already cached on disk (including custom grid heroes) under a theme-matched scrim. Toggle **Show game art** under **Settings → Appearance** (on by default).
+
 ### Changed
 - The left navigator replaces the top bar and folder toolbar. It shows one row per game with status icons, plus the selected game's folders, snapshot counts and Trash. Right-click a folder to rename or remove it. Refresh, Settings and the hotkey summary are in the navigator footer.
 - Create folders with the folder-plus button or Ctrl+Shift+N. Folder dialogs show when a name already exists and ask you to confirm before merging or removing a folder.

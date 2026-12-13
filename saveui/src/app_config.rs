@@ -43,6 +43,9 @@ pub struct AppSettings {
     /// Whether the player dismissed the checkpoint card's running-game
     /// quickload hint.
     pub quickload_hint_dismissed: bool,
+    /// Show the game's locally cached Steam hero art behind the checkpoint
+    /// card.
+    pub show_game_art: bool,
 }
 
 impl Default for AppSettings {
@@ -61,6 +64,7 @@ impl Default for AppSettings {
             auto_backup: Vec::new(),
             active_game: None,
             quickload_hint_dismissed: false,
+            show_game_art: true,
         }
     }
 }
@@ -110,6 +114,7 @@ pub fn app_settings(doc: &ConfigDocument) -> AppSettings {
             "quickload_hint_dismissed",
             defaults.quickload_hint_dismissed,
         ),
+        show_game_art: bool_or("show_game_art", defaults.show_game_art),
     }
 }
 
@@ -281,6 +286,7 @@ pub fn set_app_settings(doc: &mut ConfigDocument, settings: &AppSettings) -> any
         "quickload_hint_dismissed",
         settings.quickload_hint_dismissed,
     );
+    set_value(app, "show_game_art", settings.show_game_art);
     Ok(())
 }
 
@@ -647,5 +653,20 @@ mod tests {
 
         let reloaded = app_settings(&ConfigDocument::load(&path).unwrap());
         assert!(reloaded.quickload_hint_dismissed);
+    }
+
+    #[test]
+    fn show_game_art_defaults_on_and_round_trips() {
+        let (_dir, path) = temp_config("");
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        let mut settings = app_settings(&doc);
+        assert!(settings.show_game_art);
+
+        settings.show_game_art = false;
+        set_app_settings(&mut doc, &settings).unwrap();
+        doc.save().unwrap();
+
+        let reloaded = app_settings(&ConfigDocument::load(&path).unwrap());
+        assert!(!reloaded.show_game_art);
     }
 }

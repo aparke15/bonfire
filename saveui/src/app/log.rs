@@ -17,6 +17,8 @@ impl SaveUiApp {
             self.activity_open = !self.activity_open;
         }
 
+        let settings = self.settings();
+        let target = self.deps.hub.hotkey_target(settings.active_game.as_deref());
         let (busy, latest, unread, error) = {
             let mut state = self.deps.hub.state.lock().unwrap();
             if state.log.take_first_error() {
@@ -31,6 +33,37 @@ impl SaveUiApp {
         };
 
         let colors = theme::tokens(root.ctx());
+        let hotkeys = self.deps.hotkeys.borrow();
+        let (keys, warn) = if !settings.hotkeys_enabled {
+            ("Hotkeys off".into(), true)
+        } else {
+            let (name, blocked) = target
+                .as_ref()
+                .map_or(("No target", false), |(name, blocked)| {
+                    (name.as_str(), *blocked)
+                });
+            let issue = if blocked {
+                " · blocked"
+            } else if !hotkeys.fully_registered() {
+                " · unregistered"
+            } else {
+                ""
+            };
+            (
+                format!(
+                    "{} · {} → {name}{issue}",
+                    settings.quicksave_key, settings.quickload_key
+                ),
+                target.is_none() || !issue.is_empty(),
+            )
+        };
+        let hotkey_details = hotkeys.details();
+        drop(hotkeys);
+        let (key_color, border_color) = if warn {
+            (colors.warn, colors.warn)
+        } else {
+            (colors.body, colors.line)
+        };
         let (result, result_color) = match latest {
             Some(entry) => (
                 format!("{}  {}", entry.time, entry.text.replace(['\n', '\r'], " ")),
@@ -69,6 +102,24 @@ impl SaveUiApp {
                     }
 
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.scope(|ui| {
+                            ui.set_max_width(ui.available_width() * 0.55);
+                            egui::Frame::new()
+                                .inner_margin(egui::Margin::symmetric(5, 0))
+                                .corner_radius(8)
+                                .stroke(egui::Stroke::new(1.0, border_color))
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(keys.replace(['\n', '\r'], " "))
+                                                .color(key_color),
+                                        )
+                                        .truncate()
+                                        .show_tooltip_when_elided(false),
+                                    )
+                                    .on_hover_text(hotkey_details);
+                                });
+                        });
                         ui.add(
                             egui::Label::new(RichText::new(result).color(result_color)).truncate(),
                         );

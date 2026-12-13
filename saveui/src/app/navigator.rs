@@ -61,52 +61,6 @@ impl SaveUiApp {
                 }
             }
         });
-        self.hotkey_summary(ui);
-    }
-
-    fn hotkey_summary(&self, ui: &mut egui::Ui) {
-        let settings = self.settings();
-        let hotkeys = self.deps.hotkeys.borrow();
-        let (summary, tone) = if settings.hotkeys_enabled {
-            let target = self.deps.hub.hotkey_target(settings.active_game.as_deref());
-            let (name, blocked) = target
-                .as_ref()
-                .map_or(("No target", false), |(name, blocked)| {
-                    (name.as_str(), *blocked)
-                });
-            let issue = if blocked {
-                " · blocked"
-            } else if !hotkeys.fully_registered() {
-                " · unregistered"
-            } else {
-                ""
-            };
-            let tone = if target.is_none() || !issue.is_empty() {
-                Tone::Warn
-            } else {
-                Tone::Dim
-            };
-            (
-                format!(
-                    "{} · {} → {name}{issue}",
-                    settings.quicksave_key, settings.quickload_key
-                ),
-                tone,
-            )
-        } else {
-            ("Hotkeys off".into(), Tone::Warn)
-        };
-        let tooltip = format!("{summary}\n{}", hotkeys.details());
-        ui.add(
-            egui::Label::new(
-                RichText::new(summary.replace(['\n', '\r'], " "))
-                    .small()
-                    .color(tone.color(&theme::tokens(ui.ctx()))),
-            )
-            .truncate()
-            .show_tooltip_when_elided(false),
-        )
-        .on_hover_text(tooltip);
     }
 
     fn game_list(&mut self, ui: &mut egui::Ui) {
@@ -136,17 +90,19 @@ impl SaveUiApp {
             if let Some(AutoStatus::Failed(reason)) = auto_status {
                 problems.push(format!("auto-backup off: {reason}"));
             }
-            let badges = [
+            // `None` is the running dot. The flame is kept for the quick slot marker.
+            let badges: [Option<(Option<Icon>, Tone, String)>; 4] = [
                 is_running.then(|| {
                     (
-                        Icon::Flame,
-                        Tone::Dim,
+                        None,
+                        Tone::Good,
                         "RUNNING: Hotkeys act on this game while it's the only one running.".into(),
                     )
                 }),
-                is_hotkey_target.then(|| (Icon::Check, Tone::Dim, "hotkey target".into())),
-                is_watching.then(|| (Icon::Refresh, Tone::Dim, "auto-backup".into())),
-                (!problems.is_empty()).then(|| (Icon::Warning, Tone::Warn, problems.join("\n"))),
+                is_hotkey_target.then(|| (Some(Icon::Check), Tone::Dim, "hotkey target".into())),
+                is_watching.then(|| (Some(Icon::Refresh), Tone::Dim, "auto-backup".into())),
+                (!problems.is_empty())
+                    .then(|| (Some(Icon::Warning), Tone::Warn, problems.join("\n"))),
             ];
             let badge_atoms: egui::Atoms<'_> = badges
                 .iter()
@@ -178,7 +134,16 @@ impl SaveUiApp {
             }
             for (icon, tone, tooltip) in badges.into_iter().flatten() {
                 if let Some(rect) = row.rect(egui::IdSalt::new(icon)) {
-                    icons::paint_toned(ui, rect, icon, tone);
+                    match icon {
+                        Some(icon) => icons::paint_toned(ui, rect, icon, tone),
+                        None => {
+                            ui.painter().circle_filled(
+                                rect.center(),
+                                rect.width() * 0.22,
+                                tone.color(&theme::tokens(ui.ctx())),
+                            );
+                        }
+                    }
                     let badge = ui.interact(rect, row.id.with(icon), egui::Sense::hover());
                     badge.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Label, true, &tooltip)

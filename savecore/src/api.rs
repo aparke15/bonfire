@@ -477,9 +477,21 @@ pub fn list_snapshots(
 
 /// Describes one snapshot, verifying its archive checksum.
 pub fn show_snapshot(ctx: &Context, reference: &str) -> anyhow::Result<ShowSnapshotResult> {
+    describe(ctx, reference, true)
+}
+
+/// Describes one snapshot from its metadata, without hashing its archive:
+/// its integrity stays [`crate::types::SnapshotIntegrity::Unchecked`] (or
+/// `Unavailable`).
+pub fn describe_snapshot(ctx: &Context, reference: &str) -> anyhow::Result<ShowSnapshotResult> {
+    describe(ctx, reference, false)
+}
+
+fn describe(ctx: &Context, reference: &str, verify: bool) -> anyhow::Result<ShowSnapshotResult> {
     let store = ctx.snapshots();
     let (dir, mut summary, metadata) = store.summarize(&store.resolve(reference)?);
-    if let Some(metadata) = &metadata
+    if verify
+        && let Some(metadata) = &metadata
         && summary.archive_size.is_some()
     {
         summary.integrity = snapshot::verify(&dir, metadata)?;
@@ -1269,6 +1281,22 @@ mod tests {
                 .integrity,
             SnapshotIntegrity::Mismatch
         );
+    }
+
+    #[test]
+    fn describe_snapshot_reads_metadata_without_hashing() {
+        let fixture = Fixture::ds3();
+        let backup = backup(&fixture);
+        let id = backup.snapshot_id.unwrap();
+        // A corrupt archive goes unnoticed: nothing is hashed.
+        write_raw_zip(
+            &camino::Utf8PathBuf::from(&backup.snapshot_dir).join(PAYLOAD_FILE),
+            &[("DS30000.sl2", b"x")],
+        );
+
+        let described = describe_snapshot(&fixture.ctx(), &id).unwrap();
+        assert_eq!(described.snapshot.integrity, SnapshotIntegrity::Unchecked);
+        assert_eq!(described.metadata.unwrap().files.len(), 1);
     }
 
     #[test]

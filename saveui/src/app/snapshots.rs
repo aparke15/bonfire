@@ -10,7 +10,7 @@ use super::{
 use crate::{
     file_manager,
     hub::LogLevel,
-    jobs::{Job, Organize, PlanKey},
+    jobs::{Job, Organize},
 };
 use eframe::egui;
 use savecore::types::{DetectGame, QuickSelection};
@@ -32,13 +32,11 @@ pub(super) enum SnapshotAction {
     Delete {
         id: String,
     },
-    PreviewRestore(PlanKey),
-    Restore(PlanKey),
-    /// Select it and preview restoring it.
+    /// Select it and open the Restore dialog.
     OpenRestore {
         id: String,
     },
-    /// Select it and edit its label.
+    /// Select it and edit its label in the details panel.
     StartRename {
         id: String,
     },
@@ -75,8 +73,6 @@ impl SnapshotAction {
                 game: game.to_owned(),
                 action: Organize::Delete { id },
             },
-            Self::PreviewRestore(key) => Job::Plan(key),
-            Self::Restore(key) => Job::Restore(key),
             Self::OpenRestore { .. }
             | Self::StartRename { .. }
             | Self::MoveToNewFolder { .. }
@@ -113,7 +109,7 @@ impl SaveUiApp {
 
         let mut actions = Vec::new();
         let mut select = None;
-        ui.columns(2, |columns_ui| {
+        {
             let table = SnapshotTable {
                 snapshots: &visible,
                 columns: &columns,
@@ -136,24 +132,21 @@ impl SaveUiApp {
                     characters: game.characters,
                     writing,
                 },
-                keys: self.dialog.is_none(),
+                keys: !self.modal_open(),
             };
-            for event in table.show(&mut columns_ui[0]) {
+            for event in table.show(ui) {
                 match event {
                     TableEvent::Select(id) => select = Some(id),
                     TableEvent::Action(action) => actions.push(action),
                 }
             }
-            egui::ScrollArea::vertical()
-                .id_salt("details")
-                .auto_shrink([false, false])
-                .show(&mut columns_ui[1], |ui| {
-                    self.details_pane(ui, game, &mut actions)
-                });
-        });
+        }
         self.pending_reveal = None;
         if let Some(id) = select {
             self.select_snapshot(Some(id));
+            // Clicking the selected row reopens a closed panel.
+            self.details_open = true;
+            ui.ctx().request_repaint();
         }
         for action in actions {
             self.dispatch(ui.ctx(), &game.slug, action);
@@ -161,7 +154,7 @@ impl SaveUiApp {
     }
 
     /// Runs a snapshot action, whichever control asked for it.
-    fn dispatch(&mut self, ctx: &egui::Context, game: &str, action: SnapshotAction) {
+    pub(super) fn dispatch(&mut self, ctx: &egui::Context, game: &str, action: SnapshotAction) {
         match action {
             SnapshotAction::MakeQuickSlot { ref id }
                 if !self
@@ -173,16 +166,10 @@ impl SaveUiApp {
                     "Wait for the current quick slot change to finish",
                 );
             }
-            SnapshotAction::OpenRestore { id } => {
-                self.select_snapshot(Some(id.clone()));
-                self.jobs.spawn(Job::Plan(PlanKey {
-                    game: game.to_owned(),
-                    snapshot: id,
-                    allow_while_running: false,
-                }));
-            }
+            SnapshotAction::OpenRestore { id } => self.open_restore(game, id),
             SnapshotAction::StartRename { id } => {
                 self.select_snapshot(Some(id));
+                self.details_open = true;
                 self.focus_label = true;
             }
             SnapshotAction::MoveToNewFolder { id } => {
@@ -268,24 +255,5 @@ mod tests {
             Job::Organize { game, action: Organize::Delete { id } }
                 if game == "ds3" && id == ID
         ));
-    }
-
-    #[test]
-    fn preview_and_confirmed_restore_keep_the_exact_plan_key() {
-        for allow_while_running in [false, true] {
-            let key = PlanKey {
-                game: "ds3".into(),
-                snapshot: ID.into(),
-                allow_while_running,
-            };
-            assert!(matches!(
-                SnapshotAction::PreviewRestore(key.clone()).into_job("ds3").unwrap(),
-                Job::Plan(planned) if planned == key
-            ));
-            assert!(matches!(
-                SnapshotAction::Restore(key.clone()).into_job("ds3").unwrap(),
-                Job::Restore(confirmed) if confirmed == key
-            ));
-        }
     }
 }

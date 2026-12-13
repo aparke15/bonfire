@@ -15,7 +15,7 @@ use savecore::{
 };
 use std::sync::mpsc::{self, Receiver, Sender};
 
-/// Exactly what a restore preview was computed for. The restore button only
+/// Exactly what a restore plan was computed for. The restore button only
 /// runs a restore with the same key, so what you confirm is what you saw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanKey {
@@ -42,8 +42,13 @@ pub enum Job {
         game: String,
         request: u64,
     },
+    /// Reads a snapshot's metadata, and with `verify` hashes its archive.
+    /// `request` is the selection it was asked for, so answers for an older
+    /// one can be dropped.
     Details {
         id: String,
+        request: u64,
+        verify: bool,
     },
     Backup {
         game: String,
@@ -66,7 +71,12 @@ pub enum Job {
         account_changed: bool,
     },
     CopyCharacter(CopyCharacterRequest),
-    Plan(PlanKey),
+    /// Plans a restore. `request` is the Restore dialog's plan it answers,
+    /// so a plan made before the dialog changed (or closed) is dropped.
+    Plan {
+        key: PlanKey,
+        request: u64,
+    },
     Restore(PlanKey),
     Label {
         id: String,
@@ -150,6 +160,8 @@ pub enum Done {
     },
     Details {
         id: String,
+        request: u64,
+        verify: bool,
         result: Outcome<ShowSnapshotResult>,
     },
     Backup {
@@ -173,6 +185,7 @@ pub enum Done {
     },
     Plan {
         key: PlanKey,
+        request: u64,
         result: Outcome<RestorePlanResult>,
     },
     Restore {
@@ -205,7 +218,7 @@ impl Job {
             | Self::Snapshots { .. }
             | Self::Details { .. }
             | Self::Characters { .. }
-            | Self::Plan(_) => false,
+            | Self::Plan { .. } => false,
         }
     }
 }
@@ -298,9 +311,22 @@ fn run(job: Job, hub: &Hub) -> Done {
             game,
             request,
         },
-        Job::Details { id } => Done::Details {
-            result: ctx.and_then(|ctx| api::show_snapshot(&ctx, &id).map_err(text)),
+        Job::Details {
             id,
+            request,
+            verify,
+        } => Done::Details {
+            result: ctx.and_then(|ctx| {
+                if verify {
+                    api::show_snapshot(&ctx, &id)
+                } else {
+                    api::describe_snapshot(&ctx, &id)
+                }
+                .map_err(text)
+            }),
+            id,
+            request,
+            verify,
         },
         Job::Backup {
             game,
@@ -351,9 +377,10 @@ fn run(job: Job, hub: &Hub) -> Done {
             game: request.game_slug.clone(),
             result: ctx.and_then(|ctx| api::copy_character(&ctx, &request).map_err(text)),
         },
-        Job::Plan(key) => Done::Plan {
+        Job::Plan { key, request } => Done::Plan {
             result: ctx.and_then(|ctx| api::plan_restore(&ctx, &key.request()).map_err(text)),
             key,
+            request,
         },
         Job::Restore(key) => Done::Restore {
             result: ctx

@@ -1,7 +1,7 @@
 //! The Characters tab: copy a character into a slot of the live save.
 
 use super::{
-    SaveUiApp,
+    GameTab, SaveUiApp,
     format::{kind_name, when},
 };
 use crate::{jobs::Job, theme};
@@ -9,6 +9,18 @@ use eframe::egui::{self, RichText};
 use savecore::types::{CopyCharacterRequest, DetectGame};
 
 impl SaveUiApp {
+    /// Opens Characters with snapshot `id` as the source.
+    pub(super) fn copy_character_from(&mut self, id: String) {
+        self.tab = GameTab::Characters;
+        self.characters.from = None;
+        self.load_characters(true);
+        if self.characters.source.as_deref() != Some(&id) {
+            self.characters.source = Some(id);
+            self.characters.source_file = None;
+        }
+        self.load_characters(false);
+    }
+
     pub(super) fn characters_view(&mut self, ui: &mut egui::Ui, game: &DetectGame) {
         let colors = theme::tokens(ui.ctx());
         ui.label(

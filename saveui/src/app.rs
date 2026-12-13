@@ -34,6 +34,7 @@ mod game;
 mod log;
 mod navigator;
 mod settings;
+mod snapshot_menu;
 mod snapshot_table;
 mod snapshots;
 mod trash;
@@ -176,6 +177,8 @@ pub struct SaveUiApp {
     selected_snapshot: Option<String>,
     details: Option<ShowSnapshotResult>,
     label_edit: String,
+    /// Rename was chosen: focus the label field once the details load.
+    focus_label: bool,
     backup_label: String,
     preview: Option<Preview>,
     settings_form: Option<settings::SettingsForm>,
@@ -240,6 +243,7 @@ impl SaveUiApp {
             selected_snapshot: None,
             details: None,
             label_edit: String::new(),
+            focus_label: false,
             backup_label: String::new(),
             preview: None,
             settings_form: None,

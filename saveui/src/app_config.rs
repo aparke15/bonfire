@@ -39,6 +39,13 @@ impl Default for KindFilter {
 }
 
 impl KindFilter {
+    pub const ALL: Self = Self {
+        manual: true,
+        quick: true,
+        auto: true,
+        safety: true,
+    };
+
     pub fn shows(&self, snapshot: &SnapshotSummary) -> bool {
         match snapshot.kind {
             Some(SnapshotKind::Manual) => self.manual,

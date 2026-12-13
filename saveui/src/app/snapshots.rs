@@ -1,14 +1,16 @@
 //! The snapshot browser.
 
 use super::{
-    FolderView, SaveUiApp,
+    FolderView, KindFilter, SaveUiApp,
     checkpoint_card::marker_for_game,
     dialogs::Dialog,
-    snapshot_menu::MenuContext,
+    empty_state,
+    snapshot_menu::{MenuContext, WAIT},
     snapshot_table::{self, QuickSlotState, SnapshotTable, Sort, TableEvent},
 };
 use crate::{
-    app_config, file_manager,
+    app_config::{self, AppSettings},
+    file_manager,
     hub::LogLevel,
     icons::{self, Icon, Tone},
     jobs::{Job, Organize},
@@ -17,9 +19,45 @@ use crate::{
 use eframe::egui::{self, text::CCursorRange};
 use savecore::{
     config::ConfigDocument,
-    types::{DetectGame, FolderInfo, QuickSelection},
+    types::{DetectGame, FolderInfo, QuickSelection, SnapshotSummary},
 };
 use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SnapshotEmpty {
+    NoSaveFolder,
+    NoSnapshots,
+    EmptyFolder,
+    NoMatches,
+}
+
+fn snapshot_empty_state(
+    visible: &[SnapshotSummary],
+    snapshots: &[SnapshotSummary],
+    view: &FolderView,
+    has_save_folder: bool,
+) -> Option<SnapshotEmpty> {
+    if !visible.is_empty() {
+        None
+    } else if snapshots.iter().any(|snapshot| view.shows(snapshot)) {
+        Some(SnapshotEmpty::NoMatches)
+    } else if *view != FolderView::All {
+        Some(SnapshotEmpty::EmptyFolder)
+    } else if has_save_folder {
+        Some(SnapshotEmpty::NoSnapshots)
+    } else {
+        Some(SnapshotEmpty::NoSaveFolder)
+    }
+}
+
+fn first_quicksave_hint(settings: &AppSettings) -> String {
+    let key = settings.quicksave_key.trim();
+    if settings.hotkeys_enabled && !key.is_empty() {
+        format!("Press {key} in game to make your first quicksave.")
+    } else {
+        "Choose Quicksave to make your first quicksave.".into()
+    }
+}
 
 /// Capture the target when the user acts, independent of the selection at dispatch.
 pub(super) enum SnapshotAction {
@@ -254,7 +292,13 @@ impl SaveUiApp {
         });
     }
 
-    pub(super) fn snapshot_browser(&mut self, ui: &mut egui::Ui, game: &DetectGame) {
+    pub(super) fn snapshot_browser(
+        &mut self,
+        ui: &mut egui::Ui,
+        game: &DetectGame,
+        has_save_folder: bool,
+        settings: &AppSettings,
+    ) {
         // `horizontal` keeps the row one line tall; a bare `with_layout` here
         // spans the whole panel and centres the toolbar halfway down it.
         ui.horizontal(|ui| {
@@ -339,7 +383,18 @@ impl SaveUiApp {
         let mut selection_events = Vec::new();
         let mut sort_changed = None;
         let mut clear_filter = false;
-        {
+        if let Some(state) = snapshot_empty_state(
+            &visible,
+            &self.snapshots,
+            &self.folder_view,
+            has_save_folder,
+        ) {
+            if self.folders.is_none() && self.jobs.busy() {
+                ui.spinner();
+            } else {
+                self.show_snapshot_empty_state(ui, state, &game.slug, has_save_folder, settings);
+            }
+        } else {
             if filter_active {
                 egui::Panel::bottom("snapshot_table_footer")
                     .frame(egui::Frame::NONE)
@@ -393,7 +448,6 @@ impl SaveUiApp {
                 rename: self.rename.as_mut(),
                 follow: self.follow.as_deref(),
                 move_menu: self.open_move_menu,
-                filtered: filter_active,
             };
             for event in table.show(ui) {
                 match event {
@@ -421,6 +475,116 @@ impl SaveUiApp {
         }
         for action in actions {
             self.dispatch(ui.ctx(), &game.slug, action);
+        }
+    }
+
+    fn show_snapshot_empty_state(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: SnapshotEmpty,
+        game: &str,
+        has_save_folder: bool,
+        settings: &AppSettings,
+    ) {
+        let enabled = !self.modal_open();
+        match state {
+            SnapshotEmpty::NoSaveFolder => {
+                let refresh = empty_state::show(
+                    ui,
+                    Icon::Folder,
+                    "No save folder yet",
+                    "Play until the game saves once, then refresh.",
+                    |ui| {
+                        ui.add_enabled(enabled && !self.jobs.busy(), egui::Button::new("Refresh"))
+                            .clicked()
+                    },
+                );
+                if refresh {
+                    self.jobs.spawn(Job::Refresh);
+                }
+            }
+            SnapshotEmpty::NoSnapshots => {
+                let busy = self.deps.hub.state.lock().unwrap().busy;
+                let quicksave = empty_state::show(
+                    ui,
+                    marker_for_game(game),
+                    crate::APP_TAGLINE,
+                    &first_quicksave_hint(settings),
+                    |ui| {
+                        ui.add_enabled(enabled && !busy, egui::Button::new("Quicksave"))
+                            .on_disabled_hover_text(WAIT)
+                            .clicked()
+                    },
+                );
+                if quicksave {
+                    self.quicksave_for(game);
+                }
+            }
+            SnapshotEmpty::EmptyFolder => {
+                let (headline, backup_label) = if self.folder_view == FolderView::Unfiled {
+                    ("No unfiled snapshots", "Back up into Unfiled")
+                } else {
+                    ("This folder is empty", "Back up into this folder")
+                };
+                let detail = if has_save_folder {
+                    "Back up a save here or browse All snapshots."
+                } else {
+                    "Go to All snapshots to see the rest of this game's backups."
+                };
+                let (backup, all) = empty_state::show(ui, Icon::Folder, headline, detail, |ui| {
+                    let backup = has_save_folder
+                        && ui
+                            .add_enabled(
+                                enabled && !self.backup_busy(),
+                                egui::Button::new(backup_label),
+                            )
+                            .on_disabled_hover_text(WAIT)
+                            .clicked();
+                    let all = ui
+                        .add_enabled(enabled, egui::Button::new("All snapshots"))
+                        .clicked();
+                    (backup, all)
+                });
+                if backup {
+                    self.backup_here(game);
+                }
+                if all {
+                    self.select_folder_view(FolderView::All);
+                }
+            }
+            SnapshotEmpty::NoMatches => {
+                let text_active = !self.text_filter.trim().is_empty();
+                let kinds_active = self.filter != KindFilter::ALL;
+                let detail = match (text_active, kinds_active) {
+                    (true, true) => "Clear the text filter or show all kinds.",
+                    (false, true) => "Show all kinds to see snapshots in this view.",
+                    _ => "Clear the text filter to see snapshots in this view.",
+                };
+                let (clear, reset) = empty_state::show(
+                    ui,
+                    Icon::Search,
+                    "No snapshots match the filter",
+                    detail,
+                    |ui| {
+                        let clear = text_active
+                            && ui
+                                .add_enabled(enabled, egui::Button::new("Clear filter"))
+                                .clicked();
+                        let reset = kinds_active
+                            && ui
+                                .add_enabled(enabled, egui::Button::new("Reset kinds"))
+                                .clicked();
+                        (clear, reset)
+                    },
+                );
+                if clear {
+                    self.text_filter.clear();
+                }
+                if reset {
+                    self.filter = KindFilter::ALL;
+                    self.save_kind_filter();
+                }
+            }
         }
     }
 
@@ -492,8 +656,76 @@ impl SaveUiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use savecore::{snapshot::SnapshotKind, types::SnapshotIntegrity};
 
     const ID: &str = "ds3/20000101T000000.000Z";
+
+    #[test]
+    fn an_empty_game_prompts_for_a_save_folder_or_a_first_quicksave() {
+        assert_eq!(
+            snapshot_empty_state(&[], &[], &FolderView::All, false),
+            Some(SnapshotEmpty::NoSaveFolder)
+        );
+        assert_eq!(
+            snapshot_empty_state(&[], &[], &FolderView::All, true),
+            Some(SnapshotEmpty::NoSnapshots)
+        );
+    }
+
+    #[test]
+    fn a_folder_with_no_snapshots_and_a_filter_with_no_matches_are_distinct() {
+        let folder = FolderView::Folder("Practice".into());
+        let snapshots = [SnapshotSummary {
+            id: ID.into(),
+            dir: String::new(),
+            game_slug: "ds3".into(),
+            created_at: None,
+            kind: Some(SnapshotKind::Quick),
+            label: None,
+            folder: Some("Practice".into()),
+            location: None,
+            attempts: 0,
+            steam_id64: None,
+            file_count: None,
+            archive_size: None,
+            integrity: SnapshotIntegrity::Unchecked,
+            warnings: Vec::new(),
+        }];
+        assert_eq!(
+            snapshot_empty_state(&[], &snapshots, &FolderView::Unfiled, true),
+            Some(SnapshotEmpty::EmptyFolder)
+        );
+        assert_eq!(
+            snapshot_empty_state(&[], &snapshots, &folder, true),
+            Some(SnapshotEmpty::NoMatches)
+        );
+        assert_eq!(
+            snapshot_empty_state(&[], &snapshots, &FolderView::All, false),
+            Some(SnapshotEmpty::NoMatches)
+        );
+        assert_eq!(
+            snapshot_empty_state(&snapshots, &snapshots, &folder, false),
+            None
+        );
+    }
+
+    #[test]
+    fn first_quicksave_hint_respects_the_hotkey_setting() {
+        let mut settings = AppSettings {
+            hotkeys_enabled: true,
+            quicksave_key: "Ctrl+F6".into(),
+            ..AppSettings::default()
+        };
+        assert_eq!(
+            first_quicksave_hint(&settings),
+            "Press Ctrl+F6 in game to make your first quicksave."
+        );
+        settings.hotkeys_enabled = false;
+        assert_eq!(
+            first_quicksave_hint(&settings),
+            "Choose Quicksave to make your first quicksave."
+        );
+    }
 
     #[test]
     fn make_quick_slot_selects_the_target_snapshot() {

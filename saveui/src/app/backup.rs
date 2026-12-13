@@ -209,7 +209,7 @@ impl SaveUiApp {
             && !ctx.text_edit_focused()
             && !egui::Popup::is_any_open(ctx)
             && !self.backup_busy()
-            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::B))
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::B))
         {
             self.open_backup_dialog();
         }

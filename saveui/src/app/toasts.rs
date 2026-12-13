@@ -653,7 +653,7 @@ impl SaveUiApp {
             .settings_form
             .as_ref()
             .is_some_and(SettingsForm::is_recording);
-        let shortcuts_allowed = self.dialog.is_none()
+        let shortcuts_allowed = !self.modal_open()
             && !recording_hotkey
             && !self.theme_settings.building()
             && !ctx.text_edit_focused()

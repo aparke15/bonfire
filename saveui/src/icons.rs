@@ -53,6 +53,8 @@ pub enum Icon {
     ChevronUp,
     ChevronDown,
     Check,
+    /// A cross (✕), for closing a panel.
+    Close,
 }
 
 impl Icon {
@@ -66,7 +68,7 @@ impl Icon {
         Icon::Checkpoint,
     ];
 
-    pub const ALL: [Icon; 19] = [
+    pub const ALL: [Icon; 20] = [
         Icon::Flame,
         Icon::Bonfire,
         Icon::Grace,
@@ -86,6 +88,7 @@ impl Icon {
         Icon::ChevronUp,
         Icon::ChevronDown,
         Icon::Check,
+        Icon::Close,
     ];
 
     /// What the glyph shows, for debugging and the gallery. Not a label:
@@ -111,6 +114,7 @@ impl Icon {
             Icon::ChevronUp => "chevron-up",
             Icon::ChevronDown => "chevron-down",
             Icon::Check => "check",
+            Icon::Close => "close",
         }
     }
 }
@@ -189,6 +193,10 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::ChevronUp => pen.chevron(-PI / 2.0),
         Icon::ChevronDown => pen.chevron(PI / 2.0),
         Icon::Check => pen.polyline(&[(2.75, 8.5), (6.25, 12.0), (13.25, 4.25)]),
+        Icon::Close => {
+            pen.segment((4.0, 4.0), (12.0, 12.0));
+            pen.segment((12.0, 4.0), (4.0, 12.0));
+        }
     }
 }
 

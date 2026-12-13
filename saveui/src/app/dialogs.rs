@@ -321,7 +321,7 @@ impl Dialog {
 impl SaveUiApp {
     pub(super) fn folder_shortcut(&mut self, ctx: &egui::Context) {
         if self.view == View::Game
-            && self.dialog.is_none()
+            && !self.modal_open()
             && self.selected_game().is_some()
             && !ctx.text_edit_focused()
             && !egui::Popup::is_any_open(ctx)
@@ -334,7 +334,7 @@ impl SaveUiApp {
     }
 
     pub(super) fn open_folder_dialog(&mut self, dialog: Dialog) {
-        if self.dialog.is_none() {
+        if !self.modal_open() {
             self.dialog = Some(dialog);
         }
     }

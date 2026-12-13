@@ -65,6 +65,12 @@ The checkpoint card at the top of the game view shows what **Quickload** will re
 
 Quicksaves rotate: the app keeps the last 10 per game by default. Use **Older**, **Newer** and **Newest** on the checkpoint card to step the quick slot through your quicksaves in time order, or click the space to the left of any snapshot in the list (including manual snapshots) to make it the quick slot until you quicksave again. A small marker in the game's own style marks the current quick slot: a flame on a coiled stem (Dark Souls), a point of light (Elden Ring, Nightreign), a carved idol (Sekiro), a lantern (Lies of P), a diamond (Armored Core VI) or a plain flame for any other game.
 
+### The details panel
+
+Click a snapshot to open its details on the right: its label, kind and time, folder, Steam account, notes, any warnings, whether its archive matches its checksum, and its files. Click the label to rename it; press **Enter** or click elsewhere to save, **Esc** to cancel, and clear it to remove the label. **Make quick slot**, **Restore…** and **⋯** (the snapshot menu) are at the bottom. Press **Esc** or the **✕** to close the panel; click the snapshot again to reopen it. In a narrow window, the details float over the list instead.
+
+The archive is checked when the panel shows a snapshot, and again before a restore, not every time you click a row, so moving quickly through the list stays quick.
+
 ### Sorting and filtering snapshots
 
 - **Sort any column**: click a column header (**Label**, **Kind**, **Folder**, **When**, or **Size**) to sort the table, and click again to reverse. **When** starts newest first, **Size** starts largest first, and text columns start A→Z (labels use natural order so "Attempt 2" comes before "Attempt 10", unlabelled snapshots stay last, and folders follow your folder order with Unfiled last). Your sort order is saved separately for each game in `config.toml` under `[app.snapshot_sort]`, and selection follows the snapshot you picked.
@@ -76,8 +82,8 @@ Quicksaves rotate: the app keeps the last 10 per game by default. Use **Older**,
 Right-click a snapshot (which also selects it), click the **⋯** at the end of its row, or press **Shift+F10** or the **Menu** key on the selected snapshot to open its menu:
 
 - **Make quick slot**: quickload restores this snapshot until you quicksave again. On the current quick slot it reads **Quick slot**, ticked.
-- **Restore…**: selects it and shows the restore preview.
-- **Rename**: edits its label in the details.
+- **Restore…**: selects it and opens the [Restore dialog](#backups-and-restores).
+- **Rename**: edits its label in the details panel.
 - **Move to**: **Unfiled**, any folder (the current one is ticked), or **New folder…**, which creates a folder and moves the snapshot into it.
 - **Copy a character from this…** (Elden Ring): opens **Characters** with this snapshot to copy from.
 - **Copy snapshot ID**, for `savectl`.
@@ -92,7 +98,7 @@ Every quickload first keeps the save it replaces as a *safety* snapshot, unless 
 
 - **Back up now** makes a manual snapshot, with an optional label such as "before Margit". Manual snapshots are never deleted automatically.
 - Turn on **Auto-backup** in the game header to snapshot the save whenever it changes and once more when the game exits, as long as the app is running. It skips saves that are already stored. The last 20 per game are kept.
-- **Restore** a snapshot by selecting it and choosing **Preview restore**. The preview lists the files it will write and anything to watch out for. Tick the confirmation and choose **Restore**. While the game is running, a restore is refused unless you tick that the game is at the title screen; the same timing as quickload applies.
+- **Restore** a snapshot with **Restore…** in its details or its menu. The Restore dialog checks the snapshot, then lists where it goes, the files it will write and anything to watch out for. Tick **Replace my current save with this snapshot** and choose **Restore**; **Enter** never confirms it. While the game is running, a restore is refused unless you tick that the game is at the title screen; the same timing as quickload applies. Changing the Steam account closes the dialog, since the plan was for the other account.
 
 Only the save files are restored. Anything else in the save folder, such as Steam's `steam_autocloud.vdf` or graphics settings, is left as it is.
 
@@ -104,14 +110,14 @@ Folders group a game's snapshots, for example "Bosses", "Any%" or "Co-op". The *
 
 - Click the folder-plus button beside **Folders** or press **Ctrl+Shift+N**, enter a name, then choose **Create**. If the folder already exists, choose **Open** to go to it.
 - Click a folder to see only its snapshots. **Back up now** while viewing a folder puts the new snapshot into it. **Unfiled** shows snapshots in no folder, and **All snapshots** shows every snapshot outside the Trash.
-- To move a snapshot, use **Move to** in its [menu](#the-snapshot-menu), or select it and pick a folder under **Folder** in its details. **Move to ▸ New folder…** creates a folder and moves the snapshot into it in one go.
+- To move a snapshot, use **Move to** in its [menu](#the-snapshot-menu), which is also under **⋯** in its details. **Move to ▸ New folder…** creates a folder and moves the snapshot into it in one go.
 - Right-click a folder in the navigator and choose **Rename…** or **Remove…**. If you enter the name of another folder, choose **Merge** to combine them. Removing a folder keeps its snapshots under **Unfiled**.
 
 Filed snapshots are never rotated out, so a quicksave you move into a folder stays.
 
 ## Deleting and the trash
 
-**Delete** in a snapshot's menu or details moves it straight to the game's **Trash** without asking for confirmation, and shows a toast with **Undo** for 8 seconds (or press **Ctrl+Z** while the toast is visible). Moving or renaming a snapshot also shows an 8-second **Undo** toast that puts it back in its previous folder or restores its previous label.
+**Delete** in a snapshot's menu moves it straight to the game's **Trash** without asking for confirmation, and shows a toast with **Undo** for 8 seconds (or press **Ctrl+Z** while the toast is visible). Moving or renaming a snapshot also shows an 8-second **Undo** toast that puts it back in its previous folder or restores its previous label.
 
 To restore a deleted snapshot later, choose **Trash** in the navigator, select the snapshot and choose **Restore from trash** to put it back exactly as it was. Snapshots stay in the trash for 30 days by default. Change the retention under **Settings → Trash**, where 0 keeps them until you empty the trash. **Delete for good** and **Empty trash** remove snapshots sooner, after you tick that you understand it can't be undone.
 
@@ -210,7 +216,7 @@ It starts over at 1 MB, keeping the previous one as `saveui.log.old`.
 
 Steam Cloud syncs your save. Restoring an older save is safe on one computer: Steam sees a changed local file and uploads it. If you also play on another computer, Steam may report a conflict the next time you launch. Choose the **local** files to keep what you restored.
 
-The app warns about this in restore previews for games whose save folder Steam Cloud manages.
+The app warns about this in the Restore dialog for games whose save folder Steam Cloud manages.
 
 ## Command line
 
@@ -243,6 +249,6 @@ Add `--json` to any command for machine-readable output. The README has the full
 - **Quickload didn't take.** You were probably past the point where the game writes its save. Quit to the title screen, quickload, then continue.
 - **"The game is running" when restoring.** Quit to the title screen and use quickload. Or tick that the game is at the title screen, or close the game first.
 - **Hotkeys do nothing.** Check the hotkey pill at the left of the status bar. If another program already uses the key, pick another in **Settings**. If the game shows **hotkeys blocked**, see [Windows](#windows). On Wayland, see [Linux and Wayland](#linux-and-wayland).
-- **A save from another Steam account.** The restore preview warns about it. The game may refuse to load a save that belongs to a different account.
+- **A save from another Steam account.** The Restore dialog warns about it. The game may refuse to load a save that belongs to a different account.
 
 Problems and requests: open an issue on the project's GitHub page. Include `saveui.log` and what `savectl detect` and `savectl show-config` print, which you can trim of anything personal.

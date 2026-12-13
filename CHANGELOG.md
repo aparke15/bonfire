@@ -19,14 +19,17 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 - The left navigator replaces the top bar and folder toolbar. It shows one row per game with status icons, plus the selected game's folders, snapshot counts and Trash. Right-click a folder to rename or remove it. Refresh and Settings are in the navigator footer.
 - The quick slot marker now suggests the game's rest point: a flame on a coiled stem for the Dark Souls games, a point of light for Elden Ring and Nightreign, a carved idol for Sekiro, a lantern for Lies of P and a diamond for Armored Core VI. The details panel shows it on the quick slot too.
 - Create folders with the folder-plus button or Ctrl+Shift+N. Folder dialogs show when a name already exists and ask you to confirm before merging or removing a folder.
+- Selecting a snapshot opens a details panel on the right (floating over the list in a narrow window) with its label, which you rename in place, kind, time, folder, Steam account, notes, warnings, checksum and files, plus **Make quick slot**, **Restore…** and a **⋯** menu. **Esc** or its **✕** closes it. The folder picker, **Use for quickload** and **Delete** buttons are gone from the details; they're in the snapshot menu.
+- Restoring happens in a **Restore** dialog with the same plan, warnings, title-screen checkbox and confirmation as the old inline preview. **Enter** never confirms it, and changing the Steam account closes it.
 - Snapshots are listed in a table with Label, Kind, Folder, When and Size columns, grouped under Today, Yesterday and earlier days. Today's times read "5 min ago"; hover for the exact time. A flame and an accent bar mark the quick slot instead of "(quickload)", and clicking the space beside any other snapshot makes it the quick slot. Unlabelled snapshots are titled by kind and time, like "Quicksave · 09:21". Incomplete snapshots show a warning sign.
 - Replaced the practice row with a checkpoint card showing what **Quickload** restores, an **Older** / **Newer** / **Newest** stepper with your position in the quicksaves, **Quicksave** and **Quickload** buttons with keycaps when hotkeys route to the game, a dismissible title-screen hint while the game runs, and a glowing border that flashes when a quicksave or quickload lands. Clicking the checkpoint headline selects and scrolls to that snapshot in the list.
 - A compact status bar shows which game the hotkeys will act on, the latest result and unread warnings. Open the resizable **Activity** drawer with Ctrl+` to filter and copy the log. The first error opens the drawer, and error toasts stay visible until dismissed.
 - Reorganised **Settings** into sections (Appearance, Practice & hotkeys, Backups & retention, Trash, Notifications, Window & tray, Locations on disk) with a sticky **Unsaved changes · Revert · Save** bar when edited, **Esc** to close (prompting when unsaved), press-a-key hotkey recorders that warn when both keys match, and an About line carrying the app subtitle and tagline.
 
 ### Fixed
+- Clicking a snapshot no longer hashes its whole archive. The checksum is checked when the details panel shows it and before a restore, one at a time, so moving quickly through the list doesn't queue a check per row.
 - A backup taken just as the game was rewriting its save could capture an empty file. Bonfire now waits for the save to be written.
-- A damaged quick slot file hid the game's snapshots, folders and trash. You can now pick a snapshot with **Use for quickload** or choose **Newest** to repair the quick slot.
+- A damaged quick slot file hid the game's snapshots, folders and trash. You can now pick a snapshot with **Make quick slot** or choose **Newest** to repair the quick slot.
 
 ## [0.1.0-beta.2] - 2026-12-11
 

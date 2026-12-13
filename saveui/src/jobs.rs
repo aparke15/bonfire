@@ -190,10 +190,32 @@ pub enum Done {
     },
 }
 
+impl Job {
+    /// Whether the job changes the backup root or the live save, so other
+    /// writes should wait for it.
+    pub fn writes(&self) -> bool {
+        match self {
+            Self::Backup { .. }
+            | Self::Organize { .. }
+            | Self::CopyCharacter(_)
+            | Self::Restore(_)
+            | Self::Label { .. }
+            | Self::SelectQuick { .. } => true,
+            Self::Refresh
+            | Self::Snapshots { .. }
+            | Self::Details { .. }
+            | Self::Characters { .. }
+            | Self::Plan(_) => false,
+        }
+    }
+}
+
 pub struct Jobs {
-    sender: Sender<Done>,
-    receiver: Receiver<Done>,
+    /// Each answer says whether its job wrote, for [`Jobs::writing`].
+    sender: Sender<(bool, Done)>,
+    receiver: Receiver<(bool, Done)>,
     in_flight: usize,
+    writing: usize,
     shared: Shared,
     hub: Hub,
 }
@@ -205,6 +227,7 @@ impl Jobs {
             sender,
             receiver,
             in_flight: 0,
+            writing: 0,
             shared,
             hub,
         }
@@ -214,13 +237,20 @@ impl Jobs {
         self.in_flight > 0
     }
 
+    /// Whether a job that writes is in flight.
+    pub fn writing(&self) -> bool {
+        self.writing > 0
+    }
+
     pub fn spawn(&mut self, job: Job) {
+        let writes = job.writes();
         self.in_flight += 1;
+        self.writing += usize::from(writes);
         let sender = self.sender.clone();
         let shared = self.shared.clone();
         let hub = self.hub.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(run(job, &hub));
+            let _ = sender.send((writes, run(job, &hub)));
             shared.wake();
         });
     }
@@ -228,7 +258,9 @@ impl Jobs {
     pub fn finished(&mut self) -> Vec<Done> {
         let done = self.receiver.try_iter().collect::<Vec<_>>();
         self.in_flight -= done.len().min(self.in_flight);
-        done
+        let wrote = done.iter().filter(|(writes, _)| *writes).count();
+        self.writing -= wrote.min(self.writing);
+        done.into_iter().map(|(_, done)| done).collect()
     }
 }
 

@@ -119,7 +119,7 @@ struct CharactersTab {
 }
 
 /// Which part of a game's snapshots the browser lists.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub enum FolderView {
     #[default]
     All,
@@ -731,11 +731,11 @@ impl eframe::App for SaveUiApp {
 
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.bottom_panels(root);
-        egui::Panel::top("top").show(root, |ui| self.top_bar(ui));
         egui::Panel::left("games")
             .resizable(true)
-            .default_size(240.0)
-            .show(root, |ui| self.games_panel(ui));
+            .default_size(220.0)
+            .size_range(160.0..=320.0)
+            .show(root, |ui| self.navigator(ui));
         egui::CentralPanel::default().show(root, |ui| match self.view {
             View::Game => self.game_view(ui),
             View::Settings => self.settings_view(ui),

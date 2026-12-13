@@ -1,9 +1,12 @@
-//! Folder and trash confirmation dialogs and their validation.
+//! Folder, location and trash dialogs and their validation.
 
 use super::{
     FolderView, SaveUiApp, View,
     format::short_snapshot_name,
-    toasts::{build_delete_toast, build_move_back_message, build_move_toast},
+    toasts::{
+        build_delete_toast, build_move_back_message, build_move_toast, build_rename_location_toast,
+        build_set_location_toast,
+    },
 };
 use crate::{
     hub::LogLevel,
@@ -14,10 +17,18 @@ use chrono::Local;
 use eframe::egui::{self, text::CCursorRange};
 use savecore::{
     folders::{MAX_NAME_CHARS, normalize_name, same_name},
-    types::{FolderInfo, QuickSelection},
+    locations,
+    snapshot::SnapshotKind,
+    types::{FolderInfo, LocationInfo, QuickSelection, SnapshotSummary},
 };
 
 const SHOW_COUNT_AT: usize = 48;
+/// At most this many of the game's locations are suggested under the field.
+const MAX_SUGGESTIONS: usize = 8;
+/// What the Set location dialog says when a snapshot it sets would still
+/// rotate out.
+pub(super) const LOCATION_RETENTION_NOTE: &str = "Locations don't protect quick, auto or safety \
+snapshots from retention: they still rotate out. Labels and folders keep them.";
 
 pub(super) struct Dialog {
     kind: DialogKind,
@@ -42,6 +53,25 @@ enum DialogKind {
     EmptyTrash {
         count: usize,
         confirmed: bool,
+    },
+    /// Set (or, empty, clear) the location of one or more snapshots.
+    SetLocation {
+        /// `(snapshot_id, location before)`, in table order.
+        previous: Vec<(String, Option<String>)>,
+        draft: String,
+        focus: bool,
+        /// Some of them are quick, auto or safety snapshots.
+        retention_note: bool,
+        /// The game's locations, for suggestions.
+        locations: Vec<LocationInfo>,
+    },
+    /// Rename a location on every snapshot of the game.
+    RenameLocation {
+        from: String,
+        draft: String,
+        focus: bool,
+        /// The game's locations, to tell a rename from a merge.
+        locations: Vec<LocationInfo>,
     },
 }
 
@@ -147,6 +177,145 @@ fn validate_name(draft: &str, from: Option<&str>, folders: &[FolderInfo]) -> Val
     validation
 }
 
+/// The game's locations to suggest for `draft`: those containing it, ignoring
+/// letter case, leaving out the one it already names exactly.
+pub(super) fn location_suggestions<'a>(draft: &str, locations: &'a [LocationInfo]) -> Vec<&'a str> {
+    let needle = draft.trim().to_lowercase();
+    locations
+        .iter()
+        .map(|location| location.name.as_str())
+        .filter(|name| *name != draft.trim() && name.to_lowercase().contains(&needle))
+        .take(MAX_SUGGESTIONS)
+        .collect()
+}
+
+/// Setting `draft` (trimmed; empty clears) on the snapshots in `previous`.
+/// Nothing to do when every one of them already has exactly that value.
+fn validate_set_location(draft: &str, previous: &[(String, Option<String>)]) -> Validation {
+    let location = locations::normalize(Some(draft));
+    let mut validation = Validation {
+        button: if location.is_some() {
+            "Set location"
+        } else {
+            "Clear location"
+        }
+        .into(),
+        action: None,
+        message: None,
+        counter: None,
+    };
+    let unchanged = previous
+        .iter()
+        .all(|(_, old)| locations::normalize(old.as_deref()) == location);
+    if previous.is_empty() || unchanged {
+        return validation;
+    }
+    validation.action = Some(DialogAction::Submit(Organize::SetLocation {
+        changes: previous
+            .iter()
+            .map(|(id, _)| (id.clone(), location.clone()))
+            .collect(),
+        previous: previous.to_vec(),
+    }));
+    validation
+}
+
+/// Renaming location `from` to `draft` on every snapshot of the game, or
+/// merging it into another location of `locations`.
+fn validate_rename_location(draft: &str, from: &str, locations: &[LocationInfo]) -> Validation {
+    let mut validation = Validation {
+        button: "Rename".into(),
+        action: None,
+        message: None,
+        counter: None,
+    };
+    let Some(name) = locations::normalize(Some(draft)) else {
+        return validation;
+    };
+    if name == from {
+        return validation;
+    }
+    if let Some(existing) = locations.iter().find(|location| {
+        locations::same_name(&location.name, &name) && !locations::same_name(&location.name, from)
+    }) {
+        let count = existing.snapshot_count;
+        let unit = if count == 1 { "snapshot" } else { "snapshots" };
+        validation.button = "Merge".into();
+        validation.message = Some(Message::Hint(format!(
+            "Merges into \"{}\" ({count} {unit})",
+            existing.name
+        )));
+    }
+    validation.action = Some(DialogAction::Submit(Organize::RenameLocation {
+        from: from.to_owned(),
+        to: name,
+        undo: false,
+    }));
+    validation
+}
+
+/// Some of `snapshots` are quick, auto or safety snapshots, which retention
+/// removes in time unless they are labelled or filed: a location doesn't
+/// keep them.
+fn any_rotates_out(snapshots: &[&SnapshotSummary]) -> bool {
+    snapshots.iter().any(|snapshot| {
+        matches!(
+            snapshot.kind,
+            Some(SnapshotKind::Quick | SnapshotKind::Auto | SnapshotKind::Safety)
+        )
+    })
+}
+
+/// The value the Set location field starts with: the snapshots' shared
+/// location, or empty when they differ.
+fn shared_location(previous: &[(String, Option<String>)]) -> String {
+    let mut values = previous
+        .iter()
+        .map(|(_, location)| locations::normalize(location.as_deref()));
+    let first = values.next().flatten();
+    if values.all(|value| value == first) {
+        first.unwrap_or_default()
+    } else {
+        String::new()
+    }
+}
+
+/// Draws a one-line name field that starts focused (with its text selected
+/// when `select_all`). Returns whether it changed.
+fn name_field(
+    ui: &mut egui::Ui,
+    label: &str,
+    salt: &str,
+    draft: &mut String,
+    focus: &mut bool,
+    select_all: bool,
+    enabled: bool,
+) -> bool {
+    let label = ui.label(label);
+    let edit = ui
+        .add_enabled_ui(enabled, |ui| {
+            egui::TextEdit::singleline(draft)
+                .id_salt(salt)
+                .desired_width(f32::INFINITY)
+                .return_key(None)
+                .show(ui)
+        })
+        .inner;
+    let response = edit.response.response.labelled_by(label.id);
+    if *focus && !ui.is_sizing_pass() {
+        response.request_focus();
+        if select_all {
+            let mut state = edit.state;
+            state
+                .cursor
+                .set_char_range(Some(CCursorRange::select_all_str(draft)));
+            state.store(ui.ctx(), response.id);
+        }
+        *focus = false;
+    }
+    response.changed()
+}
+
 /// A new folder's name for moving snapshot `id` into it. An existing folder
 /// isn't opened: the snapshot moves there.
 fn validate_move(draft: &str, id: &str, folders: &[FolderInfo]) -> Validation {
@@ -226,8 +395,56 @@ impl Dialog {
                 ids.as_slice() == [id.as_str()]
             }
             (DialogKind::EmptyTrash { .. }, Organize::DeleteForever { ids: None }) => true,
+            (
+                DialogKind::SetLocation { previous, .. },
+                Organize::SetLocation {
+                    changes,
+                    previous: undo,
+                },
+            ) => {
+                !undo.is_empty()
+                    && changes.len() == previous.len()
+                    && changes
+                        .iter()
+                        .zip(previous)
+                        .all(|((change, _), (id, _))| change == id)
+            }
+            (
+                DialogKind::RenameLocation { from, .. },
+                Organize::RenameLocation {
+                    from: renamed,
+                    undo: false,
+                    ..
+                },
+            ) => from == renamed,
             _ => false,
         }
+    }
+
+    /// Set the location of the snapshots in `previous` (`(id, location
+    /// before)`), suggesting the game's `locations`.
+    pub(super) fn set_location(
+        previous: Vec<(String, Option<String>)>,
+        retention_note: bool,
+        locations: Vec<LocationInfo>,
+    ) -> Self {
+        Self::new(DialogKind::SetLocation {
+            draft: shared_location(&previous),
+            previous,
+            focus: true,
+            retention_note,
+            locations,
+        })
+    }
+
+    /// Rename location `from` across the game.
+    pub(super) fn rename_location(from: String, locations: Vec<LocationInfo>) -> Self {
+        Self::new(DialogKind::RenameLocation {
+            draft: from.clone(),
+            from,
+            focus: true,
+            locations,
+        })
     }
 
     pub(super) fn remove(name: String) -> Self {
@@ -261,29 +478,15 @@ impl Dialog {
                         "New folder"
                     });
                     ui.add_space(6.0);
-                    let label = ui.label("Folder name");
-                    let edit = ui
-                        .add_enabled_ui(!self.pending, |ui| {
-                            egui::TextEdit::singleline(draft)
-                                .id_salt("folder_name")
-                                .desired_width(f32::INFINITY)
-                                .return_key(None)
-                                .show(ui)
-                        })
-                        .inner;
-                    let response = edit.response.response.labelled_by(label.id);
-                    if *focus_name && !ui.is_sizing_pass() {
-                        response.request_focus();
-                        if from.is_some() {
-                            let mut state = edit.state;
-                            state
-                                .cursor
-                                .set_char_range(Some(CCursorRange::select_all_str(draft)));
-                            state.store(ui.ctx(), response.id);
-                        }
-                        *focus_name = false;
-                    }
-                    if response.changed() {
+                    if name_field(
+                        ui,
+                        "Folder name",
+                        "folder_name",
+                        draft,
+                        focus_name,
+                        from.is_some(),
+                        !self.pending,
+                    ) {
                         self.error = None;
                     }
                     let validation = match snapshot {
@@ -363,6 +566,100 @@ impl Dialog {
                         true,
                     )
                 }
+                DialogKind::SetLocation {
+                    previous,
+                    draft,
+                    focus,
+                    retention_note,
+                    locations,
+                } => {
+                    ui.heading(match previous.len() {
+                        1 => "Set location".to_owned(),
+                        n => format!("Set location for {n} snapshots"),
+                    });
+                    ui.add_space(6.0);
+                    let select_all = !draft.is_empty();
+                    if name_field(
+                        ui,
+                        "Location",
+                        "location_name",
+                        draft,
+                        focus,
+                        select_all,
+                        !self.pending,
+                    ) {
+                        self.error = None;
+                    }
+                    ui.label(
+                        egui::RichText::new("Leave it empty to clear the location.")
+                            .small()
+                            .color(colors.dim),
+                    );
+                    let suggestions = location_suggestions(draft, locations);
+                    if !suggestions.is_empty() {
+                        ui.add_space(4.0);
+                        ui.add_enabled_ui(!self.pending, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                for name in suggestions {
+                                    if ui
+                                        .small_button(name)
+                                        .on_hover_text(format!("Use \"{name}\""))
+                                        .clicked()
+                                    {
+                                        *draft = name.to_owned();
+                                        *focus = true;
+                                        self.error = None;
+                                    }
+                                }
+                            });
+                        });
+                    }
+                    if *retention_note {
+                        ui.add_space(4.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(LOCATION_RETENTION_NOTE).color(colors.dim),
+                            )
+                            .wrap(),
+                        );
+                    }
+                    let validation = validate_set_location(draft, previous);
+                    (validation.button, validation.action, true, false)
+                }
+                DialogKind::RenameLocation {
+                    from,
+                    draft,
+                    focus,
+                    locations,
+                } => {
+                    ui.heading("Rename location");
+                    ui.add_space(6.0);
+                    if name_field(
+                        ui,
+                        "Location name",
+                        "location_rename",
+                        draft,
+                        focus,
+                        true,
+                        !self.pending,
+                    ) {
+                        self.error = None;
+                    }
+                    let validation = validate_rename_location(draft, from, locations);
+                    match validation.message {
+                        Some(message) => message.show(ui, colors),
+                        None => {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Renames it on every snapshot of this game, Trash included.",
+                                )
+                                .small()
+                                .color(colors.dim),
+                            );
+                        }
+                    }
+                    (validation.button, validation.action, true, false)
+                }
             };
             if let Some(error) = &self.error {
                 ui.colored_label(colors.bad, error);
@@ -425,6 +722,40 @@ impl SaveUiApp {
         if !self.modal_open() {
             self.dialog = Some(dialog);
         }
+    }
+
+    /// Asks for the location of snapshots `ids` (a multi-selection sets them
+    /// all), suggesting the game's locations.
+    pub(super) fn open_set_location(&mut self, ids: Vec<String>) {
+        if ids.is_empty() {
+            return;
+        }
+        let selected: Vec<&SnapshotSummary> = ids
+            .iter()
+            .filter_map(|id| self.snapshots.iter().find(|snapshot| &snapshot.id == id))
+            .collect();
+        let previous = ids
+            .iter()
+            .map(|id| {
+                let location = selected
+                    .iter()
+                    .find(|snapshot| &snapshot.id == id)
+                    .and_then(|snapshot| snapshot.location.clone());
+                (id.clone(), location)
+            })
+            .collect();
+        let retention_note = any_rotates_out(&selected);
+        self.open_folder_dialog(Dialog::set_location(
+            previous,
+            retention_note,
+            locations::summarize(&self.snapshots),
+        ));
+    }
+
+    /// Asks for a new name for location `name`.
+    pub(super) fn open_rename_location(&mut self, name: String) {
+        let locations = locations::summarize(&self.snapshots);
+        self.open_folder_dialog(Dialog::rename_location(name, locations));
     }
 
     pub(super) fn show_folder_dialog(&mut self, ctx: &egui::Context) {
@@ -580,6 +911,82 @@ impl SaveUiApp {
                         1 => "Restored from Trash".to_owned(),
                         n => format!("Restored {n} snapshots from Trash"),
                     });
+                }
+                message
+            }
+            Ok(Organized::LocationSet {
+                ids,
+                changes,
+                previous,
+                message,
+            }) => {
+                if same_game
+                    && self
+                        .dialog
+                        .as_ref()
+                        .is_some_and(|dialog| dialog.waits_for(action))
+                {
+                    self.dialog = None;
+                }
+                // Shown at once; the reload below confirms it.
+                if same_game {
+                    for (id, location) in &changes {
+                        let location = locations::normalize(location.as_deref());
+                        if let Some(snapshot) = self.snapshots.iter_mut().find(|s| &s.id == id) {
+                            snapshot.location = location.clone();
+                        }
+                        if let Some(details) = &mut self.details
+                            && &details.snapshot.id == id
+                        {
+                            details.snapshot.location = location;
+                        }
+                    }
+                }
+                if previous.is_empty() {
+                    self.toasts.push_info(match ids.len() {
+                        1 => "Restored the location".to_owned(),
+                        n => format!("Restored the locations of {n} snapshots"),
+                    });
+                } else {
+                    let location = changes
+                        .first()
+                        .and_then(|(_, location)| locations::normalize(location.as_deref()));
+                    self.toasts.push_undo(build_set_location_toast(
+                        game,
+                        previous,
+                        location.as_deref(),
+                    ));
+                }
+                message
+            }
+            Ok(Organized::LocationRenamed {
+                from,
+                to,
+                merged,
+                undo,
+                message,
+            }) => {
+                if same_game {
+                    if self
+                        .dialog
+                        .as_ref()
+                        .is_some_and(|dialog| dialog.waits_for(action))
+                    {
+                        self.dialog = None;
+                    }
+                    // The view follows the location to its new name.
+                    if let FolderView::Location(shown) = &self.folder_view
+                        && locations::same_name(shown, &from)
+                    {
+                        self.folder_view = FolderView::Location(to.clone());
+                    }
+                }
+                if undo {
+                    self.toasts
+                        .push_info(format!("Renamed the location back to \"{to}\""));
+                } else {
+                    self.toasts
+                        .push_undo(build_rename_location_toast(game, &from, &to, merged));
                 }
                 message
             }
@@ -926,6 +1333,354 @@ mod tests {
         assert!(matches!(
             frame(&ctx, &mut dialog, vec![key(egui::Key::Escape)]),
             Some(DialogResponse::Cancel)
+        ));
+    }
+
+    fn located(name: &str, snapshot_count: usize) -> LocationInfo {
+        LocationInfo {
+            name: name.into(),
+            snapshot_count,
+        }
+    }
+
+    fn previous(values: &[Option<&str>]) -> Vec<(String, Option<String>)> {
+        values
+            .iter()
+            .enumerate()
+            .map(|(index, value)| (format!("er/{index}"), value.map(str::to_owned)))
+            .collect()
+    }
+
+    #[test]
+    fn set_location_trims_sets_every_snapshot_and_keeps_the_old_values_for_undo() {
+        let before = previous(&[Some("Stormhill"), None]);
+        let validation = validate_set_location("  Liurnia ", &before);
+        assert_eq!(validation.button, "Set location");
+        assert_eq!(validation.message, None);
+        let Some(DialogAction::Submit(Organize::SetLocation { changes, previous })) =
+            validation.action
+        else {
+            panic!("expected SetLocation");
+        };
+        assert_eq!(
+            changes,
+            [
+                ("er/0".to_owned(), Some("Liurnia".to_owned())),
+                ("er/1".to_owned(), Some("Liurnia".to_owned())),
+            ]
+        );
+        assert_eq!(previous, before);
+    }
+
+    #[test]
+    fn an_empty_location_clears_it_and_an_unchanged_one_does_nothing() {
+        let cleared = validate_set_location("   ", &previous(&[Some("Stormhill"), None]));
+        assert_eq!(cleared.button, "Clear location");
+        assert!(matches!(
+            cleared.action,
+            Some(DialogAction::Submit(Organize::SetLocation { changes, .. }))
+                if changes.iter().all(|(_, location)| location.is_none())
+        ));
+
+        assert!(
+            validate_set_location("", &previous(&[None, None]))
+                .action
+                .is_none()
+        );
+        assert!(
+            validate_set_location(" Stormhill ", &previous(&[Some("Stormhill")]))
+                .action
+                .is_none()
+        );
+        // A new spelling is a change.
+        assert!(
+            validate_set_location("stormhill", &previous(&[Some("Stormhill")]))
+                .action
+                .is_some()
+        );
+        assert!(validate_set_location("Stormhill", &[]).action.is_none());
+    }
+
+    #[test]
+    fn the_field_starts_with_the_shared_location_only() {
+        assert_eq!(
+            shared_location(&previous(&[Some("Stormhill")])),
+            "Stormhill"
+        );
+        assert_eq!(
+            shared_location(&previous(&[Some("Stormhill"), Some(" Stormhill ")])),
+            "Stormhill"
+        );
+        assert_eq!(shared_location(&previous(&[Some("Stormhill"), None])), "");
+        assert_eq!(shared_location(&previous(&[None])), "");
+    }
+
+    #[test]
+    fn suggestions_match_the_draft_ignoring_case() {
+        let locations = [
+            located("Stormhill", 3),
+            located("Stormveil Castle", 2),
+            located("Liurnia", 1),
+        ];
+        assert_eq!(
+            location_suggestions("", &locations),
+            ["Stormhill", "Stormveil Castle", "Liurnia"]
+        );
+        assert_eq!(
+            location_suggestions(" STORM", &locations),
+            ["Stormhill", "Stormveil Castle"]
+        );
+        assert_eq!(
+            location_suggestions("veil", &locations),
+            ["Stormveil Castle"]
+        );
+        // The exact name already typed isn't offered again.
+        assert_eq!(
+            location_suggestions("Liurnia", &locations),
+            Vec::<&str>::new()
+        );
+        let many: Vec<_> = (0..20).map(|n| located(&format!("Place {n}"), 1)).collect();
+        assert_eq!(location_suggestions("place", &many).len(), MAX_SUGGESTIONS);
+    }
+
+    #[test]
+    fn only_quick_auto_and_safety_snapshots_need_the_retention_note() {
+        let with = |kind| SnapshotSummary {
+            id: "er/20000101T000000.000Z".into(),
+            dir: String::new(),
+            game_slug: "er".into(),
+            created_at: None,
+            kind,
+            label: None,
+            folder: None,
+            location: None,
+            attempts: 0,
+            steam_id64: None,
+            file_count: None,
+            archive_size: None,
+            integrity: savecore::types::SnapshotIntegrity::Unchecked,
+            warnings: Vec::new(),
+        };
+        let manual = with(Some(SnapshotKind::Manual));
+        let incomplete = with(None);
+        assert!(!any_rotates_out(&[&manual, &incomplete]));
+        for kind in [
+            SnapshotKind::Quick,
+            SnapshotKind::Auto,
+            SnapshotKind::Safety,
+        ] {
+            let rotating = with(Some(kind));
+            assert!(any_rotates_out(&[&manual, &rotating]), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn renaming_a_location_tells_a_rename_from_a_merge() {
+        let locations = [located("Stormhill", 3), located("Limgrave", 2)];
+        let rename = validate_rename_location("  Liurnia ", "Stormhill", &locations);
+        assert_eq!(rename.button, "Rename");
+        assert_eq!(rename.message, None);
+        assert!(matches!(
+            rename.action,
+            Some(DialogAction::Submit(Organize::RenameLocation { from, to, undo: false }))
+                if from == "Stormhill" && to == "Liurnia"
+        ));
+
+        let merge = validate_rename_location("limgrave", "Stormhill", &locations);
+        assert_eq!(merge.button, "Merge");
+        assert_eq!(
+            merge.message,
+            Some(Message::Hint(
+                "Merges into \"Limgrave\" (2 snapshots)".into()
+            ))
+        );
+        assert!(merge.action.is_some());
+
+        // A new spelling of the same location is a rename, not a merge.
+        let recase = validate_rename_location("STORMHILL", "Stormhill", &locations);
+        assert_eq!(recase.button, "Rename");
+        assert!(recase.action.is_some());
+
+        for unchanged in ["Stormhill", " Stormhill ", "", "   "] {
+            assert!(
+                validate_rename_location(unchanged, "Stormhill", &locations)
+                    .action
+                    .is_none(),
+                "{unchanged:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_dialogs_wait_only_for_their_own_write() {
+        let before = previous(&[Some("Stormhill"), None]);
+        let mut dialog = Dialog::set_location(before.clone(), false, Vec::new());
+        let mine = Organize::SetLocation {
+            changes: before
+                .iter()
+                .map(|(id, _)| (id.clone(), Some("Liurnia".into())))
+                .collect(),
+            previous: before.clone(),
+        };
+        let undo = Organize::SetLocation {
+            changes: before.clone(),
+            previous: Vec::new(),
+        };
+        let other = Organize::SetLocation {
+            changes: vec![("er/9".into(), None)],
+            previous: vec![("er/9".into(), None)],
+        };
+        assert!(!dialog.waits_for(&mine));
+        dialog.pending = true;
+        assert!(dialog.waits_for(&mine));
+        assert!(!dialog.waits_for(&undo));
+        assert!(!dialog.waits_for(&other));
+
+        let mut dialog = Dialog::rename_location("Stormhill".into(), Vec::new());
+        dialog.pending = true;
+        let rename = |from: &str, undo| Organize::RenameLocation {
+            from: from.into(),
+            to: "Liurnia".into(),
+            undo,
+        };
+        assert!(dialog.waits_for(&rename("Stormhill", false)));
+        assert!(!dialog.waits_for(&rename("Stormhill", true)));
+        assert!(!dialog.waits_for(&rename("Limgrave", false)));
+    }
+
+    /// Every piece of text a frame drew.
+    fn drawn_text(output: &egui::FullOutput) -> String {
+        fn collect(shape: &egui::Shape, text: &mut String) {
+            match shape {
+                egui::Shape::Text(shape) => {
+                    text.push_str(shape.galley.text());
+                    text.push('\n');
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, text);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut text = String::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut text);
+        }
+        text
+    }
+
+    fn frame_text(ctx: &egui::Context, dialog: &mut Dialog) -> String {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            dialog.show(ui.ctx(), &[]);
+        });
+        output.textures_delta.clear();
+        drawn_text(&output)
+    }
+
+    #[test]
+    fn set_location_starts_focused_with_the_current_value_and_enter_confirms() {
+        let ctx = egui::Context::default();
+        let before = previous(&[Some("Stormhill")]);
+        let mut dialog = Dialog::set_location(
+            before.clone(),
+            false,
+            vec![located("Stormhill", 1), located("Liurnia", 2)],
+        );
+        frame(&ctx, &mut dialog, vec![]);
+        frame(&ctx, &mut dialog, vec![]);
+        assert!(ctx.text_edit_focused());
+        // The current value is selected, so typing replaces it.
+        let response = frame(
+            &ctx,
+            &mut dialog,
+            vec![egui::Event::Text("Limgrave".into()), key(egui::Key::Enter)],
+        );
+        assert!(matches!(
+            response,
+            Some(DialogResponse::Confirm(DialogAction::Submit(Organize::SetLocation { changes, previous })))
+                if changes == [("er/0".to_owned(), Some("Limgrave".to_owned()))] && previous == before
+        ));
+    }
+
+    #[test]
+    fn set_location_names_the_count_suggests_locations_and_escape_cancels() {
+        let ctx = egui::Context::default();
+        let mut dialog = Dialog::set_location(
+            previous(&[None, None]),
+            false,
+            vec![located("Stormhill", 1), located("Liurnia", 2)],
+        );
+        frame(&ctx, &mut dialog, vec![]);
+        let text = frame_text(&ctx, &mut dialog);
+        assert!(text.contains("Set location for 2 snapshots"), "{text}");
+        assert!(
+            text.contains("Stormhill") && text.contains("Liurnia"),
+            "{text}"
+        );
+        assert!(!text.contains("retention"), "{text}");
+        // Nothing typed and nothing set: Enter has nothing to do.
+        assert!(frame(&ctx, &mut dialog, vec![key(egui::Key::Enter)]).is_none());
+        assert!(matches!(
+            frame(&ctx, &mut dialog, vec![key(egui::Key::Escape)]),
+            Some(DialogResponse::Cancel)
+        ));
+    }
+
+    #[test]
+    fn set_location_says_locations_do_not_protect_rotating_snapshots() {
+        let ctx = egui::Context::default();
+        let mut dialog = Dialog::set_location(previous(&[None]), true, Vec::new());
+        frame(&ctx, &mut dialog, vec![]);
+        let text = frame_text(&ctx, &mut dialog).replace('\n', " ");
+        assert!(
+            text.contains("don't protect") && text.contains("Labels and folders keep them"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn clearing_the_field_and_pressing_enter_clears_the_location() {
+        let ctx = egui::Context::default();
+        let mut dialog = Dialog::set_location(previous(&[Some("Stormhill")]), false, Vec::new());
+        frame(&ctx, &mut dialog, vec![]);
+        frame(&ctx, &mut dialog, vec![]);
+        let response = frame(
+            &ctx,
+            &mut dialog,
+            vec![key(egui::Key::Delete), key(egui::Key::Enter)],
+        );
+        assert!(matches!(
+            response,
+            Some(DialogResponse::Confirm(DialogAction::Submit(Organize::SetLocation { changes, .. })))
+                if changes == [("er/0".to_owned(), None)]
+        ));
+    }
+
+    #[test]
+    fn rename_location_selects_the_name_and_enter_confirms() {
+        let ctx = egui::Context::default();
+        let mut dialog = Dialog::rename_location("Stormhill".into(), vec![located("Stormhill", 3)]);
+        frame(&ctx, &mut dialog, vec![]);
+        frame(&ctx, &mut dialog, vec![]);
+        assert!(ctx.text_edit_focused());
+        let response = frame(
+            &ctx,
+            &mut dialog,
+            vec![egui::Event::Text("Limgrave".into()), key(egui::Key::Enter)],
+        );
+        assert!(matches!(
+            response,
+            Some(DialogResponse::Confirm(DialogAction::Submit(Organize::RenameLocation { from, to, undo: false })))
+                if from == "Stormhill" && to == "Limgrave"
         ));
     }
 }

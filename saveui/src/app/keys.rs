@@ -178,6 +178,7 @@ impl SaveUiApp {
                 | KeyCommand::Restore
                 | KeyCommand::Rename
                 | KeyCommand::MoveTo
+                | KeyCommand::SetLocation
                 | KeyCommand::Delete => self.menu_key(ui.ctx(), game, order, context, command),
                 KeyCommand::OlderQuickSlot
                 | KeyCommand::NewerQuickSlot
@@ -218,6 +219,7 @@ impl SaveUiApp {
             KeyCommand::Restore => Item::Restore,
             KeyCommand::Rename => Item::Rename,
             KeyCommand::MoveTo => Item::MoveTo,
+            KeyCommand::SetLocation => Item::SetLocation,
             _ => Item::Delete,
         };
         if snapshot_menu::state(&target, item) != State::Enabled {

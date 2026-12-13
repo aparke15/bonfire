@@ -61,6 +61,7 @@ pub(super) enum Column {
     Label,
     Kind,
     Folder,
+    Location,
     When,
     Attempts,
     Size,
@@ -74,6 +75,7 @@ impl Column {
             Column::Label => "Label",
             Column::Kind => "Kind",
             Column::Folder => "Folder",
+            Column::Location => "Location",
             Column::When => "When",
             Column::Attempts => "Attempts",
             Column::Size => "Size",
@@ -88,6 +90,7 @@ impl Column {
             Column::Label => None,
             Column::Kind => Some(72.0),
             Column::Folder => Some(120.0),
+            Column::Location => Some(120.0),
             Column::When => Some(112.0),
             Column::Attempts => Some(68.0),
             Column::Size => Some(64.0),
@@ -101,11 +104,14 @@ impl Column {
     }
 
     /// Narrow tables drop columns in this order, lowest first. `None` stays.
+    /// Location goes before Folder: where a snapshot was filed says more
+    /// about it in a view that spans folders.
     fn drop_order(self) -> Option<u8> {
         match self {
             Column::Size => Some(0),
             Column::Attempts => Some(1),
-            Column::Folder | Column::Expires => Some(2),
+            Column::Location | Column::Expires => Some(2),
+            Column::Folder => Some(3),
             _ => None,
         }
     }
@@ -125,6 +131,7 @@ impl Column {
             "label" => Some(Column::Label),
             "kind" => Some(Column::Kind),
             "folder" => Some(Column::Folder),
+            "location" => Some(Column::Location),
             "when" => Some(Column::When),
             "attempts" => Some(Column::Attempts),
             "size" => Some(Column::Size),
@@ -140,7 +147,12 @@ pub(super) fn columns(show_folder: bool) -> Vec<Column> {
     if show_folder {
         columns.push(Column::Folder);
     }
-    columns.extend([Column::When, Column::Attempts, Column::Size]);
+    columns.extend([
+        Column::Location,
+        Column::When,
+        Column::Attempts,
+        Column::Size,
+    ]);
     columns
 }
 
@@ -226,6 +238,8 @@ impl Sort {
             (Column::Kind, true) => "kind.desc",
             (Column::Folder, false) => "folder.asc",
             (Column::Folder, true) => "folder.desc",
+            (Column::Location, false) => "location.asc",
+            (Column::Location, true) => "location.desc",
             (Column::When, false) => "when.asc",
             (Column::When, true) => "when.desc",
             (Column::Attempts, false) => "attempts.asc",
@@ -253,6 +267,14 @@ fn clean_label(snapshot: &SnapshotSummary) -> Option<&str> {
         .as_deref()
         .map(str::trim)
         .filter(|label| !label.is_empty())
+}
+
+fn clean_location(snapshot: &SnapshotSummary) -> Option<&str> {
+    snapshot
+        .location
+        .as_deref()
+        .map(str::trim)
+        .filter(|location| !location.is_empty())
 }
 
 fn kind_rank(kind: Option<SnapshotKind>) -> u8 {
@@ -316,6 +338,7 @@ pub(super) fn compare_natural_ci(mut a: &str, mut b: &str) -> Ordering {
 /// - Label: case-insensitive natural order; unlabelled last in both directions.
 /// - Kind: manual → quick → auto → safety → incomplete.
 /// - Folder: user's folder order; unfiled last in both directions.
+/// - Location: case-insensitive; none last in both directions.
 /// - When: creation time (or ID timestamp); unknown times last in both directions.
 /// - Attempts: numeric quickload count.
 /// - Size: archive size; unknown sizes last in both directions.
@@ -345,6 +368,12 @@ pub(super) fn compare_rows(sort: Sort, folder_order: &[FolderInfo], a: &Row, b: 
                 };
                 orient(ord)
             }
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        },
+        Column::Location => match (clean_location(a.snapshot), clean_location(b.snapshot)) {
+            (Some(al), Some(bl)) => orient(compare_natural_ci(al, bl)),
             (Some(_), None) => Ordering::Less,
             (None, Some(_)) => Ordering::Greater,
             (None, None) => Ordering::Equal,
@@ -573,7 +602,8 @@ pub(super) fn local_created(snapshot: &SnapshotSummary) -> Option<NaiveDateTime>
     created(snapshot).map(|at| at.with_timezone(&Local).naive_local())
 }
 
-/// Case-insensitive substring match over label, folder, kind and date.
+/// Case-insensitive substring match over label, folder, location, kind and
+/// date.
 pub(super) fn matches_text_filter(
     snapshot: &SnapshotSummary,
     at: Option<NaiveDateTime>,
@@ -587,6 +617,7 @@ pub(super) fn matches_text_filter(
     let contains = |haystack: &str| haystack.to_lowercase().contains(&needle);
     if clean_label(snapshot).is_some_and(contains)
         || snapshot.folder.as_deref().is_some_and(contains)
+        || clean_location(snapshot).is_some_and(contains)
         || contains(kind_name(snapshot))
         || contains(kind_title(snapshot))
     {
@@ -1275,6 +1306,7 @@ impl TableCore<'_> {
             .map(str::to_owned);
         let kind = kind_name(snapshot);
         let folder = snapshot.folder.clone();
+        let location = clean_location(snapshot).map(str::to_owned);
         let when = at.map_or_else(
             || absolute_when(snapshot),
             |at| when_label(at, now, under_separator),
@@ -1352,6 +1384,10 @@ impl TableCore<'_> {
                 Column::Kind => (kind.to_owned(), None, tokens.body),
                 Column::Folder => match &folder {
                     Some(folder) => (folder.clone(), Some(folder.clone()), tokens.body),
+                    None => (String::new(), None, tokens.dim),
+                },
+                Column::Location => match &location {
+                    Some(location) => (location.clone(), Some(location.clone()), tokens.body),
                     None => (String::new(), None, tokens.dim),
                 },
                 // Absolute on hover, always.
@@ -1768,6 +1804,9 @@ fn row_description(row: &Row, when: &str) -> String {
     if let Some(folder) = &snapshot.folder {
         parts.push(folder.clone());
     }
+    if let Some(location) = clean_location(snapshot) {
+        parts.push(format!("at {location}"));
+    }
     parts.push(when.to_owned());
     if snapshot.attempts > 0 {
         let unit = if snapshot.attempts == 1 {
@@ -2170,6 +2209,54 @@ mod tests {
     }
 
     #[test]
+    fn location_sort_ignores_case_and_puts_none_last_both_ways() {
+        let mut stormhill = quick("20261210T100000.000Z");
+        stormhill.location = Some("stormhill".into());
+        let mut altus = quick("20261210T090000.000Z");
+        altus.location = Some("Altus Plateau".into());
+        let mut liurnia = quick("20261210T110000.000Z");
+        liurnia.location = Some("  Liurnia ".into());
+        let mut blank = quick("20261210T120000.000Z");
+        blank.location = Some("   ".into());
+        let none = quick("20261212T120000.000Z");
+        let snapshots = [stormhill, altus, liurnia, blank, none];
+        let order = |sort: Sort| -> Vec<String> {
+            rows(&snapshots, QuickSlotState::default(), sort, &[])
+                .iter()
+                .map(|row| row.snapshot.id.clone())
+                .collect()
+        };
+
+        let asc = Sort::default_for(Column::Location);
+        assert!(!asc.descending, "text columns sort A to Z first");
+        assert_eq!(
+            order(asc),
+            [
+                "ds3/20261210T090000.000Z", // Altus Plateau
+                "ds3/20261210T110000.000Z", // Liurnia
+                "ds3/20261210T100000.000Z", // stormhill
+                "ds3/20261212T120000.000Z", // none, newest first
+                "ds3/20261210T120000.000Z", // blank counts as none
+            ]
+        );
+        assert_eq!(
+            order(asc.toggle(Column::Location)),
+            [
+                "ds3/20261210T100000.000Z",
+                "ds3/20261210T110000.000Z",
+                "ds3/20261210T090000.000Z",
+                "ds3/20261212T120000.000Z",
+                "ds3/20261210T120000.000Z",
+            ]
+        );
+        assert_eq!(
+            Sort::from_config("location.desc"),
+            asc.toggle(Column::Location)
+        );
+        assert_eq!(asc.as_config(), "location.asc");
+    }
+
+    #[test]
     fn size_sort_defaults_largest_first_with_unknown_last() {
         let mut small = quick("20261210T100000.000Z");
         small.archive_size = Some(100);
@@ -2272,6 +2359,7 @@ mod tests {
             Column::Label,
             Column::Kind,
             Column::Folder,
+            Column::Location,
             Column::When,
             Column::Attempts,
             Column::Size,
@@ -2281,7 +2369,7 @@ mod tests {
                 assert_eq!(Sort::from_config(sort.as_config()), sort);
             }
         }
-        for unknown in ["", "when", "location.asc", "label.up", "nope"] {
+        for unknown in ["", "when", "deleted.asc", "label.up", "nope"] {
             assert_eq!(Sort::from_config(unknown), Sort::default(), "{unknown}");
         }
     }
@@ -2337,6 +2425,7 @@ mod tests {
         );
         s.label = Some("Margit, fog gate".into());
         s.folder = Some("Bosses".into());
+        s.location = Some("Stormhill".into());
         let local_at = Some(at(2026, 12, 11, 14, 21));
 
         for query in [
@@ -2345,6 +2434,8 @@ mod tests {
             "MARGIT",
             "fog gate",
             "bosses",
+            "STORMHILL",
+            "storm",
             "quick",
             "Quicksave",
             "2026-12-11",
@@ -2454,7 +2545,7 @@ mod tests {
     }
 
     #[test]
-    fn columns_line_up_and_narrow_tables_drop_size_attempts_then_folder() {
+    fn columns_line_up_and_narrow_tables_drop_size_attempts_location_then_folder() {
         let all = columns(true);
         assert_eq!(
             all,
@@ -2462,14 +2553,17 @@ mod tests {
                 Column::Label,
                 Column::Kind,
                 Column::Folder,
+                Column::Location,
                 Column::When,
                 Column::Attempts,
                 Column::Size
             ]
         );
-        assert!(!columns(false).contains(&Column::Folder));
+        let in_folder = columns(false);
+        assert!(!in_folder.contains(&Column::Folder));
+        assert!(in_folder.contains(&Column::Location));
 
-        let wide = Layout::new(&all, Rangef::new(0.0, 800.0));
+        let wide = Layout::new(&all, Rangef::new(0.0, 900.0));
         assert_eq!(wide.gutter, Rangef::new(0.0, GUTTER));
         let shown: Vec<_> = wide.cells.iter().map(|(column, _)| *column).collect();
         assert_eq!(shown, all);
@@ -2477,30 +2571,48 @@ mod tests {
         for pair in wide.cells.windows(2) {
             assert_eq!(pair[1].1.min, pair[0].1.max + GAP);
         }
-        assert_eq!(wide.cells.last().unwrap().1.max + GAP, 800.0);
+        assert_eq!(wide.cells.last().unwrap().1.max + GAP, 900.0);
 
-        let dropped = |width: f32| {
-            let layout = Layout::new(&all, Rangef::new(0.0, width));
+        let dropped = |columns: &[Column], width: f32| {
+            let layout = Layout::new(columns, Rangef::new(0.0, width));
             let label = layout.cells[0].1.span();
             let shown: Vec<_> = layout.cells.into_iter().map(|(column, _)| column).collect();
             (shown, label)
         };
-        let (shown, label) = dropped(580.0);
+        // Label 140 + gutter 20 + gaps and fixed columns: 772 fits all.
+        let (shown, label) = dropped(&all, 772.0);
+        assert_eq!(shown, all);
+        assert!(label >= MIN_LABEL);
+        let (shown, label) = dropped(&all, 760.0);
         assert!(
             !shown.contains(&Column::Size)
                 && shown.contains(&Column::Attempts)
+                && shown.contains(&Column::Location)
                 && shown.contains(&Column::Folder)
         );
         assert!(label >= MIN_LABEL);
-        let (shown, label) = dropped(520.0);
+        let (shown, label) = dropped(&all, 690.0);
         assert!(
-            !shown.contains(&Column::Size)
-                && !shown.contains(&Column::Attempts)
+            !shown.contains(&Column::Attempts)
+                && shown.contains(&Column::Location)
                 && shown.contains(&Column::Folder)
         );
         assert!(label >= MIN_LABEL);
-        let (shown, _) = dropped(420.0);
+        let (shown, label) = dropped(&all, 600.0);
+        assert_eq!(
+            shown,
+            [Column::Label, Column::Kind, Column::Folder, Column::When]
+        );
+        assert!(label >= MIN_LABEL);
+        let (shown, _) = dropped(&all, 420.0);
         assert_eq!(shown, [Column::Label, Column::Kind, Column::When]);
+
+        // A folder view keeps Location after Size and Attempts are gone.
+        let (shown, _) = dropped(&in_folder, 520.0);
+        assert_eq!(
+            shown,
+            [Column::Label, Column::Kind, Column::Location, Column::When]
+        );
     }
 
     #[test]

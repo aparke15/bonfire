@@ -76,6 +76,10 @@ pub(super) enum SnapshotAction {
     CopyIds {
         ids: Vec<String>,
     },
+    /// Ask for a location and set it on these snapshots.
+    SetLocation {
+        ids: Vec<String>,
+    },
 }
 
 impl SnapshotAction {
@@ -110,6 +114,7 @@ impl SnapshotAction {
             | Self::CopyCharacterFrom { .. }
             | Self::CopyId { .. }
             | Self::CopyIds { .. }
+            | Self::SetLocation { .. }
             | Self::ShowInFileManager { .. } => return None,
         })
     }
@@ -200,7 +205,7 @@ impl SaveUiApp {
             let filter_response = edit
                 .response
                 .response
-                .on_hover_text("Filter by label, folder, kind or date (Ctrl+F)");
+                .on_hover_text("Filter by label, folder, location, kind or date (Ctrl+F)");
             if std::mem::take(&mut self.focus_filter) {
                 filter_response.request_focus();
                 edit.state
@@ -274,7 +279,18 @@ impl SaveUiApp {
             return;
         }
 
-        let show_folder = self.folder_view == FolderView::All;
+        if let FolderView::Location(name) = &self.folder_view
+            && !self
+                .snapshots
+                .iter()
+                .any(|snapshot| self.folder_view.shows(snapshot))
+        {
+            let name = name.clone();
+            self.empty_location(ui, &name);
+            return;
+        }
+
+        let show_folder = self.folder_view.spans_folders();
         let now = chrono::Local::now().naive_local();
         let after_kind = self
             .snapshots
@@ -424,6 +440,26 @@ impl SaveUiApp {
         }
     }
 
+    /// A location with no snapshots left (they were deleted, moved to
+    /// another location, or the location was renamed elsewhere).
+    fn empty_location(&mut self, ui: &mut egui::Ui, name: &str) {
+        let tokens = theme::tokens(ui.ctx());
+        ui.add_space(24.0);
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new(format!("No snapshots at \"{name}\"")).strong());
+            ui.label(
+                egui::RichText::new(
+                    "Snapshots you set this location on appear here, whatever folder they're in.",
+                )
+                .color(tokens.dim),
+            );
+            ui.add_space(8.0);
+            if ui.button("Show all snapshots").clicked() {
+                self.select_folder_view(FolderView::All);
+            }
+        });
+    }
+
     /// Runs a snapshot action, whichever control asked for it.
     pub(super) fn dispatch(&mut self, ctx: &egui::Context, game: &str, action: SnapshotAction) {
         match action {
@@ -442,6 +478,7 @@ impl SaveUiApp {
             SnapshotAction::MoveToNewFolder { id } => {
                 self.open_folder_dialog(Dialog::new_folder_for(id));
             }
+            SnapshotAction::SetLocation { ids } => self.open_set_location(ids),
             SnapshotAction::CopyCharacterFrom { id } => self.copy_character_from(id),
             SnapshotAction::CopyId { id } => {
                 ctx.copy_text(id.clone());
@@ -551,6 +588,12 @@ mod tests {
             action.into_job("ds3").unwrap(),
             Job::Organize { action: Organize::Delete { ids: deleted }, .. } if deleted == ids
         ));
+        assert!(
+            SnapshotAction::SetLocation { ids: ids.clone() }
+                .into_job("ds3")
+                .is_none(),
+            "Set location asks for the location first"
+        );
         assert!(SnapshotAction::CopyIds { ids }.into_job("ds3").is_none());
     }
 

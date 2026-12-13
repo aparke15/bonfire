@@ -204,6 +204,8 @@ pub(super) enum KeyCommand {
     Rename,
     /// M: the Move to menu at the row.
     MoveTo,
+    /// L: Set location….
+    SetLocation,
     /// Del.
     Delete,
     /// Space: show or hide the details panel.
@@ -278,6 +280,7 @@ pub(super) fn key_command(key: egui::Key, modifiers: egui::Modifiers) -> Option<
         Key::R if command => Some(KeyCommand::Restore),
         Key::F2 if none => Some(KeyCommand::Rename),
         Key::M if none => Some(KeyCommand::MoveTo),
+        Key::L if none => Some(KeyCommand::SetLocation),
         Key::Delete if none => Some(KeyCommand::Delete),
         Key::Space if none => Some(KeyCommand::ToggleDetails),
         Key::Escape if none => Some(KeyCommand::Escape),
@@ -547,6 +550,8 @@ mod tests {
         assert_eq!(key_command(Key::F2, none), Some(KeyCommand::Rename));
         assert_eq!(key_command(Key::M, none), Some(KeyCommand::MoveTo));
         assert_eq!(key_command(Key::M, Modifiers::COMMAND), None);
+        assert_eq!(key_command(Key::L, none), Some(KeyCommand::SetLocation));
+        assert_eq!(key_command(Key::L, Modifiers::COMMAND), None);
         assert_eq!(key_command(Key::Delete, none), Some(KeyCommand::Delete));
         assert_eq!(
             key_command(Key::Space, none),

@@ -92,6 +92,7 @@ pub(super) enum Item {
     Restore,
     Rename,
     MoveTo,
+    SetLocation,
     ResetAttempts,
     CopyCharacter,
     CopyId,
@@ -115,7 +116,10 @@ impl Item {
 
     /// Acts on every selected snapshot when several are.
     fn acts_on_all(self) -> bool {
-        matches!(self, Self::MoveTo | Self::CopyId | Self::Delete)
+        matches!(
+            self,
+            Self::MoveTo | Self::SetLocation | Self::CopyId | Self::Delete
+        )
     }
 
     fn label(self, state: &State) -> &'static str {
@@ -125,6 +129,7 @@ impl Item {
             Self::Restore => "Restore…",
             Self::Rename => "Rename",
             Self::MoveTo => "Move to",
+            Self::SetLocation => "Set location…",
             Self::ResetAttempts => "Reset attempts",
             Self::CopyCharacter => "Copy a character from this…",
             Self::CopyId => "Copy snapshot ID",
@@ -141,6 +146,7 @@ impl Item {
             Self::Restore => SnapshotAction::OpenRestore { id },
             Self::Rename => SnapshotAction::StartRename { id },
             Self::MoveTo => return None,
+            Self::SetLocation => SnapshotAction::SetLocation { ids: vec![id] },
             Self::ResetAttempts => SnapshotAction::ResetAttempts { id },
             Self::CopyCharacter => SnapshotAction::CopyCharacterFrom { id },
             Self::CopyId => SnapshotAction::CopyId { id },
@@ -164,7 +170,12 @@ pub(super) enum State {
 
 /// The items, in sections drawn with separators between them.
 pub(super) fn sections(target: &MenuTarget) -> Vec<Vec<Item>> {
-    let mut organize = vec![Item::Rename, Item::MoveTo, Item::ResetAttempts];
+    let mut organize = vec![
+        Item::Rename,
+        Item::MoveTo,
+        Item::SetLocation,
+        Item::ResetAttempts,
+    ];
     if target.context.characters {
         organize.push(Item::CopyCharacter);
     }
@@ -235,6 +246,7 @@ pub(super) fn item_action(target: &MenuTarget, item: Item) -> Option<SnapshotAct
     if target.multi() {
         let ids = target.ids();
         return match item {
+            Item::SetLocation => Some(SnapshotAction::SetLocation { ids }),
             Item::CopyId => Some(SnapshotAction::CopyIds { ids }),
             Item::Delete => Some(SnapshotAction::DeleteAll { ids }),
             _ => None,
@@ -437,6 +449,7 @@ mod tests {
                 vec![
                     Item::Rename,
                     Item::MoveTo,
+                    Item::SetLocation,
                     Item::ResetAttempts,
                     Item::CopyCharacter,
                 ],
@@ -553,7 +566,7 @@ mod tests {
         assert!(target.multi());
         for item in all_items(&target) {
             let expected = match item {
-                Item::MoveTo | Item::CopyId | Item::Delete => State::Enabled,
+                Item::MoveTo | Item::SetLocation | Item::CopyId | Item::Delete => State::Enabled,
                 _ => State::Disabled(ONE_ONLY),
             };
             assert_eq!(state(&target, item), expected, "{item:?}");
@@ -566,6 +579,10 @@ mod tests {
         assert!(matches!(
             item_action(&target, Item::CopyId),
             Some(SnapshotAction::CopyIds { ids: copied }) if copied == ids
+        ));
+        assert!(matches!(
+            item_action(&target, Item::SetLocation),
+            Some(SnapshotAction::SetLocation { ids: located }) if located == ids
         ));
         assert!(item_action(&target, Item::Restore).is_none());
 
@@ -660,6 +677,11 @@ mod tests {
             Item::ResetAttempts.action(&snapshot),
             Some(SnapshotAction::ResetAttempts { id }) if id == snapshot.id
         ));
+        assert!(matches!(
+            Item::SetLocation.action(&snapshot),
+            Some(SnapshotAction::SetLocation { ids }) if ids == [snapshot.id.clone()]
+        ));
+        assert_eq!(Item::SetLocation.label(&State::Enabled), "Set location…");
         assert!(Item::MoveTo.action(&snapshot).is_none());
     }
 }

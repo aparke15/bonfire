@@ -17,6 +17,7 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 ### Changed
 - The game header shows when the game is running and has toggle chips for **Auto-backup** and **Hotkey target**. The save path shares a line with the Steam account picker when it is shown.
 - Moved the four kind checkboxes into a **Kinds ▾** popover (with Safety off by default and a short explanation of safety snapshots) and saved the selection in `config.toml` across launches. Incomplete snapshots always remain visible.
+- **+ Back up** in the snapshot toolbar creates a manual snapshot in the folder you're viewing. Use its arrow or **Ctrl+B** to set a label, choose a folder, or add an in-game location. If the view hides the new snapshot, choose **Show snapshot** in the toast.
 - The left navigator replaces the top bar and folder toolbar. It shows one row per game with status icons, plus the selected game's folders, snapshot counts and Trash. Right-click a folder to rename or remove it. Refresh and Settings are in the navigator footer.
 - The quick slot marker now suggests the game's rest point: a flame on a coiled stem for the Dark Souls games, a point of light for Elden Ring and Nightreign, a carved idol for Sekiro, a lantern for Lies of P and a diamond for Armored Core VI. The details panel shows it on the quick slot too.
 - Create folders with the folder-plus button or Ctrl+Shift+N. Folder dialogs show when a name already exists and ask you to confirm before merging or removing a folder.

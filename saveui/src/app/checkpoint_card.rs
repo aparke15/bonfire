@@ -122,11 +122,12 @@ pub struct CheckpointCardModel {
 }
 
 /// Optional background art drawn on the right side of the card under a
-/// panel-color scrim (reserved for #52: cached Steam hero art).
+/// panel-color scrim (cached Steam hero art).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CardBackdrop {
     pub texture_id: egui::TextureId,
-    pub uv: Rect,
+    /// Decoded texture size in pixels, used for aspect-preserving cropping.
+    pub size: Vec2,
 }
 
 /// User actions emitted by the checkpoint card.
@@ -377,7 +378,11 @@ pub fn show(
 
     let mut prepared = Frame::new()
         .fill(card_fill)
-        .stroke(border_stroke)
+        .stroke(if backdrop.is_some() {
+            Stroke::NONE
+        } else {
+            border_stroke
+        })
         .corner_radius(corner_radius)
         .inner_margin(Margin::symmetric(14, 12))
         .outer_margin(Margin::same(4))
@@ -386,6 +391,9 @@ pub fn show(
     // Reserve the bottom-most shape inside the card so optional backdrop art
     // and its gradient scrim paint over the frame fill and behind all content.
     let backdrop_idx = prepared.content_ui.painter().add(Shape::Noop);
+
+    let mut text_right = None;
+    let mut hint_top = None;
 
     {
         let ui = &mut prepared.content_ui;
@@ -418,6 +426,7 @@ pub fn show(
             }
         } else {
             let info_width = (ui.available_width() - buttons_width - COLUMN_GAP).max(160.0);
+            text_right = Some(ui.min_rect().left() + info_width);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = COLUMN_GAP;
                 ui.allocate_ui_with_layout(
@@ -459,6 +468,7 @@ pub fn show(
             ui.add_space(8.0);
             let (sep_rect, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+            hint_top = Some(sep_rect.top());
             ui.painter().line_segment(
                 [sep_rect.left_center(), sep_rect.right_center()],
                 Stroke::new(1.0, tokens.line.gamma_multiply(0.6)),
@@ -490,12 +500,34 @@ pub fn show(
     let card_rect = content_rect.expand2(vec2(14.0, 12.0));
 
     if let Some(backdrop) = backdrop {
-        let shape = build_backdrop_shape(card_rect, card_fill, backdrop);
+        let inset = 0.5;
+        let inner_rect = card_rect.shrink(inset);
+        let inner_radius = (f32::from(corner_radius.ne) - inset).max(0.0);
+        let shape = build_backdrop_shape(
+            inner_rect,
+            inner_radius,
+            card_fill,
+            &tokens,
+            backdrop,
+            text_right,
+            hint_top,
+        );
         prepared.content_ui.painter().set(backdrop_idx, shape);
     }
 
     let response = prepared.end(ui);
     let final_rect = response.rect;
+
+    // Paint the border stroke on top when a backdrop is present so the art
+    // meets the border cleanly without an antialiasing gap or overlapping it.
+    if backdrop.is_some() {
+        ui.painter().add(Shape::rect_stroke(
+            card_rect,
+            corner_radius,
+            border_stroke,
+            StrokeKind::Inside,
+        ));
+    }
 
     if !is_problem && (model.running || flash > 0.0) {
         let strength = ((if model.running { 0.45 } else { 0.0 }) + 0.55 * flash).min(1.0);
@@ -519,28 +551,231 @@ pub fn show(
     action
 }
 
-/// Paints optional background art on the right side of the card beneath a
-/// horizontal scrim from `card_fill` so text and buttons remain readable.
-fn build_backdrop_shape(card_rect: Rect, card_fill: Color32, backdrop: CardBackdrop) -> Shape {
-    let art_rect = Rect::from_min_max(
-        pos2(card_rect.left() + card_rect.width() * 0.35, card_rect.top()),
-        card_rect.right_bottom(),
-    );
-    let mut image_mesh = Mesh::with_texture(backdrop.texture_id);
-    image_mesh.add_rect_with_uv(art_rect, backdrop.uv, Color32::WHITE);
+/// Minimum scrim alpha (`0..=255`) over `card_fill` so every card text token
+/// (`ink`, `body`, `dim`, `warn`) keeps at least [`theme::MIN_TEXT_CONTRAST`]
+/// (4.5:1) against any underlying image pixel (even pure black or pure white).
+pub fn text_scrim_alpha(tokens: &Tokens, card_fill: Color32) -> u8 {
+    let text_colors = [tokens.ink, tokens.body, tokens.dim, tokens.warn];
+    // Start high enough that the scrim always feels cohesive over busy art.
+    for alpha in 185u8..=255 {
+        let over_black = blend_over_srgb(card_fill, alpha, Color32::BLACK);
+        let over_white = blend_over_srgb(card_fill, alpha, Color32::WHITE);
+        let readable = text_colors.iter().all(|&fg| {
+            theme::contrast(fg, over_black) >= theme::MIN_TEXT_CONTRAST
+                && theme::contrast(fg, over_white) >= theme::MIN_TEXT_CONTRAST
+        });
+        if readable {
+            return alpha;
+        }
+    }
+    255
+}
 
+fn blend_over_srgb(fg: Color32, alpha: u8, bg: Color32) -> Color32 {
+    let a = f32::from(alpha) / 255.0;
+    let inv = 1.0 - a;
+    let ch = |f: u8, b: u8| (f32::from(f) * a + f32::from(b) * inv).round() as u8;
+    Color32::from_rgb(ch(fg.r(), bg.r()), ch(fg.g(), bg.g()), ch(fg.b(), bg.b()))
+}
+
+/// Aspect-preserving `cover` UV rectangle so `image_size` fills `target_size`
+/// without stretching.
+fn cover_uv(target_size: Vec2, image_size: Vec2) -> Rect {
+    if target_size.x <= 0.0 || target_size.y <= 0.0 || image_size.x <= 0.0 || image_size.y <= 0.0 {
+        return Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    }
+    let target_aspect = target_size.x / target_size.y;
+    let image_aspect = image_size.x / image_size.y;
+    if image_aspect > target_aspect {
+        let u_span = (target_aspect / image_aspect).clamp(0.0, 1.0);
+        let u_min = (1.0 - u_span) * 0.5;
+        Rect::from_min_max(pos2(u_min, 0.0), pos2(u_min + u_span, 1.0))
+    } else {
+        let v_span = (image_aspect / target_aspect).clamp(0.0, 1.0);
+        let v_min = (1.0 - v_span) * 0.4;
+        Rect::from_min_max(pos2(0.0, v_min), pos2(1.0, v_min + v_span))
+    }
+}
+
+/// Paints optional background art on the right side of the card beneath a
+/// multi-stop horizontal scrim from `card_fill`, clipped to the card's rounded
+/// right corners so text stays readable in every theme and buttons pop cleanly.
+fn build_backdrop_shape(
+    inner_rect: Rect,
+    corner_radius: f32,
+    card_fill: Color32,
+    tokens: &Tokens,
+    backdrop: CardBackdrop,
+    text_right: Option<f32>,
+    hint_top: Option<f32>,
+) -> Shape {
+    if inner_rect.width() <= 2.0 || inner_rect.height() <= 2.0 {
+        return Shape::Noop;
+    }
+
+    let art_left = inner_rect.left() + inner_rect.width() * 0.30;
+    let art_rect = Rect::from_min_max(pos2(art_left, inner_rect.top()), inner_rect.right_bottom());
+    let radius = corner_radius
+        .min(art_rect.width() * 0.5)
+        .min(art_rect.height() * 0.5);
+    let uv = cover_uv(art_rect.size(), backdrop.size);
+
+    let text_alpha = text_scrim_alpha(tokens, card_fill);
+    let is_light =
+        theme::contrast(Color32::BLACK, card_fill) > theme::contrast(Color32::WHITE, card_fill);
+    let edge_alpha = if is_light {
+        text_alpha.saturating_sub(60).clamp(155, text_alpha)
+    } else {
+        text_alpha.saturating_sub(80).clamp(125, text_alpha)
+    };
+    let text_stop_x = text_right
+        .map(|x| x.clamp(art_rect.left(), art_rect.right()))
+        .unwrap_or(art_rect.right());
+
+    // Build sorted x-stops covering the gradient breakpoints and rounded right
+    // corners so each vertical strip has exact corner curvature and alpha.
+    let arc_start = (art_rect.right() - radius).max(art_rect.left());
+    let mut xs = vec![art_rect.left(), text_stop_x, arc_start];
+    if radius > 0.5 {
+        const ARC_STEPS: usize = 10;
+        for step in 1..=ARC_STEPS {
+            let angle = (step as f32 / ARC_STEPS as f32) * std::f32::consts::FRAC_PI_2;
+            xs.push(arc_start + radius * angle.sin());
+        }
+    } else {
+        xs.push(art_rect.right());
+    }
+    xs.sort_by(f32::total_cmp);
+    xs.dedup_by(|a, b| (*a - *b).abs() < 0.25);
+    if xs.len() < 2 {
+        return Shape::Noop;
+    }
+
+    let corner_inset_y = |x: f32| -> f32 {
+        if radius <= 0.5 || x <= arc_start {
+            0.0
+        } else {
+            let dx = (x - arc_start).min(radius);
+            radius - (radius * radius - dx * dx).max(0.0).sqrt()
+        }
+    };
+
+    let lerp_u8 = |a: u8, b: u8, t: f32| -> u8 {
+        let t = t.clamp(0.0, 1.0);
+        (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8
+    };
+    let main_alpha_at = |x: f32| -> u8 {
+        if x <= text_stop_x {
+            let span = (text_stop_x - art_rect.left()).max(1.0);
+            lerp_u8(255, text_alpha, (x - art_rect.left()) / span)
+        } else {
+            let span = (art_rect.right() - text_stop_x).max(1.0);
+            lerp_u8(text_alpha, edge_alpha, (x - text_stop_x) / span)
+        }
+    };
+    let hint_alpha_at = |x: f32| -> u8 {
+        let span = (art_rect.right() - art_rect.left()).max(1.0);
+        lerp_u8(255, text_alpha, (x - art_rect.left()) / span)
+    };
+    let scrim_color = |alpha: u8| {
+        Color32::from_rgba_unmultiplied(card_fill.r(), card_fill.g(), card_fill.b(), alpha)
+    };
+
+    // Textured hero art mesh.
+    let mut image_mesh = Mesh::with_texture(backdrop.texture_id);
+    for (i, &x) in xs.iter().enumerate() {
+        let dy = corner_inset_y(x);
+        let y0 = art_rect.top() + dy;
+        let y1 = art_rect.bottom() - dy;
+        let tx = ((x - art_rect.left()) / art_rect.width()).clamp(0.0, 1.0);
+        let ty0 = ((y0 - art_rect.top()) / art_rect.height()).clamp(0.0, 1.0);
+        let ty1 = ((y1 - art_rect.top()) / art_rect.height()).clamp(0.0, 1.0);
+        let u = uv.left() + uv.width() * tx;
+        let v0 = uv.top() + uv.height() * ty0;
+        let v1 = uv.top() + uv.height() * ty1;
+        image_mesh.vertices.push(egui::epaint::Vertex {
+            pos: pos2(x, y0),
+            uv: pos2(u, v0),
+            color: Color32::WHITE,
+        });
+        image_mesh.vertices.push(egui::epaint::Vertex {
+            pos: pos2(x, y1),
+            uv: pos2(u, v1),
+            color: Color32::WHITE,
+        });
+        if i > 0 {
+            let base = ((i - 1) * 2) as u32;
+            image_mesh.add_triangle(base, base + 2, base + 3);
+            image_mesh.add_triangle(base, base + 3, base + 1);
+        }
+    }
+
+    // Scrim mesh: keep the running-game hint strip (when shown) at text-safe
+    // opacity all the way to the right edge, while letting the main body fade
+    // slightly further behind the opaque Quicksave/Quickload buttons.
     let mut scrim = Mesh::default();
-    let fade_start = art_rect.left();
-    let fade_end = art_rect.right();
-    let opaque = card_fill;
-    let soft = Color32::from_rgba_unmultiplied(card_fill.r(), card_fill.g(), card_fill.b(), 110);
-    let top_l = scrim.vertices.len() as u32;
-    scrim.colored_vertex(pos2(fade_start, art_rect.top()), opaque);
-    scrim.colored_vertex(pos2(fade_end, art_rect.top()), soft);
-    scrim.colored_vertex(pos2(fade_end, art_rect.bottom()), soft);
-    scrim.colored_vertex(pos2(fade_start, art_rect.bottom()), opaque);
-    scrim.add_triangle(top_l, top_l + 1, top_l + 2);
-    scrim.add_triangle(top_l, top_l + 2, top_l + 3);
+    let add_scrim_band = |scrim: &mut Mesh,
+                          y_min: f32,
+                          y_max: f32,
+                          top_alpha: &dyn Fn(f32) -> u8,
+                          bot_alpha: &dyn Fn(f32) -> u8| {
+        let band_h = (y_max - y_min).max(1.0);
+        let mut prev: Option<(u32, u32)> = None;
+        for &x in &xs {
+            let dy = corner_inset_y(x);
+            let y0 = (art_rect.top() + dy).max(y_min);
+            let y1 = (art_rect.bottom() - dy).min(y_max);
+            if y1 < y0 {
+                prev = None;
+                continue;
+            }
+            let a_top = top_alpha(x);
+            let a_bot = bot_alpha(x);
+            let c0 = scrim_color(lerp_u8(a_top, a_bot, (y0 - y_min) / band_h));
+            let c1 = scrim_color(lerp_u8(a_top, a_bot, (y1 - y_min) / band_h));
+            let top_idx = scrim.vertices.len() as u32;
+            scrim.colored_vertex(pos2(x, y0), c0);
+            let bot_idx = scrim.vertices.len() as u32;
+            scrim.colored_vertex(pos2(x, y1), c1);
+            if let Some((p_top, p_bot)) = prev {
+                scrim.add_triangle(p_top, top_idx, bot_idx);
+                scrim.add_triangle(p_top, bot_idx, p_bot);
+            }
+            prev = Some((top_idx, bot_idx));
+        }
+    };
+
+    match hint_top.filter(|&y| y > art_rect.top() && y < art_rect.bottom()) {
+        Some(hy) => {
+            let fade_top = (hy - 16.0).max(art_rect.top());
+            if fade_top > art_rect.top() {
+                add_scrim_band(
+                    &mut scrim,
+                    art_rect.top(),
+                    fade_top,
+                    &main_alpha_at,
+                    &main_alpha_at,
+                );
+            }
+            add_scrim_band(&mut scrim, fade_top, hy, &main_alpha_at, &hint_alpha_at);
+            add_scrim_band(
+                &mut scrim,
+                hy,
+                art_rect.bottom(),
+                &hint_alpha_at,
+                &hint_alpha_at,
+            );
+        }
+        None => {
+            add_scrim_band(
+                &mut scrim,
+                art_rect.top(),
+                art_rect.bottom(),
+                &main_alpha_at,
+                &main_alpha_at,
+            );
+        }
+    }
 
     Shape::Vec(vec![Shape::mesh(image_mesh), Shape::mesh(scrim)])
 }
@@ -1629,6 +1864,95 @@ mod tests {
                         "{theme_id} @ {scale}x width {width}: unexpected card heights {heights:?}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn backdrop_scrim_preserves_text_contrast_in_every_built_in_theme() {
+        for built_in in theme::BUILT_IN {
+            let tokens = Tokens::derive(&built_in.colors);
+            let panel = tokens.surfaces.panel;
+            let alpha = text_scrim_alpha(&tokens, panel);
+            assert!(
+                alpha < 255,
+                "{}: scrim alpha hit 255, hiding the game art completely",
+                built_in.id
+            );
+            for (art_name, art_pixel) in [("black", Color32::BLACK), ("white", Color32::WHITE)] {
+                let blended = blend_over_srgb(panel, alpha, art_pixel);
+                for (token_name, fg) in [
+                    ("ink", tokens.ink),
+                    ("body", tokens.body),
+                    ("dim", tokens.dim),
+                    ("warn", tokens.warn),
+                ] {
+                    let ratio = theme::contrast(fg, blended);
+                    assert!(
+                        ratio >= theme::MIN_TEXT_CONTRAST,
+                        "{}: {token_name} over {art_name} art at scrim alpha {alpha} is {ratio}:1",
+                        built_in.id
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cover_uv_preserves_aspect_ratio_without_stretching() {
+        let hero = vec2(960.0, 310.0);
+        for target in [vec2(500.0, 120.0), vec2(260.0, 180.0), vec2(400.0, 130.0)] {
+            let uv = cover_uv(target, hero);
+            assert!(uv.left() >= 0.0 && uv.right() <= 1.0, "{uv:?}");
+            assert!(uv.top() >= 0.0 && uv.bottom() <= 1.0, "{uv:?}");
+            let cropped_w = hero.x * uv.width();
+            let cropped_h = hero.y * uv.height();
+            let crop_aspect = cropped_w / cropped_h;
+            let target_aspect = target.x / target.y;
+            assert!(
+                (crop_aspect - target_aspect).abs() < 0.01,
+                "target={target:?} crop_aspect={crop_aspect} target_aspect={target_aspect}"
+            );
+        }
+    }
+
+    #[test]
+    fn card_renders_cleanly_with_backdrop_in_light_and_dark_themes() {
+        let models = preview_models(today());
+        let image = egui::ColorImage::filled([96, 31], Color32::from_rgb(180, 120, 60));
+        for theme_id in ["ember", "paper", "cocoa", "wheat"] {
+            let colors = theme::built_in(theme_id).unwrap().colors;
+            for width in [440.0_f32, 760.0] {
+                let ctx = egui::Context::default();
+                theme::apply(&ctx, Some(&colors));
+                let handle =
+                    ctx.load_texture("test-hero", image.clone(), egui::TextureOptions::LINEAR);
+                let backdrop = CardBackdrop {
+                    texture_id: handle.id(),
+                    size: handle.size_vec2(),
+                };
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 900.0))),
+                    ..Default::default()
+                };
+                let mut heights = Vec::new();
+                for _ in 0..2 {
+                    heights.clear();
+                    let mut frame = ctx.run_ui(input.clone(), |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            for (_, model, flash) in &models {
+                                let before = ui.cursor().top();
+                                let _ = show(ui, model, *flash, Some(backdrop));
+                                heights.push(ui.cursor().top() - before);
+                            }
+                        });
+                    });
+                    frame.textures_delta.clear();
+                }
+                assert!(
+                    heights.iter().all(|h| *h > 40.0 && *h < 260.0),
+                    "{theme_id} width {width}: unexpected card heights {heights:?}"
+                );
             }
         }
     }

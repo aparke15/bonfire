@@ -82,6 +82,7 @@ struct SettingsSnapshot {
     close_to_tray: bool,
     start_minimized: bool,
     start_on_login: bool,
+    show_game_art: bool,
 }
 
 pub(super) struct SettingsForm {
@@ -131,6 +132,7 @@ impl SettingsForm {
                 close_to_tray: false,
                 start_minimized: false,
                 start_on_login: false,
+                show_game_art: true,
             },
             section: SettingsSection::default(),
             recording: None,
@@ -154,6 +156,7 @@ impl SettingsForm {
             close_to_tray: self.app.close_to_tray,
             start_minimized: self.app.start_minimized,
             start_on_login: self.app.start_on_login,
+            show_game_art: self.app.show_game_art,
         }
     }
 
@@ -185,6 +188,7 @@ impl SettingsForm {
         self.app.close_to_tray = self.baseline.close_to_tray;
         self.app.start_minimized = self.baseline.start_minimized;
         self.app.start_on_login = self.baseline.start_on_login;
+        self.app.show_game_art = self.baseline.show_game_art;
         self.recording = None;
         self.confirm_close = None;
         self.error = None;
@@ -858,6 +862,19 @@ impl SaveUiApp {
         self.show_theme(ui.ctx());
         ui.add_space(6.0);
         ui.label(RichText::new("Theme choices apply and save immediately.").color(colors.dim));
+        ui.add_space(14.0);
+        let form = self.settings_form.as_mut().expect("loaded above");
+        ui.checkbox(&mut form.app.show_game_art, "Show game art")
+            .on_hover_text(
+                "Show the game's locally cached Steam library hero behind the checkpoint card.",
+            );
+        ui.label(
+            RichText::new(
+                "Uses only images your Steam client already has on disk; nothing is downloaded.",
+            )
+            .small()
+            .color(colors.dim),
+        );
     }
 
     fn section_practice(&mut self, ui: &mut egui::Ui, colors: theme::Tokens) {
@@ -1388,9 +1405,11 @@ mod tests {
         form.app.close_to_tray = false;
         form.app.start_minimized = true;
         form.app.start_on_login = true;
+        form.app.show_game_art = false;
         assert!(form.is_dirty());
         form.revert();
         assert!(!form.is_dirty());
+        assert!(form.app.show_game_art);
     }
 
     #[test]

@@ -188,6 +188,7 @@ pub struct SaveUiApp {
     seen_quick_seq: u64,
     /// Active checkpoint-card flash `(game_slug, landed_at)`.
     card_flash: Option<(String, Instant)>,
+    game_art: crate::game_art::GameArtCache,
     #[cfg(windows)]
     _tray: Option<tray_icon::TrayIcon>,
 }
@@ -214,6 +215,7 @@ impl SaveUiApp {
         if let Some(error) = &deps.startup_error {
             deps.hub.log(LogLevel::Error, error);
         }
+        let shared_for_art = deps.shared.clone();
         let mut app = Self {
             jobs: Jobs::new(deps.shared.clone(), deps.hub.clone()),
             deps,
@@ -248,6 +250,7 @@ impl SaveUiApp {
             seen_changes: 0,
             seen_quick_seq,
             card_flash: None,
+            game_art: crate::game_art::GameArtCache::new(shared_for_art),
             #[cfg(windows)]
             _tray: tray,
         };

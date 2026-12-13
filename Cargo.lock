@@ -1713,6 +1713,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -3071,6 +3073,7 @@ dependencies = [
  "embed-resource",
  "futures-util",
  "global-hotkey",
+ "image",
  "ksni",
  "notify-rust",
  "savecore",

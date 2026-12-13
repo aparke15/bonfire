@@ -239,6 +239,8 @@ pub fn copy_character(
     })
 }
 
+pub mod grace;
+
 /// Builds saves for tests: the right size and layout, valid checksums.
 #[cfg(test)]
 pub(crate) mod fake {

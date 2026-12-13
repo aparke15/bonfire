@@ -1,4 +1,5 @@
-//! The status bar, persistent error line and Activity drawer.
+//! The status bar and Activity drawer. Errors from the log surface as
+//! persistent error toasts in `toasts.rs`.
 
 use super::SaveUiApp;
 use crate::{
@@ -8,8 +9,9 @@ use crate::{
 use eframe::egui::{self, RichText};
 
 impl SaveUiApp {
-    pub(super) fn log_error(&self, error: impl Into<String>) {
+    pub(super) fn log_error(&mut self, error: impl Into<String>) {
         self.deps.hub.log(LogLevel::Error, error);
+        self.sync_hub_error();
     }
 
     pub(super) fn bottom_panels(&mut self, root: &mut egui::Ui) {
@@ -31,6 +33,7 @@ impl SaveUiApp {
                 state.log.pending_error.clone(),
             )
         };
+        self.toasts.sync_hub_error(error);
 
         let colors = theme::tokens(root.ctx());
         let hotkeys = self.deps.hotkeys.borrow();
@@ -127,21 +130,11 @@ impl SaveUiApp {
                 });
             });
 
-        if let Some((id, error)) = error {
-            egui::Panel::bottom("activity_error").show(root, |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Dismiss").clicked() {
-                        self.deps.hub.state.lock().unwrap().log.dismiss_error(id);
-                        ui.ctx().request_repaint();
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(RichText::new(error).color(colors.bad)).wrap());
-                    });
-                });
-            });
-        }
-
         self.activity_drawer(root);
+        let bottom_inset = (root.ctx().content_rect().bottom()
+            - root.available_rect_before_wrap().bottom())
+        .max(0.0);
+        self.toasts.set_bottom_inset(bottom_inset);
     }
 
     fn activity_drawer(&mut self, root: &mut egui::Ui) {

@@ -73,7 +73,7 @@ impl SnapshotAction {
             },
             Self::Delete { id } => Job::Organize {
                 game: game.to_owned(),
-                action: Organize::Delete { id },
+                action: Organize::Delete { ids: vec![id] },
             },
             Self::PreviewRestore(key) => Job::Plan(key),
             Self::Restore(key) => Job::Restore(key),
@@ -194,6 +194,7 @@ impl SaveUiApp {
                 self.deps
                     .hub
                     .log(LogLevel::Info, format!("Copied the snapshot ID {id}"));
+                self.toasts.push_info("Copied snapshot ID");
             }
             SnapshotAction::ShowInFileManager { dir } => {
                 let hub = self.deps.hub.clone();
@@ -207,6 +208,11 @@ impl SaveUiApp {
                 });
             }
             action => {
+                match &action {
+                    SnapshotAction::Move { id, .. } => self.remember_move(id),
+                    SnapshotAction::Rename { id, .. } => self.remember_rename(game, id),
+                    _ => {}
+                }
                 if let Some(job) = action.into_job(game) {
                     self.jobs.spawn(job);
                 }
@@ -265,8 +271,8 @@ mod tests {
         let action = SnapshotAction::Delete { id: ID.into() };
         assert!(matches!(
             action.into_job("ds3").unwrap(),
-            Job::Organize { game, action: Organize::Delete { id } }
-                if game == "ds3" && id == ID
+            Job::Organize { game, action: Organize::Delete { ids } }
+                if game == "ds3" && ids == [ID]
         ));
     }
 

@@ -449,9 +449,10 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run_ui(input, |ui| {
+            let mut output = ctx.run_ui(input, |ui| {
                 response = dialog.show(ui.ctx(), &[], busy).or(response.take());
             });
+            output.textures_delta.clear();
             response
         };
         run_frame(None, false);

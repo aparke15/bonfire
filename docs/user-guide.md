@@ -97,7 +97,9 @@ Every quickload first keeps the save it replaces as a *safety* snapshot, unless 
 
 ## Backups and restores
 
-- **Back up now** makes a manual snapshot, with an optional label such as "before Margit". Manual snapshots are never deleted automatically.
+- Click **+ Back up** above the snapshot table to make a manual snapshot in the folder you're viewing. From **All snapshots**, **Unfiled** or **Trash**, it goes to **Unfiled**. Manual snapshots are never deleted automatically.
+- Click the arrow next to **+ Back up**, or press **Ctrl+B** when you're outside a text field, menu or dialog, to add a label, choose a different folder or enter an in-game location. You can also choose a location from the ones already saved for the game. Press **Enter** or click **Back up** to save, or **Esc** to cancel.
+- The new snapshot is selected when it's visible. If the current view or filters hide it, click **Show snapshot** in the toast to see it.
 - Turn on **Auto-backup** in the game header to snapshot the save whenever it changes and once more when the game exits, as long as the app is running. It skips saves that are already stored. The last 20 per game are kept.
 - **Restore** a snapshot with **Restore…** in its details or its menu. The Restore dialog checks the snapshot, then lists where it goes, the files it will write and anything to watch out for. Tick **Replace my current save with this snapshot** and choose **Restore**; **Enter** never confirms it. While the game is running, a restore is refused unless you tick that the game is at the title screen; the same timing as quickload applies. Changing the Steam account closes the dialog, since the plan was for the other account.
 
@@ -110,7 +112,7 @@ How many quick, auto and safety snapshots to keep is in **Settings** (0 keeps al
 Folders group a game's snapshots, for example "Bosses", "Any%" or "Co-op". The **Folders** section in the navigator shows **All snapshots**, **Unfiled**, the selected game's folders and **Trash**, each with a count. Kind filters leave these counts as they are.
 
 - Click the folder-plus button beside **Folders** or press **Ctrl+Shift+N**, enter a name, then choose **Create**. If the folder already exists, choose **Open** to go to it.
-- Click a folder to see only its snapshots. **Back up now** while viewing a folder puts the new snapshot into it. **Unfiled** shows snapshots in no folder, and **All snapshots** shows every snapshot outside the Trash.
+- Click a folder to see only its snapshots. **+ Back up** while viewing a folder puts the new snapshot into it. **Unfiled** shows snapshots in no folder, and **All snapshots** shows every snapshot outside the Trash.
 - To move a snapshot, use **Move to** in its [menu](#the-snapshot-menu), which is also under **⋯** in its details. **Move to ▸ New folder…** creates a folder and moves the snapshot into it in one go.
 - Right-click a folder in the navigator and choose **Rename…** or **Remove…**. If you enter the name of another folder, choose **Merge** to combine them. Removing a folder keeps its snapshots under **Unfiled**.
 

@@ -54,6 +54,7 @@ pub enum Job {
         game: String,
         label: String,
         folder: Option<String>,
+        location: Option<String>,
     },
     Organize {
         game: String,
@@ -374,12 +375,14 @@ fn run(job: Job, hub: &Hub) -> Done {
             game,
             label,
             folder,
+            location,
         } => Done::Backup {
             result: ctx.and_then(|ctx| {
                 let request = BackupRequest {
                     game_slug: game.clone(),
                     label: (!label.trim().is_empty()).then(|| label.trim().to_string()),
                     folder,
+                    location,
                     ..Default::default()
                 };
                 api::backup_game(&ctx, &request).map_err(text)

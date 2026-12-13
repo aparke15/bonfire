@@ -874,8 +874,6 @@ pub(super) struct SnapshotTable<'a> {
     pub follow: Option<&'a str>,
     /// Open the Move to menu at the selected row (the M key).
     pub move_menu: bool,
-    /// True when the text filter is active, for the empty-state message.
-    pub filtered: bool,
 }
 
 /// What the user asked to do to a trashed snapshot.
@@ -925,14 +923,8 @@ fn menu_key_pressed(ui: &Ui) -> bool {
 }
 
 enum TableMode<'a> {
-    Live {
-        menu: MenuContext<'a>,
-        filtered: bool,
-    },
-    Trash {
-        writing: bool,
-        never_expires: bool,
-    },
+    Live { menu: MenuContext<'a> },
+    Trash { writing: bool, never_expires: bool },
 }
 
 enum AnyEvent {
@@ -973,10 +965,7 @@ impl SnapshotTable<'_> {
             follow: self.follow,
             move_menu: self.move_menu,
             scroll_id: "snapshot_table",
-            mode: TableMode::Live {
-                menu: self.menu,
-                filtered: self.filtered,
-            },
+            mode: TableMode::Live { menu: self.menu },
         };
         core.show(ui, &rows, self.rename)
             .into_iter()
@@ -1080,15 +1069,6 @@ impl TableCore<'_> {
         self.header(ui, &layout, &tokens, &mut events);
 
         if rows.is_empty() {
-            ui.add_space(8.0);
-            let empty = match self.mode {
-                TableMode::Live { filtered: true, .. } => "No snapshots match the filter.",
-                TableMode::Live {
-                    filtered: false, ..
-                } => "No snapshots to show.",
-                TableMode::Trash { .. } => "The trash is empty.",
-            };
-            ui.label(egui::RichText::new(empty).color(tokens.dim));
             return events;
         }
 
@@ -2563,7 +2543,6 @@ mod tests {
                     rename: None,
                     follow: None,
                     move_menu: false,
-                    filtered: false,
                 }
                 .show(ui);
             });
@@ -2626,7 +2605,6 @@ mod tests {
                         rename: setup.rename.as_mut(),
                         follow: None,
                         move_menu: false,
-                        filtered: false,
                     }
                     .show(ui),
                 );

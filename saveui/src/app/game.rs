@@ -1,8 +1,10 @@
 //! The game view: header, practice controls and the tabs below.
 
 use super::{
-    GameTab, SaveUiApp,
+    FolderView, GameTab, SaveUiApp,
     checkpoint_card::{self, CardAction, CardInput},
+    empty_state,
+    settings::SettingsSection,
 };
 use crate::{
     app_config::AppSettings,
@@ -19,13 +21,25 @@ use savecore::types::DetectGame;
 impl SaveUiApp {
     pub(super) fn game_view(&mut self, ui: &mut egui::Ui) {
         let Some(game) = self.selected_game().cloned() else {
-            ui.label("Select a game.");
+            if self.games.is_empty() {
+                self.no_games(ui);
+            } else {
+                ui.label("Select a game.");
+            }
             return;
         };
         let settings = self.settings();
         let chosen = self.steam_id_for(&game.slug);
+        let save_dir = game
+            .save_candidates
+            .iter()
+            .find(|candidate| {
+                candidate.exists
+                    && (chosen.is_none() || candidate.steam_id64.as_deref() == chosen.as_deref())
+            })
+            .map(|candidate| candidate.path.as_str());
         ui.push_id(&game.slug, |ui| {
-            self.game_header(ui, &game, &settings, chosen.as_deref());
+            self.game_header(ui, &game, &settings, chosen.as_deref(), save_dir);
         });
         ui.add_space(6.0);
 
@@ -54,8 +68,33 @@ impl SaveUiApp {
             self.tab = GameTab::Snapshots;
         }
         match self.tab {
-            GameTab::Snapshots => self.snapshot_browser(ui, &game),
+            GameTab::Snapshots => self.snapshot_browser(ui, &game, save_dir.is_some(), &settings),
             GameTab::Characters => self.characters_view(ui, &game),
+        }
+    }
+
+    fn no_games(&mut self, ui: &mut egui::Ui) {
+        let enabled = !self.modal_open();
+        let (refresh, settings) = empty_state::show(
+            ui,
+            Icon::Bonfire,
+            "No games found",
+            "Bonfire looks in your Steam libraries. Refresh after installing a supported game, or set the Steam folder.",
+            |ui| {
+                let refresh = ui
+                    .add_enabled(enabled && !self.jobs.busy(), egui::Button::new("Refresh"))
+                    .clicked();
+                let settings = ui
+                    .add_enabled(enabled, egui::Button::new("Set Steam folder…"))
+                    .clicked();
+                (refresh, settings)
+            },
+        );
+        if refresh {
+            self.jobs.spawn(Job::Refresh);
+        }
+        if settings {
+            self.open_settings_section(SettingsSection::Locations);
         }
     }
 
@@ -65,6 +104,7 @@ impl SaveUiApp {
         game: &DetectGame,
         settings: &AppSettings,
         chosen: Option<&str>,
+        save_dir: Option<&str>,
     ) {
         let accounts = game
             .save_candidates
@@ -72,13 +112,6 @@ impl SaveUiApp {
             .filter(|candidate| candidate.exists)
             .filter_map(|candidate| candidate.steam_id64.as_deref())
             .collect::<Vec<_>>();
-        let save_dir = game
-            .save_candidates
-            .iter()
-            .find(|candidate| {
-                candidate.exists && (chosen.is_none() || candidate.steam_id64.as_deref() == chosen)
-            })
-            .map(|candidate| candidate.path.as_str());
         let running = self
             .deps
             .hub
@@ -131,11 +164,22 @@ impl SaveUiApp {
                     .response
                     .labelled_by(label.id);
             }
-            let path = match save_dir {
-                Some(dir) => format!("Saves: {dir}"),
-                None => "No save folder found yet. Play until the game saves once.".into(),
-            };
-            ui.add(egui::Label::new(RichText::new(path).weak()).truncate());
+            if let Some(dir) = save_dir {
+                ui.add(egui::Label::new(RichText::new(format!("Saves: {dir}")).weak()).truncate());
+            } else if self.tab == GameTab::Characters
+                || self.folder_view != FolderView::All
+                || !self.snapshots.is_empty()
+            {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "No save folder yet. Play until the game saves, then refresh.",
+                        )
+                        .weak(),
+                    )
+                    .truncate(),
+                );
+            }
         });
         if pick != chosen {
             self.set_steam_account(&game.slug, pick.map(str::to_owned));
@@ -260,10 +304,7 @@ impl SaveUiApp {
         if let Some(action) = checkpoint_card::show(ui, &model, flash, backdrop) {
             match action {
                 CardAction::Quicksave => {
-                    self.deps.hub.send(HubCommand::QuickFor {
-                        action: QuickAction::Quicksave,
-                        game: game.slug.clone(),
-                    });
+                    self.quicksave_for(&game.slug);
                 }
                 CardAction::Quickload => {
                     self.deps.hub.send(HubCommand::QuickFor {
@@ -285,6 +326,13 @@ impl SaveUiApp {
                 }
             }
         }
+    }
+
+    pub(super) fn quicksave_for(&self, game: &str) {
+        self.deps.hub.send(HubCommand::QuickFor {
+            action: QuickAction::Quicksave,
+            game: game.to_owned(),
+        });
     }
 }
 

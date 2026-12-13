@@ -177,7 +177,7 @@ fn visible_in_table(
 }
 
 impl SaveUiApp {
-    fn backup_busy(&self) -> bool {
+    pub(super) fn backup_busy(&self) -> bool {
         self.jobs.busy() || self.deps.hub.state.lock().unwrap().busy
     }
 
@@ -193,13 +193,17 @@ impl SaveUiApp {
                 if options_clicked {
                     self.open_backup_dialog();
                 } else if primary_clicked {
-                    let options = BackupOptions::for_view(&self.folder_view);
-                    self.jobs.spawn(options.job(game.to_owned()));
+                    self.backup_here(game);
                 }
             });
         })
         .response
         .on_disabled_hover_text(WAIT);
+    }
+
+    pub(super) fn backup_here(&mut self, game: &str) {
+        let options = BackupOptions::for_view(&self.folder_view);
+        self.jobs.spawn(options.job(game.to_owned()));
     }
 
     pub(super) fn backup_shortcut(&mut self, ctx: &egui::Context) {

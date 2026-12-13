@@ -517,8 +517,13 @@ fn reveal(path: &camino::Utf8Path) {
 impl SaveUiApp {
     /// Opens Settings from the Game view.
     pub(super) fn open_settings(&mut self) {
+        self.open_settings_section(SettingsSection::default());
+    }
+
+    pub(super) fn open_settings_section(&mut self, section: SettingsSection) {
         self.view = View::Settings;
         self.settings_form = None;
+        self.settings_open_section = section;
         self.theme_settings = ThemeSettings::default();
     }
 
@@ -593,7 +598,11 @@ impl SaveUiApp {
                 .config_path()
                 .and_then(|path| ConfigDocument::load(&path))
             {
-                Ok(doc) => self.settings_form = Some(SettingsForm::new(doc)),
+                Ok(doc) => {
+                    let mut form = SettingsForm::new(doc);
+                    form.section = self.settings_open_section;
+                    self.settings_form = Some(form);
+                }
                 Err(error) => {
                     self.settings_header(ui);
                     ui.add_space(8.0);

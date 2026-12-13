@@ -29,6 +29,16 @@ const WEIGHT: f32 = 1.5;
 pub enum Icon {
     /// The default quick slot marker.
     Flame,
+    /// A flame on a coiled stem: the marker for the Dark Souls games.
+    Bonfire,
+    /// A radiant point of light: the marker for Elden Ring and Nightreign.
+    Grace,
+    /// A seated carved figure: the marker for Sekiro.
+    Idol,
+    /// A lantern: the marker for Lies of P.
+    Lantern,
+    /// A diamond: the marker for Armored Core VI.
+    Checkpoint,
     Folder,
     FolderPlus,
     Gear,
@@ -46,8 +56,23 @@ pub enum Icon {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 14] = [
+    /// The glyphs that mark the quick slot, one per game or series.
+    pub const MARKERS: [Icon; 6] = [
         Icon::Flame,
+        Icon::Bonfire,
+        Icon::Grace,
+        Icon::Idol,
+        Icon::Lantern,
+        Icon::Checkpoint,
+    ];
+
+    pub const ALL: [Icon; 19] = [
+        Icon::Flame,
+        Icon::Bonfire,
+        Icon::Grace,
+        Icon::Idol,
+        Icon::Lantern,
+        Icon::Checkpoint,
         Icon::Folder,
         Icon::FolderPlus,
         Icon::Gear,
@@ -68,6 +93,11 @@ impl Icon {
     pub fn name(self) -> &'static str {
         match self {
             Icon::Flame => "flame",
+            Icon::Bonfire => "bonfire",
+            Icon::Grace => "grace",
+            Icon::Idol => "idol",
+            Icon::Lantern => "lantern",
+            Icon::Checkpoint => "checkpoint",
             Icon::Folder => "folder",
             Icon::FolderPlus => "folder-plus",
             Icon::Gear => "gear",
@@ -130,6 +160,11 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     let pen = Pen::new(painter, rect, color);
     match icon {
         Icon::Flame => pen.flame(),
+        Icon::Bonfire => pen.bonfire(),
+        Icon::Grace => pen.grace(),
+        Icon::Idol => pen.idol(),
+        Icon::Lantern => pen.lantern(),
+        Icon::Checkpoint => pen.checkpoint(),
         Icon::Folder => pen.folder(),
         Icon::FolderPlus => {
             pen.folder();
@@ -250,7 +285,7 @@ pub fn gallery(ui: &mut Ui) {
                         );
                         for icon in Icon::ALL {
                             let tone = match icon {
-                                Icon::Flame => Tone::Accent,
+                                icon if Icon::MARKERS.contains(&icon) => Tone::Accent,
                                 Icon::Warning => Tone::Warn,
                                 _ => Tone::Ink,
                             };
@@ -461,6 +496,91 @@ impl<'a> Pen<'a> {
         inner.extend(self.cubic((6.25, 10.25), (5.75, 11.5), (6.4, 12.75), (8.0, 12.75)));
         inner.pop();
         self.fill(inner);
+    }
+
+    /// A solid flame on a stem that coils down to the ground.
+    fn bonfire(&self) {
+        let mut flame = vec![self.at((8.0, 8.25))];
+        flame.extend(self.cubic((8.0, 8.25), (11.5, 8.25), (13.0, 5.25), (11.75, 2.0)));
+        flame.extend(self.cubic((11.75, 2.0), (11.25, 3.25), (10.5, 3.75), (9.75, 3.75)));
+        flame.extend(self.cubic((9.75, 3.75), (9.75, 2.25), (8.75, 1.0), (7.0, 0.25)));
+        flame.extend(self.cubic((7.0, 0.25), (7.5, 2.5), (4.0, 3.25), (4.0, 5.25)));
+        flame.extend(self.cubic((4.0, 5.25), (4.0, 7.25), (5.5, 8.25), (8.0, 8.25)));
+        flame.pop();
+        self.fill(flame);
+
+        let coil = [(8.0, 8.0), (10.75, 9.75), (5.25, 12.0), (8.0, 14.0)];
+        let coil = coil.map(|p| self.at(p)).to_vec();
+        let heavy = Stroke::new(1.75 * self.unit, self.color());
+        self.painter.add(Shape::line(coil, heavy));
+        self.segment((3.5, 14.5), (12.5, 14.5));
+    }
+
+    /// A bright point with rays, the upright ones longest.
+    fn grace(&self) {
+        let center = self.at((8.0, 8.0));
+        for ray in 0..4 {
+            let out = Vec2::angled(ray as f32 * TAU / 4.0);
+            let side = out.rot90() * (1.75 * self.unit);
+            let length = if ray % 2 == 0 { 7.0 } else { 8.0 };
+            let tip = center + out * (length * self.unit);
+            self.fill(vec![center - side, tip, center + side]);
+
+            let diagonal = Vec2::angled((ray as f32 + 0.5) * TAU / 4.0);
+            self.painter.line_segment(
+                [
+                    center + diagonal * (3.5 * self.unit),
+                    center + diagonal * (5.75 * self.unit),
+                ],
+                self.stroke,
+            );
+        }
+        self.dot((8.0, 8.0), 2.5);
+    }
+
+    /// A seated figure carved in front of a pointed backplate.
+    fn idol(&self) {
+        let mut arch = vec![self.at((3.0, 11.5))];
+        arch.push(self.at((3.0, 6.5)));
+        arch.extend(self.cubic((3.0, 6.5), (3.0, 3.5), (5.5, 2.0), (8.0, 0.75)));
+        arch.extend(self.cubic((8.0, 0.75), (10.5, 2.0), (13.0, 3.5), (13.0, 6.5)));
+        arch.push(self.at((13.0, 11.5)));
+        self.painter.add(Shape::line(arch, self.stroke));
+
+        self.dot((8.0, 5.75), 2.0);
+        let polygon = |points: &[(f32, f32)]| {
+            self.fill(points.iter().map(|&p| self.at(p)).collect());
+        };
+        polygon(&[(6.75, 8.0), (9.25, 8.0), (11.0, 11.75), (5.0, 11.75)]);
+        polygon(&[
+            (3.0, 11.25),
+            (13.0, 11.25),
+            (15.0, 13.5),
+            (13.5, 15.25),
+            (2.5, 15.25),
+            (1.0, 13.5),
+        ]);
+    }
+
+    /// A lantern with a flame behind its tapered glass.
+    fn lantern(&self) {
+        let polygon = |points: &[(f32, f32)]| {
+            self.fill(points.iter().map(|&p| self.at(p)).collect());
+        };
+        self.segment((8.0, 1.0), (8.0, 3.0));
+        polygon(&[(6.5, 2.25), (9.5, 2.25), (14.0, 5.75), (2.0, 5.75)]);
+        self.polyline(&[(3.75, 5.5), (5.25, 13.0), (10.75, 13.0), (12.25, 5.5)]);
+        polygon(&[(8.0, 6.75), (9.75, 9.75), (8.0, 11.25), (6.25, 9.75)]);
+        polygon(&[(5.0, 12.75), (11.0, 12.75), (12.25, 15.0), (3.75, 15.0)]);
+    }
+
+    /// An outlined diamond around a solid one.
+    fn checkpoint(&self) {
+        let outer = [(8.0, 1.25), (14.75, 8.0), (8.0, 14.75), (1.25, 8.0)];
+        let outline = outer.map(|p| self.at(p)).to_vec();
+        self.painter.add(Shape::closed_line(outline, self.stroke));
+        let inner = [(8.0, 4.75), (11.25, 8.0), (8.0, 11.25), (4.75, 8.0)];
+        self.fill(inner.map(|p| self.at(p)).to_vec());
     }
 }
 

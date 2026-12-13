@@ -16,7 +16,7 @@
 
 use crate::{
     context::{Context, Game},
-    folders, process, quick, resolve, retention,
+    folders, locations, process, quick, resolve, retention,
     snapshot::{self, FORMAT_VERSION, PAYLOAD_FILE, SnapshotFile, SnapshotKind, SnapshotMetadata},
     stable::{self, StableFiles},
     store::{Location, LockedSnapshotStore, SnapshotId, SnapshotStore},
@@ -44,6 +44,8 @@ pub(crate) struct Details {
     pub notes: Option<String>,
     /// File the snapshot in this folder (created if needed).
     pub folder: Option<String>,
+    /// Optional free-text in-game location.
+    pub location: Option<String>,
 }
 
 /// How [`SaveReading::take`] ended.
@@ -267,6 +269,7 @@ impl SaveReading<'_> {
             label: details.label.filter(|label| !label.trim().is_empty()),
             notes: details.notes.filter(|notes| !notes.trim().is_empty()),
             folder,
+            location: locations::normalize(details.location.as_deref()),
             attempts: 0,
             steam_id64: self.source.steam_id64.clone(),
             source_path: self.source.path.clone(),

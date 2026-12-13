@@ -8,6 +8,7 @@ pub mod clock;
 pub mod config;
 pub mod context;
 pub mod folders;
+pub mod locations;
 pub mod manifest;
 pub mod process;
 mod quick;

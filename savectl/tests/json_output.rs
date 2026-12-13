@@ -569,6 +569,74 @@ fn list_snapshots_folder_filter_ignores_case_and_spaces() {
     assert_eq!(ids(&["list-snapshots"]), [unfiled, filed]);
 }
 
+#[test]
+fn locations_cli_round_trip_json_and_human_output() {
+    let fixture = Fixture::new();
+    let first = fixture.json(&[
+        "backup",
+        "ds3",
+        "--folder",
+        "Bosses",
+        "--location",
+        "  Altus Plateau  ",
+    ])["snapshot_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    fs::write(fixture.save_file(), b"second").unwrap();
+    let second = fixture.create_snapshot();
+    fs::write(fixture.save_file(), b"third").unwrap();
+    let third = fixture.create_snapshot();
+
+    // Multi-set with case variant.
+    let set = fixture.json(&["location", "set", "  altus plateau ", &second, &third]);
+    assert_eq!(set["location"], "altus plateau");
+    assert_eq!(set["snapshots"].as_array().unwrap().len(), 2);
+
+    // Move third to trash; live listing groups case-insensitively and keeps first spelling.
+    fixture.json(&["delete", &third]);
+    let listed = fixture.json(&["location", "list", "ds3"]);
+    assert_eq!(listed["game_slug"], "ds3");
+    assert_eq!(listed["locations"][0]["name"], "Altus Plateau");
+    assert_eq!(listed["locations"][0]["snapshot_count"], 2);
+
+    // list-snapshots --location cuts across folders (first is in Bosses, second is unfiled).
+    let filtered = fixture.json(&["list-snapshots", "ds3", "--location", "ALTUS PLATEAU"]);
+    assert_eq!(filtered["snapshots"].as_array().unwrap().len(), 2);
+
+    // Human-readable list-snapshots and show-snapshot display the location.
+    let human_list = fixture.stdout(&["list-snapshots", "ds3"]);
+    assert!(human_list.contains("@ Altus Plateau"), "{human_list}");
+    let human_show = fixture.stdout(&["show-snapshot", &first]);
+    assert!(
+        human_show.contains("location: Altus Plateau"),
+        "{human_show}"
+    );
+
+    // Rename updates both live snapshots and the trashed snapshot.
+    let renamed = fixture.json(&["location", "rename", "ds3", "altus plateau", "Leyndell"]);
+    assert_eq!(renamed["location"], "Leyndell");
+    assert_eq!(renamed["updated"], 3);
+    let shown = fixture.json(&["show-snapshot", &first]);
+    assert_eq!(shown["snapshot"]["location"], "Leyndell");
+    assert_eq!(shown["metadata"]["location"], "Leyndell");
+    assert_eq!(shown["snapshot"]["integrity"], "verified");
+    let trash = fixture.json(&["trash", "list", "ds3"]);
+    assert_eq!(trash["entries"][0]["summary"]["location"], "Leyndell");
+
+    // Clear removes the location.
+    let cleared = fixture.json(&["location", "clear", &first, &second]);
+    assert!(cleared["location"].is_null());
+    assert!(cleared["snapshots"][0]["location"].is_null());
+    assert!(cleared["snapshots"][1]["location"].is_null());
+    assert!(
+        fixture.json(&["location", "list", "ds3"])["locations"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
 struct Fixture {
     root: tempfile::TempDir,
 }

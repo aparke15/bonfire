@@ -132,6 +132,17 @@ cargo run -p savectl -- folder rename elden-ring "Any%" Speedruns    # onto an e
 cargo run -p savectl -- folder remove elden-ring Speedruns           # its snapshots become unfiled
 ```
 
+Locations tag snapshots with an optional place name independent of folders (they don't protect quick, auto or safety snapshots from retention):
+
+```sh
+cargo run -p savectl -- backup elden-ring --location "Altus Plateau"
+cargo run -p savectl -- location set "Altus Plateau" elden-ring/<timestamp> [more...]
+cargo run -p savectl -- location clear elden-ring/<timestamp> [more...]
+cargo run -p savectl -- location list elden-ring
+cargo run -p savectl -- location rename elden-ring "Altus Plateau" "Altus"   # includes Trash
+cargo run -p savectl -- list-snapshots elden-ring --location "Altus Plateau"
+```
+
 Move characters between saves (Elden Ring; the game must be closed, and the live save is kept as a safety snapshot first):
 
 ```sh

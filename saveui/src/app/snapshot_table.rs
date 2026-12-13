@@ -1206,6 +1206,7 @@ mod tests {
             kind,
             label: None,
             folder: None,
+            location: None,
             attempts: 0,
             steam_id64: None,
             file_count: None,

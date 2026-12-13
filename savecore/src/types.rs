@@ -50,6 +50,8 @@ pub struct BackupRequest {
     pub notes: Option<String>,
     /// File the snapshot in this folder (created if needed).
     pub folder: Option<String>,
+    /// Optional free-text in-game location (trimmed; empty is ignored).
+    pub location: Option<String>,
     /// Write the snapshot into this directory instead of the backup root.
     pub out_dir: Option<String>,
     pub dry_run: bool,
@@ -238,7 +240,7 @@ pub enum ActivityWarning {
 
 // ---- snapshots ----
 
-/// Which of a game's snapshots to list, by folder.
+/// Which of a game's snapshots to list, by folder or location.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum SnapshotFilter {
     #[default]
@@ -248,6 +250,9 @@ pub enum SnapshotFilter {
     /// Snapshots in this folder; names compare ignoring letter case, as
     /// folder names do everywhere.
     Folder(String),
+    /// Snapshots at this location across all folders; names compare ignoring
+    /// letter case and surrounding spaces.
+    Location(String),
 }
 
 impl SnapshotFilter {
@@ -259,6 +264,13 @@ impl SnapshotFilter {
                 .folder
                 .as_deref()
                 .is_some_and(|folder| crate::folders::same_name(folder, name)),
+            Self::Location(name) => {
+                !name.trim().is_empty()
+                    && snapshot
+                        .location
+                        .as_deref()
+                        .is_some_and(|location| crate::locations::same_name(location, name))
+            }
         }
     }
 }
@@ -287,6 +299,9 @@ pub struct SnapshotSummary {
     /// The folder the snapshot is filed in.
     #[serde(default)]
     pub folder: Option<String>,
+    /// The free-text in-game location of the snapshot.
+    #[serde(default)]
+    pub location: Option<String>,
     /// How many times this snapshot has been quickloaded.
     #[serde(default)]
     pub attempts: u32,
@@ -499,6 +514,37 @@ pub struct ListFoldersResult {
     /// In the game's order (`folders.json`), then any only snapshots name.
     pub folders: Vec<FolderInfo>,
     pub unfiled_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocationInfo {
+    pub name: String,
+    pub snapshot_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListLocationsResult {
+    pub game_slug: String,
+    /// Locations in use on live snapshots, grouped ignoring letter case,
+    /// showing the first spelling seen.
+    pub locations: Vec<LocationInfo>,
+}
+
+/// The snapshots whose location was set or cleared.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetLocationResult {
+    /// The normalized location written, or `None` when cleared.
+    pub location: Option<String>,
+    pub snapshots: Vec<SnapshotSummary>,
+}
+
+/// A location renamed across a game's snapshots (live and in the trash).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameLocationResult {
+    /// The location name as stored after the rename.
+    pub location: String,
+    /// How many snapshots (live and trashed) were updated.
+    pub updated: usize,
 }
 
 // ---- characters ----

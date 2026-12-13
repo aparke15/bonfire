@@ -58,6 +58,9 @@ pub struct SnapshotMetadata {
     /// The folder (see [`crate::folders`]) the snapshot is filed in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// The free-text in-game location (see [`crate::locations`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
     /// How many times this snapshot has been quickloaded.
     #[serde(default)]
     pub attempts: u32,
@@ -157,6 +160,7 @@ pub(crate) fn summarize(
         kind: metadata.as_ref().map(|meta| meta.kind),
         label: metadata.as_ref().and_then(|meta| meta.label.clone()),
         folder: metadata.as_ref().and_then(|meta| meta.folder.clone()),
+        location: metadata.as_ref().and_then(|meta| meta.location.clone()),
         attempts: metadata.as_ref().map_or(0, |meta| meta.attempts),
         steam_id64: metadata.as_ref().and_then(|meta| meta.steam_id64.clone()),
         file_count: metadata.as_ref().map(|meta| meta.files.len()),
@@ -255,6 +259,60 @@ mod tests {
                 .to_string()
                 .contains("incompatible version")
         );
+    }
+
+    #[test]
+    fn old_metadata_without_location_loads_as_none() {
+        let root = crate::test_support::temp_dir();
+        let dir = root.join("ds3/20261129T101500.000Z");
+        fs::create_dir_all(&dir).unwrap();
+        let archive_path = dir.join(PAYLOAD_FILE);
+        archive::write(
+            &archive_path,
+            &[("DS30000.sl2".to_string(), b"fake save".to_vec())],
+        )
+        .unwrap();
+        let sha = archive::sha256_file(&archive_path).unwrap();
+        // Metadata written before `location` (and `folder`) existed.
+        let legacy = serde_json::json!({
+            "format_version": FORMAT_VERSION,
+            "game_slug": "ds3",
+            "game_name": "Dark Souls III",
+            "created_at": "2026-11-29T10:15:00.000Z",
+            "kind": "manual",
+            "label": "before Pontiff",
+            "notes": null,
+            "steam_id64": "76561198000000000",
+            "source_path": "/saves",
+            "files": [{
+                "path": "DS30000.sl2",
+                "size": 9,
+                "sha256": "sha256:0000"
+            }],
+            "archive_sha256": sha,
+            "app_version": "0.1.0-beta.1"
+        });
+        fs::write(
+            dir.join(METADATA_FILE),
+            serde_json::to_vec_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = load(None, &dir).unwrap();
+        assert!(loaded.summary.warnings.is_empty());
+        assert_eq!(loaded.summary.location, None);
+        assert_eq!(loaded.metadata.location, None);
+        assert_eq!(loaded.metadata.folder, None);
+        assert_eq!(
+            verify(&loaded.dir, &loaded.metadata).unwrap(),
+            SnapshotIntegrity::Verified
+        );
+
+        // Serialized SnapshotSummary from before `location` existed also loads.
+        let mut summary_json = serde_json::to_value(&loaded.summary).unwrap();
+        summary_json.as_object_mut().unwrap().remove("location");
+        let parsed: SnapshotSummary = serde_json::from_value(summary_json).unwrap();
+        assert_eq!(parsed.location, None);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use crate::{
     characters,
     context::Context,
-    folders, process, quick, resolve, restore, retention,
+    folders, locations, process, quick, resolve, restore, retention,
     snapshot::{self, SnapshotKind},
     store::{Location, SnapshotId},
     take::{self, Details, Source, Taken},
@@ -61,6 +61,7 @@ pub fn backup_game(ctx: &Context, request: &BackupRequest) -> anyhow::Result<Bac
         label: request.label.clone(),
         notes: request.notes.clone(),
         folder: request.folder.clone(),
+        location: request.location.clone(),
     };
     let now = ctx.now();
     let out = request.out_dir.as_deref().map(Utf8Path::new);
@@ -460,6 +461,43 @@ pub fn label_snapshot(
         .lock_backup_root()?
         .update_metadata(&id, |metadata| metadata.label = label)?
         .summary)
+}
+
+/// A game's locations in use on live snapshots with their counts, grouped
+/// ignoring letter case and showing the first spelling seen.
+pub fn list_locations(ctx: &Context, game_slug: &str) -> anyhow::Result<ListLocationsResult> {
+    let slug = ctx.game(game_slug)?.manifest.slug.clone();
+    let locations = locations::list(&ctx.snapshots(), &slug)?;
+    Ok(ListLocationsResult {
+        game_slug: slug,
+        locations,
+    })
+}
+
+/// Sets or (with `None` or an empty value) clears the location of one or more
+/// live snapshots of the same game.
+pub fn set_location<S: AsRef<str>>(
+    ctx: &Context,
+    ids: &[S],
+    location: Option<&str>,
+) -> anyhow::Result<SetLocationResult> {
+    let ids = ids
+        .iter()
+        .map(|id| SnapshotId::parse(id.as_ref()))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    locations::set(&ctx.lock_backup_root()?, &ids, location)
+}
+
+/// Renames a location across every snapshot of `game_slug`, including
+/// snapshots in the trash. Matching ignores letter case.
+pub fn rename_location(
+    ctx: &Context,
+    game_slug: &str,
+    from: &str,
+    to: &str,
+) -> anyhow::Result<RenameLocationResult> {
+    let slug = ctx.game(game_slug)?.manifest.slug.clone();
+    locations::rename(&ctx.lock_backup_root()?, &slug, from, to)
 }
 
 /// Sets a snapshot's attempt count (pass `0` to reset it).
@@ -1868,6 +1906,325 @@ mod tests {
         );
         assert_eq!(empty_trash(&ctx, None, None, false).unwrap().ids, [second]);
         assert!(list_trash(&ctx, None).unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn locations_can_be_set_cleared_and_multi_set() {
+        let fixture = Fixture::ds3();
+        let ctx = fixture.ctx();
+        let a = backup(&fixture).snapshot_id.unwrap();
+        fs::write(fixture.save_file(), b"second").unwrap();
+        let b = backup(&fixture).snapshot_id.unwrap();
+        fs::write(fixture.save_file(), b"third").unwrap();
+        let c = backup_game(
+            &ctx,
+            &BackupRequest {
+                game_slug: "ds3".into(),
+                location: Some("  High Wall of Lothric  ".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .snapshot_id
+        .unwrap();
+
+        // Backup trims the location.
+        assert_eq!(
+            show_snapshot(&ctx, &c)
+                .unwrap()
+                .snapshot
+                .location
+                .as_deref(),
+            Some("High Wall of Lothric")
+        );
+
+        // Single set trims and preserves integrity.
+        let set_one = set_location(&ctx, &[&a], Some("  Anor Londo \t")).unwrap();
+        assert_eq!(set_one.location.as_deref(), Some("Anor Londo"));
+        assert_eq!(set_one.snapshots.len(), 1);
+        assert_eq!(set_one.snapshots[0].location.as_deref(), Some("Anor Londo"));
+        let shown = show_snapshot(&ctx, &a).unwrap();
+        assert_eq!(shown.snapshot.integrity, SnapshotIntegrity::Verified);
+        assert_eq!(
+            shown.metadata.unwrap().location.as_deref(),
+            Some("Anor Londo")
+        );
+
+        // Clear via None and via whitespace-only string.
+        let cleared = set_location(&ctx, &[&a], None).unwrap();
+        assert_eq!(cleared.location, None);
+        assert_eq!(cleared.snapshots[0].location, None);
+
+        set_location(&ctx, &[&a], Some("Firelink Shrine")).unwrap();
+        let cleared_blank = set_location(&ctx, &[&a], Some("   ")).unwrap();
+        assert_eq!(cleared_blank.location, None);
+        assert_eq!(show_snapshot(&ctx, &a).unwrap().snapshot.location, None);
+
+        // Multi-set sets every given snapshot in one operation.
+        let multi = set_location(&ctx, &[&a, &b], Some("  Irithyll  ")).unwrap();
+        assert_eq!(multi.location.as_deref(), Some("Irithyll"));
+        assert_eq!(multi.snapshots.len(), 2);
+        assert_eq!(
+            show_snapshot(&ctx, &a)
+                .unwrap()
+                .snapshot
+                .location
+                .as_deref(),
+            Some("Irithyll")
+        );
+        assert_eq!(
+            show_snapshot(&ctx, &b)
+                .unwrap()
+                .snapshot
+                .location
+                .as_deref(),
+            Some("Irithyll")
+        );
+        assert_eq!(
+            show_snapshot(&ctx, &b).unwrap().snapshot.integrity,
+            SnapshotIntegrity::Verified
+        );
+
+        // Validation fails before writing any snapshot (empty, missing, cross-game).
+        assert!(set_location::<&str>(&ctx, &[], Some("Nowhere")).is_err());
+        assert!(set_location(&ctx, &[a.as_str(), "ds3/missing"], Some("Untouched")).is_err());
+        assert_eq!(
+            show_snapshot(&ctx, &a)
+                .unwrap()
+                .snapshot
+                .location
+                .as_deref(),
+            Some("Irithyll")
+        );
+        assert!(
+            set_location(
+                &ctx,
+                &[a.as_str(), "elden-ring/20261213T000000.000Z"],
+                Some("X")
+            )
+            .is_err()
+        );
+        assert_eq!(
+            show_snapshot(&ctx, &a)
+                .unwrap()
+                .snapshot
+                .location
+                .as_deref(),
+            Some("Irithyll")
+        );
+    }
+
+    #[test]
+    fn locations_list_and_rename_across_game_including_trash() {
+        let fixture = Fixture::ds3();
+        let ctx = fixture.ctx();
+        let first = backup(&fixture).snapshot_id.unwrap();
+        fs::write(fixture.save_file(), b"two").unwrap();
+        let second = backup(&fixture).snapshot_id.unwrap();
+        fs::write(fixture.save_file(), b"three").unwrap();
+        let third = backup(&fixture).snapshot_id.unwrap();
+        fs::write(fixture.save_file(), b"four").unwrap();
+        let trashed = backup(&fixture).snapshot_id.unwrap();
+
+        // First spelling seen (creation order) is kept when grouping case-insensitively.
+        set_location(&ctx, &[&first], Some("Altus Plateau")).unwrap();
+        set_location(&ctx, &[&second], Some("Stormhill")).unwrap();
+        set_location(&ctx, &[&third], Some("altus plateau")).unwrap();
+        set_location(&ctx, &[&trashed], Some("ALTUS PLATEAU")).unwrap();
+        delete_snapshot(&ctx, &trashed).unwrap();
+
+        // Live listing excludes Trash, groups case-insensitively, keeps first spelling.
+        let listed = list_locations(&ctx, "ds3").unwrap();
+        assert_eq!(
+            listed.locations,
+            vec![
+                LocationInfo {
+                    name: "Altus Plateau".into(),
+                    snapshot_count: 2,
+                },
+                LocationInfo {
+                    name: "Stormhill".into(),
+                    snapshot_count: 1,
+                },
+            ]
+        );
+        // The pure helper over `list_snapshots` agrees with `list_locations`.
+        let all = list_snapshots(&ctx, Some("ds3"), &SnapshotFilter::All).unwrap();
+        assert_eq!(locations::summarize(&all.snapshots), listed.locations);
+
+        // Filtering by location cuts across folders and ignores case/spaces.
+        move_snapshot(&ctx, &first, Some("Bosses")).unwrap();
+        let at_altus = list_snapshots(
+            &ctx,
+            Some("ds3"),
+            &SnapshotFilter::Location(" altus plateau ".into()),
+        )
+        .unwrap()
+        .snapshots
+        .into_iter()
+        .map(|s| s.id)
+        .collect::<Vec<_>>();
+        assert_eq!(at_altus, [third.clone(), first.clone()]);
+
+        // Rename updates every matching snapshot in the game, including Trash.
+        let renamed = rename_location(&ctx, "ds3", "altus plateau", "  Leyndell  ").unwrap();
+        assert_eq!(
+            renamed,
+            RenameLocationResult {
+                location: "Leyndell".into(),
+                updated: 3,
+            }
+        );
+        assert_eq!(
+            show_snapshot(&ctx, &first)
+                .unwrap()
+                .snapshot
+                .location
+                .as_deref(),
+            Some("Leyndell")
+        );
+        assert_eq!(
+            show_snapshot(&ctx, &third)
+                .unwrap()
+                .snapshot
+                .location
+                .as_deref(),
+            Some("Leyndell")
+        );
+        // Trashed snapshot was renamed too, and keeps Verified integrity when restored.
+        let trash = list_trash(&ctx, Some("ds3")).unwrap();
+        assert_eq!(
+            trash.entries[0].summary.location.as_deref(),
+            Some("Leyndell")
+        );
+        let restored = restore_from_trash(&ctx, &trashed).unwrap();
+        assert_eq!(restored.location.as_deref(), Some("Leyndell"));
+        assert_eq!(
+            show_snapshot(&ctx, &trashed).unwrap().snapshot.integrity,
+            SnapshotIntegrity::Verified
+        );
+
+        // Case-only rename updates to the requested spelling.
+        let recased = rename_location(&ctx, "ds3", "stormhill", "STORMHILL").unwrap();
+        assert_eq!(
+            recased,
+            RenameLocationResult {
+                location: "STORMHILL".into(),
+                updated: 1,
+            }
+        );
+        assert_eq!(
+            show_snapshot(&ctx, &second)
+                .unwrap()
+                .snapshot
+                .location
+                .as_deref(),
+            Some("STORMHILL")
+        );
+
+        // Renaming onto another existing location merges and keeps its first spelling.
+        let merged = rename_location(&ctx, "ds3", "stormhill", "leyndell").unwrap();
+        assert_eq!(
+            merged,
+            RenameLocationResult {
+                location: "Leyndell".into(),
+                updated: 1,
+            }
+        );
+        assert_eq!(
+            list_locations(&ctx, "ds3").unwrap().locations,
+            vec![LocationInfo {
+                name: "Leyndell".into(),
+                snapshot_count: 4,
+            }]
+        );
+
+        // Empty or unknown locations fail.
+        assert!(rename_location(&ctx, "ds3", "", "X").is_err());
+        assert!(rename_location(&ctx, "ds3", "Leyndell", "   ").is_err());
+        assert!(rename_location(&ctx, "ds3", "Missing", "X").is_err());
+    }
+
+    #[test]
+    fn location_does_not_affect_retention_or_identical_snapshot_detection() {
+        let fixture = Fixture::ds3();
+        fixture.write_config("[retention]\nquick = 1\nauto = 1\n");
+        let ctx = fixture.ctx();
+
+        // A quicksave with a location (but no label or folder) is still rotated.
+        let located_quick = quicksave_with(&fixture, b"one");
+        set_location(&ctx, &[&located_quick], Some("Altus Plateau")).unwrap();
+        let newer_quick = quicksave_with(&fixture, b"two");
+
+        let left = ids_of(&fixture);
+        assert!(!left.contains(&located_quick), "{left:?}");
+        assert!(left.contains(&newer_quick), "{left:?}");
+
+        // Setting, changing, or clearing a location does not break identical-snapshot detection.
+        set_location(&ctx, &[&newer_quick], Some("Stormveil Castle")).unwrap();
+        let auto = auto_backup(
+            &ctx,
+            &AutoBackupRequest {
+                game_slug: "ds3".into(),
+                steam_id64: None,
+            },
+        )
+        .unwrap();
+        assert!(auto.snapshot.is_none());
+        assert_eq!(auto.unchanged_since.as_deref(), Some(newer_quick.as_str()));
+
+        set_location(&ctx, &[&newer_quick], None).unwrap();
+        let auto_after_clear = auto_backup(
+            &ctx,
+            &AutoBackupRequest {
+                game_slug: "ds3".into(),
+                steam_id64: None,
+            },
+        )
+        .unwrap();
+        assert!(auto_after_clear.snapshot.is_none());
+        assert_eq!(
+            auto_after_clear.unchanged_since.as_deref(),
+            Some(newer_quick.as_str())
+        );
+
+        // Restoring an identical save still skips writing a duplicate safety snapshot.
+        let restored = restore_game(&ctx, &restore_request(&newer_quick), false).unwrap();
+        assert!(restored.safety_backup.is_none());
+        assert_eq!(
+            restored.current_save_matches.as_deref(),
+            Some(newer_quick.as_str())
+        );
+    }
+
+    #[test]
+    fn old_metadata_without_location_loads_and_accepts_set_location() {
+        let fixture = Fixture::ds3();
+        let ctx = fixture.ctx();
+        let id = backup(&fixture).snapshot_id.unwrap();
+        let meta_path = fixture.backup_root.join(&id).join(METADATA_FILE);
+
+        // Strip `location` and `folder` to simulate metadata written before this change.
+        let mut raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+        raw.as_object_mut().unwrap().remove("location");
+        raw.as_object_mut().unwrap().remove("folder");
+        fs::write(&meta_path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+
+        let shown = show_snapshot(&ctx, &id).unwrap();
+        assert_eq!(shown.snapshot.integrity, SnapshotIntegrity::Verified);
+        assert_eq!(shown.snapshot.location, None);
+        assert_eq!(shown.metadata.unwrap().location, None);
+
+        let updated = set_location(&ctx, &[&id], Some("Farum Azula")).unwrap();
+        assert_eq!(
+            updated.snapshots[0].location.as_deref(),
+            Some("Farum Azula")
+        );
+        assert_eq!(
+            show_snapshot(&ctx, &id).unwrap().snapshot.integrity,
+            SnapshotIntegrity::Verified
+        );
     }
 
     #[test]

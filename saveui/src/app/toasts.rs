@@ -850,6 +850,7 @@ mod tests {
             integrity: SnapshotIntegrity::Unchecked,
             warnings: Vec::new(),
             attempts: 0,
+            location: None,
         }
     }
 

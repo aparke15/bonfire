@@ -81,6 +81,7 @@ pub(super) struct Toast {
     pub message: String,
     pub undo: Option<UndoAction>,
     pub expires_at: Option<Instant>,
+    show_snapshot: Option<String>,
     /// Hub error sequence ID when this toast mirrors `ActivityLog::pending_error`.
     pub hub_error_id: Option<u64>,
 }
@@ -90,6 +91,7 @@ pub(super) struct Toast {
 pub(super) struct ToastOutcome {
     pub undo: Option<UndoAction>,
     pub dismissed_hub_errors: Vec<u64>,
+    show_snapshot: Option<String>,
 }
 
 /// The toast queue: pure expiry, Undo window, error persistence, and foreground
@@ -108,6 +110,7 @@ impl ToastQueue {
             None,
             Some(now + INFO_DURATION),
             None,
+            None,
         )
     }
 
@@ -123,6 +126,7 @@ impl ToastQueue {
             spec.undo,
             Some(now + duration),
             None,
+            None,
         )
     }
 
@@ -131,7 +135,25 @@ impl ToastQueue {
         message: impl Into<String>,
         hub_error_id: Option<u64>,
     ) -> u64 {
-        self.push(ToastKind::Error, message.into(), None, None, hub_error_id)
+        self.push(
+            ToastKind::Error,
+            message.into(),
+            None,
+            None,
+            hub_error_id,
+            None,
+        )
+    }
+
+    fn push_show_snapshot(&mut self, id: String, now: Instant) {
+        self.push(
+            ToastKind::Info,
+            "Snapshot created".into(),
+            None,
+            Some(now + UNDO_DURATION),
+            None,
+            Some(id),
+        );
     }
 
     fn push(
@@ -141,6 +163,7 @@ impl ToastQueue {
         undo: Option<UndoAction>,
         expires_at: Option<Instant>,
         hub_error_id: Option<u64>,
+        show_snapshot: Option<String>,
     ) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
@@ -150,6 +173,7 @@ impl ToastQueue {
             message,
             undo,
             expires_at,
+            show_snapshot,
             hub_error_id,
         });
         self.enforce_limit();
@@ -244,7 +268,9 @@ impl ToastQueue {
 
         let tokens = theme::tokens(ctx);
         let max_width = (ctx.content_rect().width() - EDGE_MARGIN * 2.0).clamp(180.0, MAX_WIDTH);
+        let show_enabled = ctx.memory(|mem| mem.top_modal_layer().is_none());
         let mut undo_clicked = None;
+        let mut show_clicked = None;
         let mut dismiss_clicked = None;
 
         egui::Area::new(egui::Id::unique("toasts"))
@@ -279,10 +305,15 @@ impl ToastQueue {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
-                                let reserve = match (is_error, toast.undo.is_some()) {
-                                    (true, _) => 72.0,
-                                    (false, true) => 84.0,
-                                    (false, false) => 28.0,
+                                let reserve = match (
+                                    is_error,
+                                    toast.undo.is_some(),
+                                    toast.show_snapshot.is_some(),
+                                ) {
+                                    (true, _, _) => 72.0,
+                                    (_, true, _) => 84.0,
+                                    (_, _, true) => 128.0,
+                                    _ => 28.0,
                                 };
                                 ui.scope(|ui| {
                                     ui.set_max_width((max_width - reserve).max(100.0));
@@ -305,6 +336,16 @@ impl ToastQueue {
                                         undo_clicked = Some(toast.id);
                                     }
                                 }
+                                if toast.show_snapshot.is_some()
+                                    && ui
+                                        .add_enabled(
+                                            show_enabled,
+                                            egui::Button::new("Show snapshot").small(),
+                                        )
+                                        .clicked()
+                                {
+                                    show_clicked = Some(toast.id);
+                                }
                                 let dismiss_label = if is_error { "Dismiss" } else { "✕" };
                                 if ui
                                     .small_button(dismiss_label)
@@ -323,6 +364,9 @@ impl ToastQueue {
         {
             outcome.undo = self.take_undo(id, now);
         }
+        if let Some(id) = show_clicked {
+            outcome.show_snapshot = self.dismiss(id).and_then(|toast| toast.show_snapshot);
+        }
         if let Some(id) = dismiss_clicked
             && let Some(toast) = self.dismiss(id)
             && let Some(hub_id) = toast.hub_error_id
@@ -331,6 +375,7 @@ impl ToastQueue {
         }
 
         if outcome.undo.is_some()
+            || outcome.show_snapshot.is_some()
             || !outcome.dismissed_hub_errors.is_empty()
             || dismiss_clicked.is_some()
         {
@@ -486,6 +531,10 @@ impl Toasts {
 
     pub(super) fn push_undo(&mut self, spec: ToastSpec) {
         self.queue.push_undo(spec, Instant::now());
+    }
+
+    pub(super) fn push_show_snapshot(&mut self, id: String) {
+        self.queue.push_show_snapshot(id, Instant::now());
     }
 
     pub(super) fn sync_hub_error(&mut self, error: Option<(u64, String)>) {
@@ -674,6 +723,9 @@ impl SaveUiApp {
         }
         if let Some(undo) = outcome.undo {
             self.run_undo(undo);
+        }
+        if let Some(id) = outcome.show_snapshot {
+            self.show_backed_up_snapshot(id);
         }
     }
 
@@ -1215,6 +1267,19 @@ mod tests {
             repeat: false,
             modifiers: egui::Modifiers::COMMAND,
         }
+    }
+
+    #[test]
+    fn show_snapshot_toast_keeps_the_target_and_has_no_undo() {
+        let now = Instant::now();
+        let mut queue = ToastQueue::default();
+        queue.push_show_snapshot("ds3/20261213T000000.000Z".into(), now);
+        assert_eq!(
+            queue.items()[0].show_snapshot.as_deref(),
+            Some("ds3/20261213T000000.000Z")
+        );
+        assert!(!queue.has_undo(now));
+        assert!(queue.prune(now + UNDO_DURATION));
     }
 
     fn run_frame(

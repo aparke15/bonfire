@@ -126,6 +126,7 @@ mod tests {
             integrity: SnapshotIntegrity::Unchecked,
             warnings: Vec::new(),
             attempts: 0,
+            location: None,
         };
         assert_eq!(short_snapshot_name(&base, today), "Quicksave · 14:32");
         assert_eq!(

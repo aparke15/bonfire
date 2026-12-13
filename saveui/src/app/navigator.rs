@@ -239,7 +239,6 @@ impl SaveUiApp {
         self.tab = GameTab::Snapshots;
         if self.folder_view != view {
             self.folder_view = view;
-            self.confirm_forever = false;
         }
     }
 

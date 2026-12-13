@@ -31,9 +31,9 @@ use eframe::egui::{
 use savecore::{
     folders::same_name as same_folder_name,
     snapshot::SnapshotKind,
-    types::{FolderInfo, QuickSelection, SnapshotSummary, SnapshotWarning},
+    types::{FolderInfo, QuickSelection, SnapshotSummary, SnapshotWarning, TrashEntry},
 };
-use std::cmp::Ordering;
+use std::{cmp::Ordering, collections::HashSet};
 
 /// Every row, separators included, is this tall.
 pub(super) const ROW_HEIGHT: f32 = 26.0;
@@ -61,6 +61,8 @@ pub(super) enum Column {
     When,
     Attempts,
     Size,
+    Deleted,
+    Expires,
 }
 
 impl Column {
@@ -72,6 +74,8 @@ impl Column {
             Column::When => "When",
             Column::Attempts => "Attempts",
             Column::Size => "Size",
+            Column::Deleted => "Deleted",
+            Column::Expires => "Expires",
         }
     }
 
@@ -84,6 +88,8 @@ impl Column {
             Column::When => Some(112.0),
             Column::Attempts => Some(68.0),
             Column::Size => Some(64.0),
+            Column::Deleted => Some(112.0),
+            Column::Expires => Some(88.0),
         }
     }
 
@@ -96,15 +102,19 @@ impl Column {
         match self {
             Column::Size => Some(0),
             Column::Attempts => Some(1),
-            Column::Folder => Some(2),
+            Column::Folder | Column::Expires => Some(2),
             _ => None,
         }
     }
 
-    /// Direction on first click: newest/largest first for When, Attempts and
-    /// Size; A→Z (or meaning/folder order) for text columns.
+    /// Direction on first click: newest/largest first for When, Deleted,
+    /// Attempts and Size; soonest first for Expires; A→Z (or meaning/folder
+    /// order) for text columns.
     fn default_descending(self) -> bool {
-        matches!(self, Column::When | Column::Attempts | Column::Size)
+        matches!(
+            self,
+            Column::When | Column::Deleted | Column::Attempts | Column::Size
+        )
     }
 
     fn from_config_name(name: &str) -> Option<Self> {
@@ -131,6 +141,17 @@ pub(super) fn columns(show_folder: bool) -> Vec<Column> {
     columns
 }
 
+/// The columns the Trash view shows, in order.
+pub(super) fn trash_columns() -> Vec<Column> {
+    vec![
+        Column::Label,
+        Column::Kind,
+        Column::Deleted,
+        Column::Expires,
+        Column::Size,
+    ]
+}
+
 /// How rows are ordered. Only the active column shows an arrow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Sort {
@@ -149,6 +170,14 @@ impl Default for Sort {
 }
 
 impl Sort {
+    /// Deleted, newest first (the Trash view's unsaved default).
+    pub fn trash_default() -> Self {
+        Self {
+            column: Column::Deleted,
+            descending: true,
+        }
+    }
+
     pub fn default_for(column: Column) -> Self {
         Self {
             column,
@@ -200,12 +229,14 @@ impl Sort {
             (Column::Attempts, true) => "attempts.desc",
             (Column::Size, false) => "size.asc",
             (Column::Size, true) => "size.desc",
+            // Trash sorts aren't persisted to config.
+            (Column::Deleted | Column::Expires, _) => "when.desc",
         }
     }
 
     /// Day separators only make sense when rows are in time order.
     fn separates_days(self) -> bool {
-        self.column == Column::When
+        matches!(self.column, Column::When | Column::Deleted)
     }
 
     pub fn compare(self, folder_order: &[FolderInfo], a: &Row, b: &Row) -> Ordering {
@@ -328,9 +359,24 @@ pub(super) fn compare_rows(sort: Sort, folder_order: &[FolderInfo], a: &Row, b: 
             (None, Some(_)) => Ordering::Greater,
             (None, None) => Ordering::Equal,
         },
+        Column::Deleted => match (a.deleted_at, b.deleted_at) {
+            (Some(at), Some(bt)) => orient(at.cmp(&bt)),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        },
+        Column::Expires => match (a.expires_at, b.expires_at) {
+            (Some(at), Some(bt)) => orient(at.cmp(&bt)),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        },
     };
-    // Ties: newest first (unknown times last), then by ID, so rows never shuffle.
+    // Ties: most recently deleted (in Trash), then newest created (unknown
+    // last), then by ID, so rows never shuffle.
     primary
+        .then_with(|| a.deleted_at.is_none().cmp(&b.deleted_at.is_none()))
+        .then_with(|| b.deleted_at.cmp(&a.deleted_at))
         .then_with(|| a.time.is_none().cmp(&b.time.is_none()))
         .then_with(|| b.time.cmp(&a.time))
         .then_with(|| b.snapshot.id.cmp(&a.snapshot.id))
@@ -349,6 +395,10 @@ pub(super) enum Marker {
     Waiting,
     /// Incomplete or unreadable: a warning glyph. Can't be the quick slot.
     Incomplete,
+    /// Was the quick slot when deleted: a dimmed marker in the Trash.
+    GhostQuickSlot,
+    /// Complete snapshot in a view where the quick slot can't be changed.
+    None,
 }
 
 /// The quick slot as the core last confirmed it, and the change in flight.
@@ -432,6 +482,10 @@ pub(super) struct Row<'a> {
     /// When it was made, from its metadata or else its ID.
     pub time: Option<DateTime<Utc>>,
     pub marker: Marker,
+    /// When it was moved to the Trash (Trash view only).
+    pub deleted_at: Option<DateTime<Utc>>,
+    /// When it will be deleted for good (Trash view only; `None` if never or unknown).
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 /// The rows for `snapshots`, in `sort` order.
@@ -447,9 +501,67 @@ pub(super) fn rows<'a>(
             snapshot,
             time: created(snapshot),
             marker: quick.marker(snapshot),
+            deleted_at: None,
+            expires_at: None,
         })
         .collect();
     rows.sort_by(|a, b| sort.compare(folder_order, a, b));
+    rows
+}
+
+fn parse_rfc3339(raw: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|at| at.with_timezone(&Utc))
+}
+
+/// Computes when `entry` expires from the retention setting (`trash_days`),
+/// falling back to the entry's own `expires_at` when settings aren't loaded.
+/// `Some(0)` means never expires (`None`).
+pub(super) fn trash_expires_at(
+    entry: &TrashEntry,
+    trash_days: Option<u32>,
+) -> Option<DateTime<Utc>> {
+    match trash_days {
+        Some(0) => None,
+        Some(days) => entry
+            .trashed_at
+            .as_deref()
+            .and_then(parse_rfc3339)
+            .map(|at| at + chrono::Duration::days(i64::from(days)))
+            .or_else(|| entry.expires_at.as_deref().and_then(parse_rfc3339)),
+        None => entry.expires_at.as_deref().and_then(parse_rfc3339),
+    }
+}
+
+fn trash_marker(snapshot: &SnapshotSummary, ghost_quick_slots: &HashSet<String>) -> Marker {
+    if !is_complete(snapshot) {
+        Marker::Incomplete
+    } else if ghost_quick_slots.contains(&snapshot.id) {
+        Marker::GhostQuickSlot
+    } else {
+        Marker::None
+    }
+}
+
+/// The rows for `entries` in the Trash view, in `sort` order.
+pub(super) fn trash_rows<'a>(
+    entries: &'a [TrashEntry],
+    trash_days: Option<u32>,
+    ghost_quick_slots: &HashSet<String>,
+    sort: Sort,
+) -> Vec<Row<'a>> {
+    let mut rows: Vec<Row> = entries
+        .iter()
+        .map(|entry| Row {
+            snapshot: &entry.summary,
+            time: created(&entry.summary),
+            marker: trash_marker(&entry.summary, ghost_quick_slots),
+            deleted_at: entry.trashed_at.as_deref().and_then(parse_rfc3339),
+            expires_at: trash_expires_at(entry, trash_days),
+        })
+        .collect();
+    rows.sort_by(|a, b| sort.compare(&[], a, b));
     rows
 }
 
@@ -621,6 +733,40 @@ pub(super) fn size_label(bytes: Option<u64>) -> String {
     }
 }
 
+/// The Expires cell in the Trash table: "Never" when retention is 0, "—" when
+/// unknown, "Soon" when past due, otherwise relative ("in 5 min", "in 3 h",
+/// "in 1 day", "in 30 days").
+pub(super) fn expires_label(
+    expires_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    never_expires: bool,
+) -> String {
+    if never_expires {
+        return "Never".to_owned();
+    }
+    let Some(at) = expires_at else {
+        return "—".to_owned();
+    };
+    let secs = at.signed_duration_since(now).num_seconds();
+    if secs <= 0 {
+        return "Soon".to_owned();
+    }
+    if secs < 3600 {
+        let minutes = (secs / 60).max(1);
+        return format!("in {minutes} min");
+    }
+    if secs < 86_400 {
+        let hours = secs / 3600;
+        return format!("in {hours} h");
+    }
+    let days = (secs + 43_200) / 86_400;
+    if days == 1 {
+        "in 1 day".to_owned()
+    } else {
+        format!("in {days} days")
+    }
+}
+
 /// Why a snapshot is incomplete, for its warning glyph's tooltip.
 fn incomplete_reason(snapshot: &SnapshotSummary) -> String {
     let reasons: Vec<&str> = snapshot
@@ -716,6 +862,44 @@ pub(super) struct SnapshotTable<'a> {
     pub filtered: bool,
 }
 
+/// What the user asked to do to a trashed snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum TrashAction {
+    Restore { id: String },
+    DeleteForever { id: String },
+}
+
+/// What the user did in the Trash table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum TrashTableEvent {
+    /// Clicked a row.
+    Select(String),
+    /// Clicked a column header to change the sort.
+    Sort(Sort),
+    /// Asked for something to be done to a trashed snapshot.
+    Action(TrashAction),
+}
+
+/// The table for a game's Trash view, sharing layout, sorting, day separators
+/// and row chrome with [`SnapshotTable`].
+pub(super) struct TrashTable<'a> {
+    pub entries: &'a [TrashEntry],
+    pub sort: Sort,
+    /// Retention setting (`trash_days`): `Some(0)` means never expires.
+    pub trash_days: Option<u32>,
+    /// Snapshot IDs known to have been the quick slot when deleted.
+    pub ghost_quick_slots: &'a HashSet<String>,
+    /// The game's quick slot marker glyph (shown dimmed for a former quick slot).
+    pub marker_icon: Icon,
+    pub selected: Option<&'a str>,
+    /// A trashed snapshot to scroll into view this frame.
+    pub reveal: Option<&'a str>,
+    /// A job that writes is running.
+    pub writing: bool,
+    /// The table may take keys: no dialog is open.
+    pub keys: bool,
+}
+
 /// Whether Shift+F10 or the Menu key asks for the selected row's menu.
 fn menu_key_pressed(ui: &Ui) -> bool {
     ui.input_mut(|input| {
@@ -724,16 +908,111 @@ fn menu_key_pressed(ui: &Ui) -> bool {
     })
 }
 
+enum TableMode<'a> {
+    Live {
+        menu: MenuContext<'a>,
+        filtered: bool,
+    },
+    Trash {
+        writing: bool,
+        never_expires: bool,
+    },
+}
+
+enum AnyEvent {
+    Select(String),
+    Sort(Sort),
+    LiveAction(SnapshotAction),
+    TrashAction(TrashAction),
+}
+
+struct TableCore<'a> {
+    columns: &'a [Column],
+    sort: Sort,
+    marker_icon: Icon,
+    selected: Option<&'a str>,
+    reveal: Option<&'a str>,
+    keys: bool,
+    scroll_id: &'static str,
+    mode: TableMode<'a>,
+}
+
 impl SnapshotTable<'_> {
     pub fn show(self, ui: &mut Ui) -> Vec<TableEvent> {
+        let rows = rows(self.snapshots, self.quick, self.sort, self.menu.folders);
+        let core = TableCore {
+            columns: self.columns,
+            sort: self.sort,
+            marker_icon: self.marker_icon,
+            selected: self.selected,
+            reveal: self.reveal,
+            keys: self.keys,
+            scroll_id: "snapshot_table",
+            mode: TableMode::Live {
+                menu: self.menu,
+                filtered: self.filtered,
+            },
+        };
+        core.show(ui, &rows)
+            .into_iter()
+            .filter_map(|event| match event {
+                AnyEvent::Select(id) => Some(TableEvent::Select(id)),
+                AnyEvent::Sort(sort) => Some(TableEvent::Sort(sort)),
+                AnyEvent::LiveAction(action) => Some(TableEvent::Action(action)),
+                AnyEvent::TrashAction(_) => None,
+            })
+            .collect()
+    }
+}
+
+impl TrashTable<'_> {
+    pub fn show(self, ui: &mut Ui) -> Vec<TrashTableEvent> {
+        let columns = trash_columns();
+        let rows = trash_rows(
+            self.entries,
+            self.trash_days,
+            self.ghost_quick_slots,
+            self.sort,
+        );
+        let core = TableCore {
+            columns: &columns,
+            sort: self.sort,
+            marker_icon: self.marker_icon,
+            selected: self.selected,
+            reveal: self.reveal,
+            keys: self.keys,
+            scroll_id: "trash_table",
+            mode: TableMode::Trash {
+                writing: self.writing,
+                never_expires: self.trash_days == Some(0),
+            },
+        };
+        core.show(ui, &rows)
+            .into_iter()
+            .filter_map(|event| match event {
+                AnyEvent::Select(id) => Some(TrashTableEvent::Select(id)),
+                AnyEvent::Sort(sort) => Some(TrashTableEvent::Sort(sort)),
+                AnyEvent::TrashAction(action) => Some(TrashTableEvent::Action(action)),
+                AnyEvent::LiveAction(_) => None,
+            })
+            .collect()
+    }
+}
+
+impl TableCore<'_> {
+    fn show(&self, ui: &mut Ui, rows: &[Row<'_>]) -> Vec<AnyEvent> {
         let tokens = theme::tokens(ui.ctx());
         let mut events = Vec::new();
-        let rows = rows(self.snapshots, self.quick, self.sort, self.menu.folders);
-        let now = Local::now().naive_local();
-        let local = |row: &Row| row.time.map(|at| at.with_timezone(&Local).naive_local());
+        let now_utc = Utc::now();
+        let now = now_utc.with_timezone(&Local).naive_local();
+        let local = |at: Option<DateTime<Utc>>| at.map(|at| at.with_timezone(&Local).naive_local());
+        let day_time = |row: &Row| match self.sort.column {
+            Column::Deleted => row.deleted_at,
+            _ => row.time,
+        };
         let days: Vec<_> = rows
             .iter()
-            .map(|row| local(row).map(|at| at.date()))
+            .map(|row| local(day_time(row)).map(|at| at.date()))
             .collect();
         let separate = self.sort.separates_days();
         let lines = lines(&days, separate);
@@ -756,17 +1035,19 @@ impl SnapshotTable<'_> {
 
         if rows.is_empty() {
             ui.add_space(8.0);
-            let empty = if self.filtered {
-                "No snapshots match the filter."
-            } else {
-                "No snapshots to show."
+            let empty = match self.mode {
+                TableMode::Live { filtered: true, .. } => "No snapshots match the filter.",
+                TableMode::Live {
+                    filtered: false, ..
+                } => "No snapshots to show.",
+                TableMode::Trash { .. } => "The trash is empty.",
             };
             ui.label(egui::RichText::new(empty).color(tokens.dim));
             return events;
         }
 
         egui::ScrollArea::vertical()
-            .id_salt("snapshot_table")
+            .id_salt(self.scroll_id)
             .auto_shrink([false, false])
             .show_viewport(ui, |ui, viewport| {
                 ui.set_height(ROW_HEIGHT * lines.len() as f32);
@@ -802,8 +1083,10 @@ impl SnapshotTable<'_> {
                             rect,
                             &layout,
                             &rows[row],
-                            local(&rows[row]),
+                            local(rows[row].time),
+                            local(rows[row].deleted_at),
                             now,
+                            now_utc,
                             separate,
                             keyboard_menu == Some(index),
                             &tokens,
@@ -815,7 +1098,7 @@ impl SnapshotTable<'_> {
         events
     }
 
-    fn header(&self, ui: &mut Ui, layout: &Layout, tokens: &Tokens, events: &mut Vec<TableEvent>) {
+    fn header(&self, ui: &mut Ui, layout: &Layout, tokens: &Tokens, events: &mut Vec<AnyEvent>) {
         let (rect, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), HEADER_HEIGHT), Sense::hover());
         let font = egui::TextStyle::Small.resolve(ui.style());
@@ -883,7 +1166,7 @@ impl SnapshotTable<'_> {
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(tooltip);
             if clicked {
-                events.push(TableEvent::Sort(self.sort.toggle(column)));
+                events.push(AnyEvent::Sort(self.sort.toggle(column)));
             }
         }
         ui.painter().hline(
@@ -901,11 +1184,13 @@ impl SnapshotTable<'_> {
         layout: &Layout,
         row: &Row,
         at: Option<NaiveDateTime>,
+        deleted: Option<NaiveDateTime>,
         now: NaiveDateTime,
+        now_utc: DateTime<Utc>,
         under_separator: bool,
         open_menu: bool,
         tokens: &Tokens,
-        events: &mut Vec<TableEvent>,
+        events: &mut Vec<AnyEvent>,
     ) {
         let snapshot = row.snapshot;
         let id = ui.scope_id().with(("snapshot_row", &snapshot.id));
@@ -923,7 +1208,20 @@ impl SnapshotTable<'_> {
             || absolute_when(snapshot),
             |at| when_label(at, now, under_separator),
         );
-        let description = row_description(row, &when);
+        let deleted_text =
+            deleted.map_or_else(|| "—".to_owned(), |at| when_label(at, now, under_separator));
+        let never_expires = matches!(
+            self.mode,
+            TableMode::Trash {
+                never_expires: true,
+                ..
+            }
+        );
+        let primary_time = match self.mode {
+            TableMode::Live { .. } => &when,
+            TableMode::Trash { .. } => &deleted_text,
+        };
+        let description = row_description(row, primary_time);
 
         // The row first, then the gutter on top: a gutter click is not also
         // a row click.
@@ -952,13 +1250,14 @@ impl SnapshotTable<'_> {
         let pointer = response
             .hover_pos()
             .filter(|pointer| !(show_more && more_rect.contains(*pointer)));
+        let created_under_separator = under_separator && self.sort.column == Column::When;
         for &(column, x) in &layout.cells {
             let cell = Rect::from_x_y_ranges(x, rect.y_range());
             let (text, full, color) = match column {
                 Column::Label => match &label {
                     Some(label) => (label.clone(), Some(label.clone()), tokens.ink),
                     None => (
-                        unlabelled_title(snapshot, at, now, under_separator),
+                        unlabelled_title(snapshot, at, now, created_under_separator),
                         None,
                         tokens.dim,
                     ),
@@ -972,21 +1271,50 @@ impl SnapshotTable<'_> {
                 Column::When => (when.clone(), Some(absolute_when(snapshot)), tokens.body),
                 Column::Attempts => (attempts_label(snapshot.attempts), None, tokens.dim),
                 Column::Size => (size_label(snapshot.archive_size), None, tokens.dim),
+                Column::Deleted => (
+                    deleted_text.clone(),
+                    deleted.map(|at| at.format("%Y-%m-%d %H:%M:%S").to_string()),
+                    if deleted.is_some() {
+                        tokens.body
+                    } else {
+                        tokens.dim
+                    },
+                ),
+                Column::Expires => {
+                    let text = expires_label(row.expires_at, now_utc, never_expires);
+                    let full = if never_expires {
+                        Some("Snapshots stay in the Trash until you delete them for good.".into())
+                    } else {
+                        row.expires_at.map(|at| {
+                            format!(
+                                "Deleted for good after {}",
+                                at.with_timezone(&Local).format("%Y-%m-%d %H:%M")
+                            )
+                        })
+                    };
+                    let color = if row.expires_at.is_some() && !never_expires {
+                        tokens.body
+                    } else {
+                        tokens.dim
+                    };
+                    (text, full, color)
+                }
             };
             let elided = cell_text(ui, cell, &text, color, column.right_aligned());
-            let explains = column == Column::When || elided;
+            let explains =
+                matches!(column, Column::When | Column::Deleted | Column::Expires) || elided;
             if explains && pointer.is_some_and(|pointer| cell.contains(pointer)) {
                 tooltip = full;
             }
         }
         // Right-click selects the row, then opens its menu.
         if response.clicked() || response.secondary_clicked() {
-            events.push(TableEvent::Select(snapshot.id.clone()));
+            events.push(AnyEvent::Select(snapshot.id.clone()));
         }
 
         let gutter = Rect::from_x_y_ranges(layout.gutter, rect.y_range());
         if let Some(action) = marker_gutter(ui, gutter, id, row, self.marker_icon, tokens) {
-            events.push(TableEvent::Action(action));
+            events.push(AnyEvent::LiveAction(action));
         }
 
         let more_clicked =
@@ -995,13 +1323,8 @@ impl SnapshotTable<'_> {
             // Arrow keys move from the row into its menu.
             response.request_focus();
         }
-        let target = MenuTarget {
-            snapshot,
-            quick_slot: row.marker == Marker::QuickSlot,
-            context: self.menu,
-        };
-        if let Some(action) = self.row_menu(&response, menu, open_menu, more_clicked, &target) {
-            events.push(TableEvent::Action(action));
+        if let Some(event) = self.row_menu(&response, menu, open_menu, more_clicked, row) {
+            events.push(event);
         }
         if let Some(tooltip) = tooltip {
             response.on_hover_text_at_pointer(tooltip);
@@ -1012,32 +1335,79 @@ impl SnapshotTable<'_> {
     /// row, lined up with its `⋯`.
     fn row_menu(
         &self,
-        row: &egui::Response,
+        row_response: &egui::Response,
         menu: Id,
         open_menu: bool,
         more_clicked: bool,
-        target: &MenuTarget,
-    ) -> Option<SnapshotAction> {
-        let open = if row.secondary_clicked() || open_menu {
+        row: &Row,
+    ) -> Option<AnyEvent> {
+        let open = if row_response.secondary_clicked() || open_menu {
             Some(SetOpenCommand::Bool(true))
         } else if more_clicked {
             Some(SetOpenCommand::Toggle)
         } else {
             None
         };
-        let at_pointer = row.secondary_clicked()
-            || (open.is_none() && Popup::position_of_id(&row.ctx, menu).is_some());
-        let popup = Popup::menu(row).id(menu).open_memory(open);
+        let at_pointer = row_response.secondary_clicked()
+            || (open.is_none() && Popup::position_of_id(&row_response.ctx, menu).is_some());
+        let popup = Popup::menu(row_response).id(menu).open_memory(open);
         let popup = if at_pointer {
             popup.anchor(PopupAnchor::PointerFixed)
         } else {
             popup.align(RectAlign::BOTTOM_END)
         };
-        popup
-            .accessible_name("Snapshot actions")
-            .show(|ui| snapshot_menu(ui, target))
-            .and_then(|shown| shown.inner)
+        match self.mode {
+            TableMode::Live { menu: context, .. } => {
+                let target = MenuTarget {
+                    snapshot: row.snapshot,
+                    quick_slot: row.marker == Marker::QuickSlot,
+                    context,
+                };
+                popup
+                    .accessible_name("Snapshot actions")
+                    .show(|ui| snapshot_menu(ui, &target))
+                    .and_then(|shown| shown.inner)
+                    .map(AnyEvent::LiveAction)
+            }
+            TableMode::Trash { writing, .. } => popup
+                .accessible_name("Trash actions")
+                .show(|ui| trash_menu(ui, row.snapshot, writing))
+                .and_then(|shown| shown.inner)
+                .map(AnyEvent::TrashAction),
+        }
     }
+}
+
+/// The row menu in the Trash view: Restore from Trash and Delete for good….
+fn trash_menu(ui: &mut Ui, snapshot: &SnapshotSummary, writing: bool) -> Option<TrashAction> {
+    let tokens = theme::tokens(ui.ctx());
+    let mut chosen = None;
+    let restore = ui.add_enabled(!writing, egui::Button::new("Restore from Trash"));
+    if restore.clicked() {
+        chosen = Some(TrashAction::Restore {
+            id: snapshot.id.clone(),
+        });
+    }
+    if writing {
+        restore.on_disabled_hover_text(super::snapshot_menu::WAIT);
+    }
+    let delete_label = if writing {
+        egui::RichText::new("Delete for good…")
+    } else {
+        egui::RichText::new("Delete for good…").color(tokens.bad)
+    };
+    let delete = ui.add_enabled(!writing, egui::Button::new(delete_label));
+    if delete.clicked() {
+        chosen = Some(TrashAction::DeleteForever {
+            id: snapshot.id.clone(),
+        });
+    }
+    if writing {
+        delete.on_disabled_hover_text(super::snapshot_menu::WAIT);
+    } else {
+        delete.on_hover_text("Permanently remove this snapshot from disk");
+    }
+    chosen
 }
 
 /// Paints `text` in one line, ellipsised to fit `cell`. True when it was cut.
@@ -1117,6 +1487,9 @@ fn marker_gutter(
     icon: Icon,
     tokens: &Tokens,
 ) -> Option<SnapshotAction> {
+    if row.marker == Marker::None {
+        return None;
+    }
     let glyph = Rect::from_center_size(gutter.center(), egui::Vec2::splat(MARKER));
     let clickable = row.marker == Marker::Available;
     let sense = if clickable {
@@ -1140,6 +1513,11 @@ fn marker_gutter(
             "Wait for the quick slot change to finish".to_owned(),
         ),
         Marker::Incomplete => ("Incomplete snapshot", incomplete_reason(row.snapshot)),
+        Marker::GhostQuickSlot => (
+            "Former quick slot",
+            "Was the quick slot when deleted".to_owned(),
+        ),
+        Marker::None => unreachable!(),
     };
     response.widget_info(|| WidgetInfo::labeled(Role::Button, clickable, label));
     match row.marker {
@@ -1149,12 +1527,17 @@ fn marker_gutter(
             .color(tokens.accent)
             .paint_at(ui, glyph),
         Marker::Incomplete => icons::paint_toned(ui, glyph, Icon::Warning, Tone::Warn),
+        Marker::GhostQuickSlot => {
+            let ghost = tokens.dim.gamma_multiply(0.75);
+            icons::paint(ui.painter(), glyph, icon, ghost);
+        }
         Marker::Available | Marker::Waiting => {
             if response.hovered() {
                 let faint = tokens.dim.gamma_multiply(0.6);
                 icons::paint(ui.painter(), glyph, icon, faint);
             }
         }
+        Marker::None => {}
     }
     let clicked = response.clicked();
     let _ = response.on_hover_text(tooltip);
@@ -1213,6 +1596,7 @@ fn row_description(row: &Row, when: &str) -> String {
     }
     match row.marker {
         Marker::QuickSlot => parts.push("quick slot".to_owned()),
+        Marker::GhostQuickSlot => parts.push("former quick slot".to_owned()),
         Marker::Incomplete => parts.push("incomplete".to_owned()),
         _ => {}
     }
@@ -2088,5 +2472,379 @@ mod tests {
                 descending: false,
             })]
         ));
+    }
+
+    fn trash_entry(
+        id: &str,
+        kind: Option<SnapshotKind>,
+        trashed_at: Option<&str>,
+        expires_at: Option<&str>,
+    ) -> TrashEntry {
+        TrashEntry {
+            summary: snapshot(id, None, kind),
+            trashed_at: trashed_at.map(str::to_owned),
+            expires_at: expires_at.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn trash_columns_drop_size_then_expires_at_narrow_widths() {
+        let cols = trash_columns();
+        assert_eq!(
+            cols,
+            [
+                Column::Label,
+                Column::Kind,
+                Column::Deleted,
+                Column::Expires,
+                Column::Size,
+            ]
+        );
+        let wide = Layout::new(&cols, Rangef::new(0.0, 800.0));
+        let shown: Vec<_> = wide.cells.iter().map(|(c, _)| *c).collect();
+        assert_eq!(shown, cols);
+
+        let mid = Layout::new(&cols, Rangef::new(0.0, 500.0));
+        let shown: Vec<_> = mid.cells.iter().map(|(c, _)| *c).collect();
+        assert_eq!(
+            shown,
+            [
+                Column::Label,
+                Column::Kind,
+                Column::Deleted,
+                Column::Expires
+            ]
+        );
+
+        let narrow = Layout::new(&cols, Rangef::new(0.0, 400.0));
+        let shown: Vec<_> = narrow.cells.iter().map(|(c, _)| *c).collect();
+        assert_eq!(shown, [Column::Label, Column::Kind, Column::Deleted]);
+    }
+
+    #[test]
+    fn trash_sort_defaults_to_deleted_newest_first_and_is_never_read_from_config() {
+        let default = Sort::trash_default();
+        assert_eq!(default.column, Column::Deleted);
+        assert!(default.descending);
+        assert!(default.separates_days());
+
+        let by_expires = Sort::default_for(Column::Expires);
+        assert_eq!(by_expires.column, Column::Expires);
+        assert!(!by_expires.descending);
+        assert!(!by_expires.separates_days());
+
+        for raw in ["deleted.desc", "deleted.asc", "expires.asc", "expires.desc"] {
+            assert_eq!(Sort::from_config(raw), Sort::default(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn trash_rows_sort_by_deleted_and_expires_with_unknown_and_never_last() {
+        let entries = [
+            trash_entry(
+                "20261201T100000.000Z",
+                Some(SnapshotKind::Quick),
+                Some("2026-12-05T10:00:00Z"),
+                None,
+            ),
+            trash_entry(
+                "20261202T100000.000Z",
+                Some(SnapshotKind::Manual),
+                Some("2026-12-10T10:00:00Z"),
+                None,
+            ),
+            trash_entry("20261203T100000.000Z", Some(SnapshotKind::Auto), None, None),
+        ];
+        let ghosts = HashSet::new();
+
+        // Deleted newest first, unknown last.
+        let desc: Vec<_> = trash_rows(&entries, Some(30), &ghosts, Sort::trash_default())
+            .iter()
+            .map(|row| row.snapshot.id.as_str())
+            .collect();
+        assert_eq!(
+            desc,
+            [
+                "ds3/20261202T100000.000Z",
+                "ds3/20261201T100000.000Z",
+                "ds3/20261203T100000.000Z",
+            ]
+        );
+
+        // Deleted oldest first, unknown still last.
+        let asc: Vec<_> = trash_rows(
+            &entries,
+            Some(30),
+            &ghosts,
+            Sort::trash_default().toggle(Column::Deleted),
+        )
+        .iter()
+        .map(|row| row.snapshot.id.as_str())
+        .collect();
+        assert_eq!(
+            asc,
+            [
+                "ds3/20261201T100000.000Z",
+                "ds3/20261202T100000.000Z",
+                "ds3/20261203T100000.000Z",
+            ]
+        );
+
+        // Expires soonest first (earlier deleted expires sooner), unknown last.
+        let exp_asc: Vec<_> = trash_rows(
+            &entries,
+            Some(30),
+            &ghosts,
+            Sort::default_for(Column::Expires),
+        )
+        .iter()
+        .map(|row| row.snapshot.id.as_str())
+        .collect();
+        assert_eq!(
+            exp_asc,
+            [
+                "ds3/20261201T100000.000Z",
+                "ds3/20261202T100000.000Z",
+                "ds3/20261203T100000.000Z",
+            ]
+        );
+
+        // Expires reversed: latest first, unknown still last.
+        let exp_desc: Vec<_> = trash_rows(
+            &entries,
+            Some(30),
+            &ghosts,
+            Sort::default_for(Column::Expires).toggle(Column::Expires),
+        )
+        .iter()
+        .map(|row| row.snapshot.id.as_str())
+        .collect();
+        assert_eq!(
+            exp_desc,
+            [
+                "ds3/20261202T100000.000Z",
+                "ds3/20261201T100000.000Z",
+                "ds3/20261203T100000.000Z",
+            ]
+        );
+
+        // Retention 0: nothing expires; ties break by Deleted newest first.
+        let never: Vec<_> = trash_rows(
+            &entries,
+            Some(0),
+            &ghosts,
+            Sort::default_for(Column::Expires),
+        )
+        .iter()
+        .map(|row| (row.snapshot.id.as_str(), row.expires_at))
+        .collect();
+        assert_eq!(
+            never,
+            [
+                ("ds3/20261202T100000.000Z", None),
+                ("ds3/20261201T100000.000Z", None),
+                ("ds3/20261203T100000.000Z", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn trash_expires_at_recomputes_from_retention_and_falls_back_when_unloaded() {
+        let entry = trash_entry(
+            "20261201T100000.000Z",
+            Some(SnapshotKind::Quick),
+            Some("2026-12-01T10:00:00Z"),
+            Some("2026-12-31T10:00:00Z"),
+        );
+        assert_eq!(trash_expires_at(&entry, Some(0)), None);
+        assert_eq!(
+            trash_expires_at(&entry, Some(7)),
+            parse_rfc3339("2026-12-08T10:00:00Z")
+        );
+        assert_eq!(
+            trash_expires_at(&entry, None),
+            parse_rfc3339("2026-12-31T10:00:00Z")
+        );
+        let no_date = trash_entry(
+            "20261201T100000.000Z",
+            Some(SnapshotKind::Quick),
+            None,
+            None,
+        );
+        assert_eq!(trash_expires_at(&no_date, Some(30)), None);
+    }
+
+    #[test]
+    fn expires_label_formats_never_unknown_soon_and_relative_durations() {
+        let now = parse_rfc3339("2026-12-13T12:00:00Z").unwrap();
+        assert_eq!(expires_label(Some(now), now, true), "Never");
+        assert_eq!(expires_label(None, now, true), "Never");
+        assert_eq!(expires_label(None, now, false), "—");
+        assert_eq!(expires_label(Some(now), now, false), "Soon");
+        assert_eq!(
+            expires_label(Some(now - chrono::Duration::hours(2)), now, false),
+            "Soon"
+        );
+        assert_eq!(
+            expires_label(Some(now + chrono::Duration::seconds(30)), now, false),
+            "in 1 min"
+        );
+        assert_eq!(
+            expires_label(Some(now + chrono::Duration::minutes(15)), now, false),
+            "in 15 min"
+        );
+        assert_eq!(
+            expires_label(Some(now + chrono::Duration::hours(5)), now, false),
+            "in 5 h"
+        );
+        assert_eq!(
+            expires_label(Some(now + chrono::Duration::hours(24)), now, false),
+            "in 1 day"
+        );
+        assert_eq!(
+            expires_label(
+                Some(now + chrono::Duration::days(30) - chrono::Duration::seconds(10)),
+                now,
+                false
+            ),
+            "in 30 days"
+        );
+        assert_eq!(
+            expires_label(Some(now + chrono::Duration::days(10)), now, false),
+            "in 10 days"
+        );
+    }
+
+    #[test]
+    fn trash_rows_assign_ghost_marker_to_former_quick_slot_and_warning_to_incomplete() {
+        let ghost = trash_entry(
+            "20261210T120000.000Z",
+            Some(SnapshotKind::Quick),
+            Some("2026-12-12T10:00:00Z"),
+            None,
+        );
+        let plain = trash_entry(
+            "20261210T110000.000Z",
+            Some(SnapshotKind::Manual),
+            Some("2026-12-12T09:00:00Z"),
+            None,
+        );
+        let broken = trash_entry(
+            "20261210T100000.000Z",
+            None,
+            Some("2026-12-12T08:00:00Z"),
+            None,
+        );
+        let ghosts = HashSet::from([ghost.summary.id.clone(), broken.summary.id.clone()]);
+        let entries = [ghost, plain, broken];
+        let rows = trash_rows(&entries, Some(30), &ghosts, Sort::trash_default());
+        assert_eq!(
+            rows.iter().map(|row| row.marker).collect::<Vec<_>>(),
+            [Marker::GhostQuickSlot, Marker::None, Marker::Incomplete]
+        );
+    }
+
+    fn click_trash(
+        entries: &[TrashEntry],
+        ghosts: &HashSet<String>,
+        pos: egui::Pos2,
+        button: egui::PointerButton,
+    ) -> Vec<TrashTableEvent> {
+        let ctx = egui::Context::default();
+        let frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(700.0, 400.0))),
+                events,
+                ..Default::default()
+            };
+            let mut reported = Vec::new();
+            let mut output = ctx.run_ui(input, |ui| {
+                reported = TrashTable {
+                    entries,
+                    sort: Sort::trash_default(),
+                    trash_days: Some(30),
+                    ghost_quick_slots: ghosts,
+                    marker_icon: Icon::Flame,
+                    selected: None,
+                    reveal: None,
+                    writing: false,
+                    keys: true,
+                }
+                .show(ui);
+            });
+            output.textures_delta.clear();
+            reported
+        };
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let mut reported = frame(vec![egui::Event::PointerMoved(pos)]);
+        reported.extend(frame(vec![click(true)]));
+        reported.extend(frame(vec![click(false)]));
+        reported.extend(frame(Vec::new()));
+        reported
+    }
+
+    #[test]
+    fn trash_table_selects_rows_sorts_headers_and_never_makes_quick_slot_on_gutter_click() {
+        let entry = trash_entry(
+            "20261210T120000.000Z",
+            Some(SnapshotKind::Quick),
+            Some("2026-12-12T10:00:00Z"),
+            None,
+        );
+        let ghosts = HashSet::from([entry.summary.id.clone()]);
+        let entries = [entry.clone()];
+        let row_y =
+            HEADER_HEIGHT + egui::Style::default().spacing.item_spacing.y + ROW_HEIGHT * 1.5;
+
+        // Clicking the row selects it.
+        let events = click_trash(
+            &entries,
+            &ghosts,
+            pos2(200.0, row_y),
+            egui::PointerButton::Primary,
+        );
+        assert_eq!(events, [TrashTableEvent::Select(entry.summary.id.clone())]);
+
+        // Right-clicking selects the row without firing an immediate action.
+        let events = click_trash(
+            &entries,
+            &ghosts,
+            pos2(200.0, row_y),
+            egui::PointerButton::Secondary,
+        );
+        assert_eq!(events, [TrashTableEvent::Select(entry.summary.id.clone())]);
+
+        // Clicking the ghost quick-slot marker does not fire any action.
+        let events = click_trash(
+            &entries,
+            &ghosts,
+            pos2(GUTTER / 2.0, row_y),
+            egui::PointerButton::Primary,
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, TrashTableEvent::Action(_)))
+        );
+
+        // Clicking the Label header sorts by Label ascending.
+        let events = click_trash(
+            &entries,
+            &ghosts,
+            pos2(GUTTER + 20.0, HEADER_HEIGHT / 2.0),
+            egui::PointerButton::Primary,
+        );
+        assert_eq!(
+            events,
+            [TrashTableEvent::Sort(Sort {
+                column: Column::Label,
+                descending: false,
+            })]
+        );
     }
 }

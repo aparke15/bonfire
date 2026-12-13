@@ -125,14 +125,12 @@ pub struct SaveUiApp {
     folders: Option<ListFoldersResult>,
     trash: Vec<TrashEntry>,
     selected_trash: Option<String>,
+    trash_state: trash::TrashState,
     dialog: Option<dialogs::Dialog>,
     /// The Restore dialog, open over everything else.
     restore: Option<restore::RestoreDialog>,
     /// The newest plan the Restore dialog asked for.
     plan_request: u64,
-    /// "Delete for good" was ticked for the selected trash entry, or for
-    /// emptying the trash.
-    confirm_forever: bool,
     selected_snapshot: Option<String>,
     /// The details panel is open (while a snapshot is selected).
     details_open: bool,
@@ -213,10 +211,10 @@ impl SaveUiApp {
             folders: None,
             trash: Vec::new(),
             selected_trash: None,
+            trash_state: trash::TrashState::default(),
             dialog: None,
             restore: None,
             plan_request: 0,
-            confirm_forever: false,
             selected_snapshot: None,
             details_open: false,
             details: None,
@@ -297,10 +295,10 @@ impl SaveUiApp {
         self.folder_view = FolderView::All;
         self.text_filter.clear();
         self.selected_trash = None;
+        self.trash_state.reveal = None;
         self.dialog = None;
         self.restore = None;
         self.backup_dialog = None;
-        self.confirm_forever = false;
         self.characters = CharactersTab::default();
         if self.tab == GameTab::Characters {
             self.load_characters(true);
@@ -346,7 +344,6 @@ impl SaveUiApp {
         if let Some(snapshot) = self.snapshots.iter().find(|s| s.id == id).cloned() {
             if !self.folder_view.shows(&snapshot) {
                 self.folder_view = FolderView::All;
-                self.confirm_forever = false;
             }
             let before = self.filter;
             self.filter.ensure_shows(&snapshot);
@@ -365,7 +362,6 @@ impl SaveUiApp {
             }
         } else if self.folder_view == FolderView::Trash {
             self.folder_view = FolderView::All;
-            self.confirm_forever = false;
         }
         self.select_snapshot(Some(id.clone()));
         self.pending_reveal = Some(id);
@@ -567,11 +563,11 @@ impl SaveUiApp {
                             }
                             self.folders = Some(loaded.folders);
                             self.trash = loaded.trash;
+                            self.trash_state.prune_for_game(&game, &self.trash);
                             if self.selected_trash.as_ref().is_some_and(|id| {
                                 !self.trash.iter().any(|entry| &entry.summary.id == id)
                             }) {
                                 self.selected_trash = None;
-                                self.confirm_forever = false;
                             }
                             let still_there = self.selected_snapshot.as_ref().is_some_and(|id| {
                                 self.snapshots.iter().any(|snapshot| &snapshot.id == id)

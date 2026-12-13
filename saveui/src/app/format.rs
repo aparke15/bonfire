@@ -17,17 +17,6 @@ pub(super) fn when(snapshot: &SnapshotSummary) -> String {
         .unwrap_or_else(|| short_id(&snapshot.id).to_string())
 }
 
-/// An RFC 3339 time in local time, for display.
-pub(super) fn local_time(at: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(at)
-        .map(|at| {
-            at.with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M")
-                .to_string()
-        })
-        .unwrap_or_else(|_| at.to_string())
-}
-
 pub(super) fn short_id(id: &str) -> &str {
     id.rsplit('/').next().unwrap_or(id)
 }

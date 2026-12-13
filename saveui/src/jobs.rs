@@ -54,6 +54,7 @@ pub enum Job {
         game: String,
         label: String,
         folder: Option<String>,
+        location: Option<String>,
     },
     Organize {
         game: String,
@@ -81,6 +82,10 @@ pub enum Job {
     Label {
         id: String,
         label: String,
+    },
+    SetAttempts {
+        id: String,
+        attempts: u32,
     },
     SelectQuick {
         game: String,
@@ -234,6 +239,10 @@ pub enum Done {
         id: String,
         result: Outcome<SnapshotSummary>,
     },
+    SetAttempts {
+        id: String,
+        result: Outcome<SnapshotSummary>,
+    },
     SelectQuick {
         game: String,
         selection: QuickSelection,
@@ -251,6 +260,7 @@ impl Job {
             | Self::CopyCharacter(_)
             | Self::Restore(_)
             | Self::Label { .. }
+            | Self::SetAttempts { .. }
             | Self::SelectQuick { .. } => true,
             Self::Refresh
             | Self::Snapshots { .. }
@@ -370,12 +380,14 @@ fn run(job: Job, hub: &Hub) -> Done {
             game,
             label,
             folder,
+            location,
         } => Done::Backup {
             result: ctx.and_then(|ctx| {
                 let request = BackupRequest {
                     game_slug: game.clone(),
                     label: (!label.trim().is_empty()).then(|| label.trim().to_string()),
                     folder,
+                    location,
                     ..Default::default()
                 };
                 api::backup_game(&ctx, &request).map_err(text)
@@ -430,6 +442,11 @@ fn run(job: Job, hub: &Hub) -> Done {
                 let label = label.trim();
                 api::label_snapshot(&ctx, &id, (!label.is_empty()).then_some(label)).map_err(text)
             }),
+            id,
+        },
+        Job::SetAttempts { id, attempts } => Done::SetAttempts {
+            result: ctx
+                .and_then(|ctx| api::set_snapshot_attempts(&ctx, &id, attempts).map_err(text)),
             id,
         },
         Job::SelectQuick { game, selection } => Done::SelectQuick {
@@ -824,5 +841,47 @@ mod tests {
             Some("Any%")
         );
         assert_eq!(api::show_snapshot(&ctx, &b).unwrap().snapshot.folder, None);
+    }
+
+    #[test]
+    fn set_attempts_job_writes_and_updates_snapshot_count() {
+        let fixture = Fixture::ds3();
+        let ctx = fixture.ctx();
+        let id = api::quicksave(&ctx, &QuickRequest::new("ds3"))
+            .unwrap()
+            .backup
+            .snapshot_id
+            .unwrap();
+        api::quickload(&ctx, &QuickRequest::new("ds3")).unwrap();
+        api::quickload(&ctx, &QuickRequest::new("ds3")).unwrap();
+
+        let reset = Job::SetAttempts {
+            id: id.clone(),
+            attempts: 0,
+        };
+        assert!(reset.writes());
+
+        let hub = Hub::start(Default::default(), Box::new(move || Ok(ctx.clone())));
+        let Done::SetAttempts {
+            id: done_id,
+            result,
+        } = run(reset, &hub)
+        else {
+            panic!("expected SetAttempts");
+        };
+        assert_eq!(done_id, id);
+        assert_eq!(result.unwrap().attempts, 0);
+
+        let Done::SetAttempts { result, .. } = run(
+            Job::SetAttempts {
+                id: id.clone(),
+                attempts: 2,
+            },
+            &hub,
+        ) else {
+            panic!("expected SetAttempts");
+        };
+        assert_eq!(result.unwrap().attempts, 2);
+        hub.shutdown();
     }
 }

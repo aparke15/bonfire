@@ -34,6 +34,9 @@ pub(super) enum SnapshotAction {
         id: String,
         folder: Option<String>,
     },
+    ResetAttempts {
+        id: String,
+    },
     Delete {
         id: String,
     },
@@ -88,6 +91,7 @@ impl SnapshotAction {
                 game: game.to_owned(),
                 action: Organize::Move { id, folder },
             },
+            Self::ResetAttempts { id } => Job::SetAttempts { id, attempts: 0 },
             Self::Delete { id } => Job::Organize {
                 game: game.to_owned(),
                 action: Organize::Delete { ids: vec![id] },
@@ -182,15 +186,16 @@ impl SaveUiApp {
             }
         }
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let (icon_rect, _) =
                 ui.allocate_exact_size(egui::Vec2::splat(icons::SIZE), egui::Sense::hover());
             icons::paint_toned(ui, icon_rect, Icon::Search, Tone::Dim);
 
+            let filter_width = (ui.available_width() - 125.0).clamp(70.0, 200.0);
             let mut edit = egui::TextEdit::singleline(&mut self.text_filter)
                 .id(filter_id)
                 .hint_text("Filter… (Ctrl+F)")
-                .desired_width(200.0)
+                .desired_width(filter_width)
                 .show(ui);
             let filter_response = edit
                 .response
@@ -250,12 +255,24 @@ impl SaveUiApp {
     }
 
     pub(super) fn snapshot_browser(&mut self, ui: &mut egui::Ui, game: &DetectGame) {
+        // `horizontal` keeps the row one line tall; a bare `with_layout` here
+        // spans the whole panel and centres the toolbar halfway down it.
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.backup_button(ui, &game.slug);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if self.folder_view == FolderView::Trash {
+                        ui.strong("Trash");
+                    } else {
+                        self.snapshot_toolbar(ui);
+                    }
+                });
+            });
+        });
         if self.folder_view == FolderView::Trash {
-            ui.strong("Trash");
             self.trash_browser(ui, game);
             return;
         }
-        self.snapshot_toolbar(ui);
 
         let show_folder = self.folder_view == FolderView::All;
         let now = chrono::Local::now().naive_local();
@@ -461,6 +478,7 @@ impl SaveUiApp {
                         }
                     }
                     SnapshotAction::Rename { id, .. } => self.remember_rename(game, id),
+                    SnapshotAction::ResetAttempts { id } => self.remember_reset_attempts(game, id),
                     _ => {}
                 }
                 if let Some(job) = action.into_job(game) {
@@ -543,6 +561,15 @@ mod tests {
             action.into_job("ds3").unwrap(),
             Job::Organize { game, action: Organize::Delete { ids } }
                 if game == "ds3" && ids == [ID]
+        ));
+    }
+
+    #[test]
+    fn reset_attempts_sets_count_to_zero() {
+        let action = SnapshotAction::ResetAttempts { id: ID.into() };
+        assert!(matches!(
+            action.into_job("ds3").unwrap(),
+            Job::SetAttempts { id, attempts: 0 } if id == ID
         ));
     }
 }

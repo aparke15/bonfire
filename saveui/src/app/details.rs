@@ -252,6 +252,11 @@ impl SaveUiApp {
                 ui.label(RichText::new("Folder").color(colors.dim));
                 ui.label(summary.folder.as_deref().unwrap_or("Unfiled"));
                 ui.end_row();
+                if summary.attempts > 0 {
+                    ui.label(RichText::new("Attempts").color(colors.dim));
+                    ui.label(summary.attempts.to_string());
+                    ui.end_row();
+                }
                 let account = details
                     .as_ref()
                     .and_then(|details| details.metadata.as_ref())

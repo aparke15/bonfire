@@ -1,4 +1,4 @@
-//! Folder dialogs and their validation.
+//! Folder and trash confirmation dialogs and their validation.
 
 use super::{
     FolderView, SaveUiApp, View,
@@ -20,12 +20,12 @@ use savecore::{
 const SHOW_COUNT_AT: usize = 48;
 
 pub(super) struct Dialog {
-    folder: FolderDialog,
+    kind: DialogKind,
     pending: bool,
     error: Option<String>,
 }
 
-enum FolderDialog {
+enum DialogKind {
     Name {
         from: Option<String>,
         draft: String,
@@ -34,6 +34,15 @@ enum FolderDialog {
         snapshot: Option<String>,
     },
     Remove(String),
+    DeleteForever {
+        id: String,
+        name: String,
+        confirmed: bool,
+    },
+    EmptyTrash {
+        count: usize,
+        confirmed: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -162,7 +171,7 @@ fn validate_move(draft: &str, id: &str, folders: &[FolderInfo]) -> Validation {
 impl Dialog {
     pub(super) fn name(from: Option<String>) -> Self {
         let draft = from.clone().unwrap_or_default();
-        Self::new(FolderDialog::Name {
+        Self::new(DialogKind::Name {
             from,
             draft,
             focus_name: true,
@@ -172,7 +181,7 @@ impl Dialog {
 
     /// A new folder that snapshot `id` moves into.
     pub(super) fn new_folder_for(id: String) -> Self {
-        Self::new(FolderDialog::Name {
+        Self::new(DialogKind::Name {
             from: None,
             draft: String::new(),
             focus_name: true,
@@ -180,28 +189,54 @@ impl Dialog {
         })
     }
 
+    /// Confirm permanently deleting one trashed snapshot.
+    pub(super) fn delete_forever(id: String, name: String) -> Self {
+        Self::new(DialogKind::DeleteForever {
+            id,
+            name,
+            confirmed: false,
+        })
+    }
+
+    /// Confirm permanently emptying a game's entire Trash.
+    pub(super) fn empty_trash(count: usize) -> Self {
+        Self::new(DialogKind::EmptyTrash {
+            count,
+            confirmed: false,
+        })
+    }
+
     /// Whether this dialog is waiting for `action` to finish.
     fn waits_for(&self, action: &Organize) -> bool {
-        let moves = match (&self.folder, action) {
+        if !self.pending {
+            return false;
+        }
+        match (&self.kind, action) {
             (
-                FolderDialog::Name {
+                DialogKind::Name {
                     snapshot: Some(snapshot),
                     ..
                 },
                 Organize::Move { id, .. },
             ) => snapshot == id,
+            (DialogKind::Name { snapshot: None, .. } | DialogKind::Remove(_), action) => {
+                action.changes_folders()
+            }
+            (DialogKind::DeleteForever { id, .. }, Organize::DeleteForever { ids: Some(ids) }) => {
+                ids.as_slice() == [id.as_str()]
+            }
+            (DialogKind::EmptyTrash { .. }, Organize::DeleteForever { ids: None }) => true,
             _ => false,
-        };
-        self.pending && (action.changes_folders() || moves)
+        }
     }
 
     pub(super) fn remove(name: String) -> Self {
-        Self::new(FolderDialog::Remove(name))
+        Self::new(DialogKind::Remove(name))
     }
 
-    fn new(folder: FolderDialog) -> Self {
+    fn new(kind: DialogKind) -> Self {
         Self {
-            folder,
+            kind,
             pending: false,
             error: None,
         }
@@ -211,8 +246,8 @@ impl Dialog {
         let colors = theme::tokens(ctx);
         let modal = egui::Modal::new(egui::Id::unique("folder_dialog")).show(ctx, |ui| {
             ui.set_width(360.0);
-            let (button, action) = match &mut self.folder {
-                FolderDialog::Name {
+            let (button, action, allow_enter, destructive) = match &mut self.kind {
+                DialogKind::Name {
                     from,
                     draft,
                     focus_name,
@@ -261,9 +296,9 @@ impl Dialog {
                     if let Some(counter) = validation.counter {
                         counter.show(ui, colors);
                     }
-                    (validation.button, validation.action)
+                    (validation.button, validation.action, true, false)
                 }
-                FolderDialog::Remove(name) => {
+                DialogKind::Remove(name) => {
                     ui.heading(format!("Remove \"{name}\"?"));
                     let count = folders
                         .iter()
@@ -279,6 +314,53 @@ impl Dialog {
                         Some(DialogAction::Submit(Organize::RemoveFolder {
                             name: name.clone(),
                         })),
+                        true,
+                        false,
+                    )
+                }
+                DialogKind::DeleteForever {
+                    id,
+                    name,
+                    confirmed,
+                } => {
+                    ui.heading("Delete snapshot for good?");
+                    ui.label(egui::RichText::new(name.as_str()).color(colors.dim));
+                    ui.add_space(4.0);
+                    ui.label("This permanently removes the snapshot from disk.");
+                    ui.add_space(4.0);
+                    ui.add_enabled(
+                        !self.pending,
+                        egui::Checkbox::new(confirmed, "I understand this can't be undone"),
+                    );
+                    (
+                        "Delete for good".into(),
+                        confirmed.then(|| {
+                            DialogAction::Submit(Organize::DeleteForever {
+                                ids: Some(vec![id.clone()]),
+                            })
+                        }),
+                        false,
+                        true,
+                    )
+                }
+                DialogKind::EmptyTrash { count, confirmed } => {
+                    ui.heading("Empty trash?");
+                    ui.add_space(4.0);
+                    ui.label(match *count {
+                        1 => "This permanently removes 1 snapshot from the trash.".into(),
+                        n => format!("This permanently removes {n} snapshots from the trash."),
+                    });
+                    ui.add_space(4.0);
+                    ui.add_enabled(
+                        !self.pending,
+                        egui::Checkbox::new(confirmed, "I understand this can't be undone"),
+                    );
+                    (
+                        "Empty trash".into(),
+                        confirmed
+                            .then(|| DialogAction::Submit(Organize::DeleteForever { ids: None })),
+                        false,
+                        true,
                     )
                 }
             };
@@ -291,8 +373,14 @@ impl Dialog {
                     let cancel = ui
                         .add_enabled(!self.pending, egui::Button::new("Cancel"))
                         .clicked();
+                    let confirm_enabled = !self.pending && action.is_some();
+                    let button_text = if destructive && confirm_enabled {
+                        egui::RichText::new(button).color(colors.bad)
+                    } else {
+                        egui::RichText::new(button)
+                    };
                     let confirm = ui
-                        .add_enabled(!self.pending && action.is_some(), egui::Button::new(button))
+                        .add_enabled(confirm_enabled, egui::Button::new(button_text))
                         .clicked();
                     if self.pending {
                         ui.spinner();
@@ -304,7 +392,7 @@ impl Dialog {
                 ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
             if cancel {
                 Some(DialogResponse::Cancel)
-            } else if !self.pending && (confirm || enter) {
+            } else if !self.pending && (confirm || (allow_enter && enter)) {
                 action.map(DialogResponse::Confirm)
             } else {
                 None
@@ -433,6 +521,9 @@ impl SaveUiApp {
                 quick_after,
                 message,
             }) => {
+                if let Some(id) = &deleted_quick_slot {
+                    self.trash_state.mark_deleted_quick_slot(id);
+                }
                 let today = Local::now().date_naive();
                 let spec = build_delete_toast(
                     game,
@@ -453,6 +544,8 @@ impl SaveUiApp {
                 restore_quick_slot,
                 message,
             }) => {
+                self.trash_state
+                    .clear_ids(restored.iter().map(|snapshot| snapshot.id.as_str()));
                 let count = restored.len();
                 if let Some(quick_id) = restore_quick_slot {
                     let today = Local::now().date_naive();
@@ -775,6 +868,63 @@ mod tests {
         frame(&ctx, &mut dialog, vec![pointer(true)]);
         assert!(matches!(
             frame(&ctx, &mut dialog, vec![pointer(false)]),
+            Some(DialogResponse::Cancel)
+        ));
+    }
+
+    #[test]
+    fn delete_forever_dialog_waits_for_its_snapshot_and_never_confirms_on_enter() {
+        let mut dialog = Dialog::delete_forever("ds3/a".into(), "Quicksave · 12:00".into());
+        let mine = Organize::DeleteForever {
+            ids: Some(vec!["ds3/a".into()]),
+        };
+        let other = Organize::DeleteForever {
+            ids: Some(vec!["ds3/b".into()]),
+        };
+        let all = Organize::DeleteForever { ids: None };
+        assert!(!dialog.waits_for(&mine));
+        dialog.pending = true;
+        assert!(dialog.waits_for(&mine));
+        assert!(!dialog.waits_for(&other));
+        assert!(!dialog.waits_for(&all));
+
+        let ctx = egui::Context::default();
+        let mut dialog = Dialog::delete_forever("ds3/a".into(), "Quicksave · 12:00".into());
+        frame(&ctx, &mut dialog, vec![]);
+        // Enter never confirms, even if the checkbox is ticked.
+        assert!(frame(&ctx, &mut dialog, vec![key(egui::Key::Enter)]).is_none());
+        if let DialogKind::DeleteForever { confirmed, .. } = &mut dialog.kind {
+            *confirmed = true;
+        }
+        assert!(frame(&ctx, &mut dialog, vec![key(egui::Key::Enter)]).is_none());
+        assert!(matches!(
+            frame(&ctx, &mut dialog, vec![key(egui::Key::Escape)]),
+            Some(DialogResponse::Cancel)
+        ));
+    }
+
+    #[test]
+    fn empty_trash_dialog_waits_for_empty_and_never_confirms_on_enter() {
+        let mut dialog = Dialog::empty_trash(3);
+        let empty = Organize::DeleteForever { ids: None };
+        let single = Organize::DeleteForever {
+            ids: Some(vec!["ds3/a".into()]),
+        };
+        assert!(!dialog.waits_for(&empty));
+        dialog.pending = true;
+        assert!(dialog.waits_for(&empty));
+        assert!(!dialog.waits_for(&single));
+
+        let ctx = egui::Context::default();
+        let mut dialog = Dialog::empty_trash(3);
+        frame(&ctx, &mut dialog, vec![]);
+        assert!(frame(&ctx, &mut dialog, vec![key(egui::Key::Enter)]).is_none());
+        if let DialogKind::EmptyTrash { confirmed, .. } = &mut dialog.kind {
+            *confirmed = true;
+        }
+        assert!(frame(&ctx, &mut dialog, vec![key(egui::Key::Enter)]).is_none());
+        assert!(matches!(
+            frame(&ctx, &mut dialog, vec![key(egui::Key::Escape)]),
             Some(DialogResponse::Cancel)
         ));
     }

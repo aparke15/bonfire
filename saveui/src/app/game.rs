@@ -1,7 +1,7 @@
 //! The game view: header, practice controls and the tabs below.
 
 use super::{
-    FolderView, GameTab, SaveUiApp,
+    GameTab, SaveUiApp,
     checkpoint_card::{self, CardAction, CardInput},
 };
 use crate::{
@@ -31,7 +31,6 @@ impl SaveUiApp {
 
         self.checkpoint_card(ui, &game, &settings, chosen.as_deref());
         ui.add_space(4.0);
-        self.game_controls(ui, &game);
         ui.separator();
         if game.characters {
             ui.horizontal(|ui| {
@@ -224,6 +223,7 @@ impl SaveUiApp {
             hotkeys_enabled: settings.hotkeys_enabled,
             hotkeys_route_to_game,
             hint_dismissed: settings.quickload_hint_dismissed,
+            show_attempt_count: settings.show_attempt_count,
             today: chrono::Local::now().date_naive(),
         });
 
@@ -285,34 +285,6 @@ impl SaveUiApp {
                 }
             }
         }
-    }
-
-    /// Manual backup controls; relocated by #48.
-    fn game_controls(&mut self, ui: &mut egui::Ui, game: &DetectGame) {
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.backup_label)
-                    .hint_text("label (optional)")
-                    .desired_width(180.0),
-            );
-            if ui
-                .add_enabled(!self.jobs.busy(), egui::Button::new("Back up now"))
-                .clicked()
-            {
-                let folder = match &self.folder_view {
-                    FolderView::Folder(name) => Some(name.clone()),
-                    _ => None,
-                };
-                self.jobs.spawn(Job::Backup {
-                    game: game.slug.clone(),
-                    label: self.backup_label.clone(),
-                    folder,
-                });
-            }
-            if let FolderView::Folder(name) = &self.folder_view {
-                ui.label(RichText::new(format!("into \"{name}\"")).weak());
-            }
-        });
     }
 }
 

@@ -27,6 +27,8 @@ pub(super) const ONE_ONLY: &str = "Select just one snapshot for this";
 /// Tooltip of items a selection with an incomplete snapshot can't do.
 pub(super) const SOME_INCOMPLETE: &str =
     "Not available: some of the selected snapshots are incomplete or unreadable";
+/// Tooltip of Reset attempts when the snapshot has no recorded attempts.
+pub(super) const NO_ATTEMPTS: &str = "This snapshot has no attempts to reset";
 
 /// What every row's menu shares.
 #[derive(Debug, Clone, Copy, Default)]
@@ -90,6 +92,7 @@ pub(super) enum Item {
     Restore,
     Rename,
     MoveTo,
+    ResetAttempts,
     CopyCharacter,
     CopyId,
     ShowInFileManager,
@@ -122,6 +125,7 @@ impl Item {
             Self::Restore => "Restore…",
             Self::Rename => "Rename",
             Self::MoveTo => "Move to",
+            Self::ResetAttempts => "Reset attempts",
             Self::CopyCharacter => "Copy a character from this…",
             Self::CopyId => "Copy snapshot ID",
             Self::ShowInFileManager => "Show in file manager",
@@ -137,6 +141,7 @@ impl Item {
             Self::Restore => SnapshotAction::OpenRestore { id },
             Self::Rename => SnapshotAction::StartRename { id },
             Self::MoveTo => return None,
+            Self::ResetAttempts => SnapshotAction::ResetAttempts { id },
             Self::CopyCharacter => SnapshotAction::CopyCharacterFrom { id },
             Self::CopyId => SnapshotAction::CopyId { id },
             Self::ShowInFileManager => SnapshotAction::ShowInFileManager {
@@ -159,7 +164,7 @@ pub(super) enum State {
 
 /// The items, in sections drawn with separators between them.
 pub(super) fn sections(target: &MenuTarget) -> Vec<Vec<Item>> {
-    let mut organize = vec![Item::Rename, Item::MoveTo];
+    let mut organize = vec![Item::Rename, Item::MoveTo, Item::ResetAttempts];
     if target.context.characters {
         organize.push(Item::CopyCharacter);
     }
@@ -187,6 +192,8 @@ pub(super) fn state(target: &MenuTarget, item: Item) -> State {
         State::Disabled(INCOMPLETE)
     } else if item == Item::MakeQuickSlot && target.quick_slot {
         State::Current
+    } else if item == Item::ResetAttempts && target.snapshot.attempts == 0 {
+        State::Disabled(NO_ATTEMPTS)
     } else if item.writes() && target.context.writing {
         State::Disabled(WAIT)
     } else {
@@ -372,11 +379,39 @@ mod tests {
 
     #[test]
     fn a_complete_snapshot_has_every_item_enabled() {
-        let snapshot = snapshot();
+        let snapshot = SnapshotSummary {
+            attempts: 3,
+            ..snapshot()
+        };
         let target = target(&snapshot);
         for item in all_items(&target) {
             assert_eq!(state(&target, item), State::Enabled, "{item:?}");
         }
+    }
+
+    #[test]
+    fn reset_attempts_is_enabled_only_when_attempts_are_positive_and_not_writing() {
+        let zero = snapshot();
+        let mut t0 = target(&zero);
+        assert_eq!(
+            state(&t0, Item::ResetAttempts),
+            State::Disabled(NO_ATTEMPTS)
+        );
+        // Still reports no attempts rather than wait while another write runs.
+        t0.context.writing = true;
+        assert_eq!(
+            state(&t0, Item::ResetAttempts),
+            State::Disabled(NO_ATTEMPTS)
+        );
+
+        let tried = SnapshotSummary {
+            attempts: 5,
+            ..snapshot()
+        };
+        let mut t5 = target(&tried);
+        assert_eq!(state(&t5, Item::ResetAttempts), State::Enabled);
+        t5.context.writing = true;
+        assert_eq!(state(&t5, Item::ResetAttempts), State::Disabled(WAIT));
     }
 
     #[test]
@@ -399,7 +434,12 @@ mod tests {
             sections(&target),
             vec![
                 vec![Item::MakeQuickSlot, Item::Restore],
-                vec![Item::Rename, Item::MoveTo, Item::CopyCharacter],
+                vec![
+                    Item::Rename,
+                    Item::MoveTo,
+                    Item::ResetAttempts,
+                    Item::CopyCharacter,
+                ],
                 vec![Item::CopyId, Item::ShowInFileManager],
                 vec![Item::Delete],
             ]
@@ -431,7 +471,10 @@ mod tests {
 
     #[test]
     fn a_running_write_disables_writing_items() {
-        let snapshot = snapshot();
+        let snapshot = SnapshotSummary {
+            attempts: 2,
+            ..snapshot()
+        };
         let mut target = target(&snapshot);
         target.context.characters = true;
         target.context.writing = true;
@@ -612,6 +655,10 @@ mod tests {
         assert!(matches!(
             Item::CopyId.action(&snapshot),
             Some(SnapshotAction::CopyId { id }) if id == snapshot.id
+        ));
+        assert!(matches!(
+            Item::ResetAttempts.action(&snapshot),
+            Some(SnapshotAction::ResetAttempts { id }) if id == snapshot.id
         ));
         assert!(Item::MoveTo.action(&snapshot).is_none());
     }

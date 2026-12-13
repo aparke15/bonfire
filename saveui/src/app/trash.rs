@@ -1,136 +1,221 @@
-//! The trash: deleted snapshots, restoring them and deleting them for good.
+//! The trash: deleted snapshots on the shared snapshot table, restoring them
+//! and deleting them for good.
 
 use super::{
     SaveUiApp,
-    format::{kind_name, local_time, when},
+    checkpoint_card::marker_for_game,
+    dialogs::Dialog,
+    format::snapshot_name,
+    snapshot_menu::WAIT,
+    snapshot_table::{Sort, TrashAction, TrashTable, TrashTableEvent},
 };
 use crate::{
     jobs::{Job, Organize},
     theme,
 };
 use eframe::egui::{self, RichText};
-use savecore::types::DetectGame;
+use savecore::types::{DetectGame, TrashEntry};
+use std::collections::HashSet;
+
+/// Session-only state for the Trash view.
+#[derive(Debug)]
+pub(super) struct TrashState {
+    /// Current sort in Trash (unsaved; defaults to Deleted, newest first).
+    pub sort: Sort,
+    /// A trashed snapshot to scroll into view after a re-sort.
+    pub reveal: Option<String>,
+    /// Snapshot IDs known to have been the quick slot when deleted in this
+    /// session, shown with a ghost quick-slot marker.
+    pub quick_slots: HashSet<String>,
+}
+
+impl Default for TrashState {
+    fn default() -> Self {
+        Self {
+            sort: Sort::trash_default(),
+            reveal: None,
+            quick_slots: HashSet::new(),
+        }
+    }
+}
+
+impl TrashState {
+    pub(super) fn mark_deleted_quick_slot(&mut self, id: &str) {
+        self.quick_slots.insert(id.to_owned());
+    }
+
+    pub(super) fn clear_ids<'a>(&mut self, ids: impl IntoIterator<Item = &'a str>) {
+        for id in ids {
+            self.quick_slots.remove(id);
+        }
+    }
+
+    /// Drops remembered quick-slot markers for `game` whose snapshots are no
+    /// longer in `entries`, leaving other games' markers alone.
+    pub(super) fn prune_for_game(&mut self, game: &str, entries: &[TrashEntry]) {
+        self.quick_slots.retain(|id| {
+            let belongs_to_game = id.split_once('/').is_some_and(|(slug, _)| slug == game);
+            !belongs_to_game || entries.iter().any(|entry| entry.summary.id == *id)
+        });
+    }
+}
+
+/// The retention note in the Trash toolbar.
+pub(super) fn retention_note(trash_days: Option<u32>) -> Option<String> {
+    match trash_days {
+        Some(0) => Some("Snapshots stay in the Trash until you delete them for good.".to_owned()),
+        Some(1) => Some("Snapshots are deleted for good after 1 day.".to_owned()),
+        Some(days) => Some(format!("Snapshots are deleted for good after {days} days.")),
+        None => None,
+    }
+}
 
 impl SaveUiApp {
     pub(super) fn trash_browser(&mut self, ui: &mut egui::Ui, game: &DetectGame) {
-        let colors = theme::tokens(ui.ctx());
-        let days = self
+        let tokens = theme::tokens(ui.ctx());
+        let trash_days = self
             .core_settings
             .as_ref()
             .map(|settings| settings.retention.trash_days);
-        ui.label(
-            RichText::new(match days {
-                Some(0) => {
-                    "Deleted snapshots stay here until you delete them for good.".to_string()
+        let writing = self.jobs.writing() || self.deps.hub.state.lock().unwrap().busy;
+
+        let mut open_empty_trash = false;
+        egui::Sides::new().shrink_left().show(
+            ui,
+            |ui| {
+                if let Some(note) = retention_note(trash_days) {
+                    ui.add(egui::Label::new(RichText::new(note).color(tokens.dim)).truncate());
                 }
-                Some(days) => format!(
-                    "Deleted snapshots stay here for {days} days, then are deleted for good."
-                ),
-                None => String::new(),
-            })
-            .weak(),
+            },
+            |ui| {
+                let enabled = !self.trash.is_empty() && !writing;
+                let button = ui.add_enabled(enabled, egui::Button::new("Empty trash…"));
+                if button.clicked() {
+                    open_empty_trash = true;
+                }
+                if self.trash.is_empty() {
+                    button.on_disabled_hover_text("The trash is empty");
+                } else if writing {
+                    button.on_disabled_hover_text(WAIT);
+                } else {
+                    button.on_hover_text("Permanently delete every snapshot in the Trash");
+                }
+            },
         );
-        let entries = self.trash.clone();
-        ui.columns(2, |columns| {
-            egui::ScrollArea::vertical()
-                .id_salt("trash")
-                .auto_shrink([false, false])
-                .show(&mut columns[0], |ui| {
-                    if entries.is_empty() {
-                        ui.label("The trash is empty.");
-                    }
-                    for entry in &entries {
-                        let summary = &entry.summary;
-                        let mut text = format!("{}  {}", when(summary), kind_name(summary));
-                        if let Some(label) = &summary.label {
-                            text.push_str(&format!("  “{label}”"));
-                        }
-                        let selected = self.selected_trash.as_deref() == Some(&summary.id);
-                        if ui.selectable_label(selected, text).clicked() {
-                            self.selected_trash = Some(summary.id.clone());
-                            self.confirm_forever = false;
-                        }
-                    }
-                });
-            let ui = &mut columns[1];
-            let selected = self
-                .selected_trash
-                .as_ref()
-                .and_then(|id| entries.iter().find(|entry| &entry.summary.id == id));
-            match selected {
-                Some(entry) => {
-                    let summary = &entry.summary;
-                    ui.strong(when(summary));
-                    ui.label(RichText::new(&summary.id).weak());
-                    ui.label(format!("Kind: {}", kind_name(summary)));
-                    if let Some(folder) = &summary.folder {
-                        ui.label(format!("Folder: {folder}"));
-                    }
-                    if let Some(at) = &entry.trashed_at {
-                        ui.label(format!("Deleted {}", local_time(at)));
-                    }
-                    if let Some(at) = &entry.expires_at {
-                        ui.label(
-                            RichText::new(format!("Deleted for good after {}", local_time(at)))
-                                .weak(),
-                        );
-                    }
-                    if ui.button("Restore from trash").clicked() {
-                        self.jobs.spawn(Job::Organize {
-                            game: game.slug.clone(),
-                            action: Organize::RestoreFromTrash {
-                                ids: vec![summary.id.clone()],
-                                restore_quick_slot: None,
-                            },
-                        });
-                    }
-                    ui.separator();
-                    ui.checkbox(
-                        &mut self.confirm_forever,
-                        "I understand this can't be undone",
-                    );
-                    if ui
-                        .add_enabled(
-                            self.confirm_forever,
-                            egui::Button::new(RichText::new("Delete for good").color(colors.bad)),
-                        )
-                        .clicked()
-                    {
-                        self.confirm_forever = false;
-                        self.jobs.spawn(Job::Organize {
-                            game: game.slug.clone(),
-                            action: Organize::DeleteForever {
-                                ids: Some(vec![summary.id.clone()]),
-                            },
-                        });
+        ui.add_space(4.0);
+
+        let events = TrashTable {
+            entries: &self.trash,
+            sort: self.trash_state.sort,
+            trash_days,
+            ghost_quick_slots: &self.trash_state.quick_slots,
+            marker_icon: marker_for_game(&game.slug),
+            selected: self.selected_trash.as_deref(),
+            reveal: self.trash_state.reveal.as_deref(),
+            writing,
+            keys: !self.modal_open(),
+        }
+        .show(ui);
+        self.trash_state.reveal = None;
+
+        for event in events {
+            match event {
+                TrashTableEvent::Select(id) => self.selected_trash = Some(id),
+                TrashTableEvent::Sort(new_sort) => {
+                    self.trash_state.sort = new_sort;
+                    if let Some(selected) = self.selected_trash.clone() {
+                        self.trash_state.reveal = Some(selected);
+                        ui.ctx().request_repaint();
                     }
                 }
-                None if !entries.is_empty() => {
-                    ui.label("Select a deleted snapshot to restore it.");
-                    ui.add_space(8.0);
-                    ui.checkbox(
-                        &mut self.confirm_forever,
-                        "I understand this can't be undone",
-                    );
-                    if ui
-                        .add_enabled(
-                            self.confirm_forever,
-                            egui::Button::new(
-                                RichText::new(format!("Empty trash ({})", entries.len()))
-                                    .color(colors.bad),
-                            ),
-                        )
-                        .clicked()
-                    {
-                        self.confirm_forever = false;
-                        self.jobs.spawn(Job::Organize {
-                            game: game.slug.clone(),
-                            action: Organize::DeleteForever { ids: None },
-                        });
-                    }
+                TrashTableEvent::Action(TrashAction::Restore { id }) => {
+                    self.jobs.spawn(Job::Organize {
+                        game: game.slug.clone(),
+                        action: Organize::RestoreFromTrash {
+                            ids: vec![id],
+                            restore_quick_slot: None,
+                        },
+                    });
                 }
-                None => {}
+                TrashTableEvent::Action(TrashAction::DeleteForever { id }) => {
+                    let name = self
+                        .trash
+                        .iter()
+                        .find(|entry| entry.summary.id == id)
+                        .map_or_else(|| id.clone(), |entry| snapshot_name(&entry.summary));
+                    self.open_folder_dialog(Dialog::delete_forever(id, name));
+                }
             }
-        });
+        }
+        if open_empty_trash {
+            self.open_folder_dialog(Dialog::empty_trash(self.trash.len()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use savecore::types::{SnapshotIntegrity, SnapshotSummary};
+
+    fn entry(id: &str) -> TrashEntry {
+        TrashEntry {
+            summary: SnapshotSummary {
+                id: id.into(),
+                dir: String::new(),
+                game_slug: id.split('/').next().unwrap_or("ds3").into(),
+                created_at: None,
+                kind: None,
+                label: None,
+                folder: None,
+                location: None,
+                attempts: 0,
+                steam_id64: None,
+                file_count: None,
+                archive_size: None,
+                integrity: SnapshotIntegrity::Unchecked,
+                warnings: Vec::new(),
+            },
+            trashed_at: None,
+            expires_at: None,
+        }
+    }
+
+    #[test]
+    fn retention_note_handles_zero_one_many_and_unloaded() {
+        assert_eq!(retention_note(None), None);
+        assert_eq!(
+            retention_note(Some(0)).as_deref(),
+            Some("Snapshots stay in the Trash until you delete them for good.")
+        );
+        assert_eq!(
+            retention_note(Some(1)).as_deref(),
+            Some("Snapshots are deleted for good after 1 day.")
+        );
+        assert_eq!(
+            retention_note(Some(30)).as_deref(),
+            Some("Snapshots are deleted for good after 30 days.")
+        );
+    }
+
+    #[test]
+    fn trash_state_defaults_to_deleted_newest_first_and_prunes_per_game() {
+        let mut state = TrashState::default();
+        assert_eq!(state.sort, Sort::trash_default());
+
+        state.mark_deleted_quick_slot("ds3/20261210T100000.000Z");
+        state.mark_deleted_quick_slot("ds3/20261211T100000.000Z");
+        state.mark_deleted_quick_slot("er/20261210T100000.000Z");
+
+        // Reloading DS3's trash keeps only DS3 IDs still in trash and leaves ER alone.
+        state.prune_for_game("ds3", &[entry("ds3/20261211T100000.000Z")]);
+        assert!(!state.quick_slots.contains("ds3/20261210T100000.000Z"));
+        assert!(state.quick_slots.contains("ds3/20261211T100000.000Z"));
+        assert!(state.quick_slots.contains("er/20261210T100000.000Z"));
+
+        // Restoring clears the remembered marker so a later non-quick-slot delete won't re-ghost.
+        state.clear_ids(["ds3/20261211T100000.000Z"]);
+        assert!(!state.quick_slots.contains("ds3/20261211T100000.000Z"));
+        assert!(state.quick_slots.contains("er/20261210T100000.000Z"));
     }
 }

@@ -38,6 +38,7 @@ mod settings;
 mod snapshot_menu;
 mod snapshot_table;
 mod snapshots;
+mod toasts;
 mod trash;
 
 pub struct AppDeps {
@@ -151,6 +152,7 @@ pub struct SaveUiApp {
     seen_quick_seq: u64,
     /// Active checkpoint-card flash `(game_slug, landed_at)`.
     card_flash: Option<(String, Instant)>,
+    toasts: toasts::Toasts,
     game_art: crate::game_art::GameArtCache,
     #[cfg(windows)]
     _tray: Option<tray_icon::TrayIcon>,
@@ -225,6 +227,7 @@ impl SaveUiApp {
             seen_changes: 0,
             seen_quick_seq,
             card_flash: None,
+            toasts: toasts::Toasts::default(),
             game_art: crate::game_art::GameArtCache::new(shared_for_art),
             #[cfg(windows)]
             _tray: tray,
@@ -631,44 +634,12 @@ impl SaveUiApp {
                         self.preview = None;
                     }
                 },
-                Done::Label { id, result } => match result {
-                    Ok(_) => {
-                        self.deps
-                            .hub
-                            .log(LogLevel::Info, format!("Label saved for {id}"));
-                        self.reload_snapshots();
-                    }
-                    Err(error) => self.log_error(error),
-                },
+                Done::Label { id, result } => self.finish_label(&id, result),
                 Done::SelectQuick {
                     game,
                     selection,
                     result,
-                } => {
-                    self.quick_change.finish(&game, &selection);
-                    match result {
-                        Ok(quick) => {
-                            if self.selected_game.as_deref() == Some(&game) {
-                                let restores = quick.current.as_ref().map(|id| {
-                                    self.snapshots
-                                        .iter()
-                                        .find(|snapshot| &snapshot.id == id)
-                                        .map_or_else(|| id.clone(), format::snapshot_name)
-                                });
-                                if let Some(restores) = restores {
-                                    self.deps.hub.log(
-                                        LogLevel::Info,
-                                        format!("Quickload now restores {restores}"),
-                                    );
-                                }
-                                self.quick = Some(quick);
-                            }
-                        }
-                        Err(error) => {
-                            self.log_error(format!("couldn't change the quick slot: {error}"))
-                        }
-                    }
-                }
+                } => self.finish_select_quick(&game, &selection, result),
             }
         }
     }
@@ -734,6 +705,7 @@ impl eframe::App for SaveUiApp {
             View::Settings => self.settings_view(ui),
         });
         self.show_folder_dialog(root.ctx());
+        self.show_toasts(root.ctx());
     }
 }
 

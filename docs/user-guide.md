@@ -82,7 +82,7 @@ Right-click a snapshot (which also selects it), click the **⋯** at the end of 
 - **Copy a character from this…** (Elden Ring): opens **Characters** with this snapshot to copy from.
 - **Copy snapshot ID**, for `savectl`.
 - **Show in file manager**: opens the snapshot's folder on disk.
-- **Delete**: moves it to the Trash.
+- **Delete**: moves it straight to the Trash without asking to confirm, with an 8-second **Undo** toast (**Ctrl+Z**).
 
 An incomplete snapshot only offers **Copy snapshot ID**, **Show in file manager** and **Delete**. While a backup, restore or other change is running, items that would change something wait until it finishes.
 
@@ -111,9 +111,11 @@ Filed snapshots are never rotated out, so a quicksave you move into a folder sta
 
 ## Deleting and the trash
 
-**Delete** in a snapshot's menu or details moves it to the game's **Trash**. Choose **Trash** in the navigator, then select the snapshot and choose **Restore from trash** to put it back exactly as it was. Snapshots stay in the trash for 30 days by default. Change the retention under **Settings → Trash**, where 0 keeps them until you empty the trash. **Delete for good** and **Empty trash** remove snapshots sooner, after you tick that you understand it can't be undone.
+**Delete** in a snapshot's menu or details moves it straight to the game's **Trash** without asking for confirmation, and shows a toast with **Undo** for 8 seconds (or press **Ctrl+Z** while the toast is visible). Moving or renaming a snapshot also shows an 8-second **Undo** toast that puts it back in its previous folder or restores its previous label.
 
-Deleting the snapshot quickload would restore makes quickload use the newest quicksave instead.
+To restore a deleted snapshot later, choose **Trash** in the navigator, select the snapshot and choose **Restore from trash** to put it back exactly as it was. Snapshots stay in the trash for 30 days by default. Change the retention under **Settings → Trash**, where 0 keeps them until you empty the trash. **Delete for good** and **Empty trash** remove snapshots sooner, after you tick that you understand it can't be undone.
+
+Deleting the quick slot makes quickload fall back to the newest remaining quicksave, and the toast names what quickload now restores (or says no quick slot is left). Choosing **Undo** restores the snapshot from the Trash and makes it the quick slot again.
 
 ## Moving characters (Elden Ring)
 

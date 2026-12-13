@@ -227,14 +227,18 @@ impl SaveUiApp {
     }
 
     pub(super) fn snapshot_browser(&mut self, ui: &mut egui::Ui, game: &DetectGame) {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            self.backup_button(ui, &game.slug);
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                if self.folder_view == FolderView::Trash {
-                    ui.strong("Trash");
-                } else {
-                    self.snapshot_toolbar(ui);
-                }
+        // `horizontal` keeps the row one line tall; a bare `with_layout` here
+        // spans the whole panel and centres the toolbar halfway down it.
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.backup_button(ui, &game.slug);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if self.folder_view == FolderView::Trash {
+                        ui.strong("Trash");
+                    } else {
+                        self.snapshot_toolbar(ui);
+                    }
+                });
             });
         });
         if self.folder_view == FolderView::Trash {

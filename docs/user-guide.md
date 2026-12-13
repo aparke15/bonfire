@@ -113,7 +113,7 @@ From the command line: `savectl characters elden-ring` lists the slots, and `sav
 
 The defaults are **F5** for quicksave and **F9** for quickload. Change them in **Settings** using names like `F6`, `Ctrl+F9` or `Alt+Shift+KeyQ`.
 
-Hotkeys act on the supported game that's running. If none is running, or several are, they act on the game you marked **Hotkey target**. The hotkey summary at the bottom of the navigator shows which game the keys will act on. Hover over it for registration details.
+Hotkeys act on the supported game that's running. If none is running, or several are, they act on the game you marked **Hotkey target**. The hotkey pill at the left of the status bar shows which game the keys will act on. Hover over it for registration details.
 
 While the app runs it takes these keys for itself, so other programs won't see them. Pick keys your game and other software don't need.
 
@@ -217,7 +217,7 @@ Add `--json` to any command for machine-readable output. The README has the full
 - **"Several save directories exist."** More than one Steam account has saves on this computer. Pick the account in the game's header.
 - **Quickload didn't take.** You were probably past the point where the game writes its save. Quit to the title screen, quickload, then continue.
 - **"The game is running" when restoring.** Quit to the title screen and use quickload. Or tick that the game is at the title screen, or close the game first.
-- **Hotkeys do nothing.** Check the hotkey summary at the bottom of the navigator. If another program already uses the key, pick another in **Settings**. If the game shows **hotkeys blocked**, see [Windows](#windows). On Wayland, see [Linux and Wayland](#linux-and-wayland).
+- **Hotkeys do nothing.** Check the hotkey pill at the left of the status bar. If another program already uses the key, pick another in **Settings**. If the game shows **hotkeys blocked**, see [Windows](#windows). On Wayland, see [Linux and Wayland](#linux-and-wayland).
 - **A save from another Steam account.** The restore preview warns about it. The game may refuse to load a save that belongs to a different account.
 
 Problems and requests: open an issue on the project's GitHub page. Include `saveui.log` and what `savectl detect` and `savectl show-config` print, which you can trim of anything personal.

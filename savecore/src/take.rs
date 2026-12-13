@@ -15,9 +15,13 @@
 //! purging expired trash.
 
 use crate::{
+    archive, characters,
     context::{Context, Game},
     folders, locations, process, quick, resolve, retention,
-    snapshot::{self, FORMAT_VERSION, PAYLOAD_FILE, SnapshotFile, SnapshotKind, SnapshotMetadata},
+    snapshot::{
+        self, FORMAT_VERSION, LocationSource, PAYLOAD_FILE, SnapshotFile, SnapshotKind,
+        SnapshotMetadata,
+    },
     stable::{self, StableFiles},
     store::{Location, LockedSnapshotStore, SnapshotId, SnapshotStore},
     trash,
@@ -44,7 +48,8 @@ pub(crate) struct Details {
     pub notes: Option<String>,
     /// File the snapshot in this folder (created if needed).
     pub folder: Option<String>,
-    /// Optional free-text in-game location.
+    /// Optional free-text in-game location. Without one, the snapshot gets
+    /// the location detected from the save, if any.
     pub location: Option<String>,
 }
 
@@ -187,7 +192,8 @@ impl SaveReading<'_> {
             .as_deref()
             .map(|folder| folders::ensure(store, &slug, folder))
             .transpose()?;
-        let metadata = self.metadata(kind, details, folder, now);
+        let detected = self.detected_location(&details, store);
+        let metadata = self.metadata(kind, details, folder, detected, now);
         let mut result = self.result(false);
         let (id, dir, metadata) = store.create(&slug, now, &self.current.contents, metadata)?;
         result.snapshot_id = Some(id.to_string());
@@ -224,7 +230,8 @@ impl SaveReading<'_> {
             .map(folders::normalize_name)
             .transpose()?;
         let dir = prepare_out_dir(dir)?;
-        let metadata = self.metadata(kind, details, folder, now);
+        let detected = self.detected_location(&details, &self.ctx.snapshots());
+        let metadata = self.metadata(kind, details, folder, detected, now);
         let metadata = snapshot::write(&dir, &self.current.contents, metadata)?;
         let mut result = self.result(false);
         result.snapshot_dir = dir.to_string();
@@ -252,14 +259,50 @@ impl SaveReading<'_> {
         result
     }
 
+    /// The location read from the save, for a game Bonfire can read one
+    /// from, unless the player typed one (which always wins). Best effort:
+    /// `None` on any doubt. `store` holds the game's previous snapshot, which
+    /// tells which character was played.
+    fn detected_location(&self, details: &Details, store: &SnapshotStore<'_>) -> Option<String> {
+        if locations::normalize(details.location.as_deref()).is_some() {
+            return None;
+        }
+        let format = self.game.manifest.characters?;
+        let previous = store
+            .list(Some(&self.game.manifest.slug), Location::Live)
+            .unwrap_or_default()
+            .into_iter()
+            .find_map(|entry| store.load(&entry.id).ok());
+        characters::detect_location(format, self.contents(), |path| {
+            let previous = previous.as_ref()?;
+            let recorded = previous
+                .metadata
+                .files
+                .iter()
+                .find(|file| file.path == path)?;
+            let (_, bytes) = archive::read_entries(&previous.archive_path, &[path])
+                .ok()?
+                .pop()?;
+            (archive::sha256_bytes(&bytes) == recorded.sha256).then_some(bytes)
+        })
+    }
+
     fn metadata(
         &self,
         kind: SnapshotKind,
         details: Details,
         folder: Option<String>,
+        detected: Option<String>,
         now: DateTime<Utc>,
     ) -> SnapshotMetadata {
         let manifest = self.game.manifest;
+        let (location, location_source) = match locations::normalize(details.location.as_deref()) {
+            Some(typed) => (Some(typed), Some(LocationSource::Player)),
+            None => match locations::normalize(detected.as_deref()) {
+                Some(detected) => (Some(detected), Some(LocationSource::Detected)),
+                None => (None, None),
+            },
+        };
         SnapshotMetadata {
             format_version: FORMAT_VERSION,
             game_slug: manifest.slug.clone(),
@@ -269,7 +312,8 @@ impl SaveReading<'_> {
             label: details.label.filter(|label| !label.trim().is_empty()),
             notes: details.notes.filter(|notes| !notes.trim().is_empty()),
             folder,
-            location: locations::normalize(details.location.as_deref()),
+            location,
+            location_source,
             attempts: 0,
             steam_id64: self.source.steam_id64.clone(),
             source_path: self.source.path.clone(),

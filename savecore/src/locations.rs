@@ -6,8 +6,14 @@
 //! sidecar file and do not protect automatic snapshots from retention. Names
 //! are trimmed and compared ignoring letter case for grouping; the first
 //! spelling seen (in creation order) is shown.
+//!
+//! A new snapshot of a game Bonfire can read a location from gets one
+//! detected from the save (see [`crate::characters::detect_location`]),
+//! unless the player typed one. Setting or renaming a location makes it the
+//! player's ([`LocationSource`]).
 
 use crate::{
+    snapshot::LocationSource,
     store::{Location as StoreLocation, LockedSnapshotStore, SnapshotId, SnapshotStore},
     types::{LocationInfo, RenameLocationResult, SetLocationResult, SnapshotSummary},
 };
@@ -104,6 +110,7 @@ pub(crate) fn set(
     for id in &unique {
         let updated = store.update_metadata(id, |metadata| {
             metadata.location = location.clone();
+            metadata.location_source = location.as_ref().map(|_| LocationSource::Player);
         })?;
         snapshots.push(updated.summary);
     }
@@ -179,6 +186,7 @@ pub(crate) fn rename(
         for entry in matches {
             store.update_metadata_in(&entry.id, location, |metadata| {
                 metadata.location = Some(target.clone());
+                metadata.location_source = Some(LocationSource::Player);
             })?;
             updated += 1;
         }
@@ -271,6 +279,7 @@ mod tests {
                 notes: None,
                 folder: None,
                 location: Some(location.into()),
+                location_source: None,
                 attempts: 0,
                 steam_id64: None,
                 source_path: "/saves".into(),

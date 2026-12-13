@@ -534,6 +534,7 @@ mod tests {
             notes: None,
             folder: None,
             location: None,
+            location_source: None,
             attempts: 0,
             steam_id64: None,
             source_path: "/saves".into(),

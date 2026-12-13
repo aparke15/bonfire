@@ -457,6 +457,8 @@ pub(super) struct SnapshotTable<'a> {
     pub columns: &'a [Column],
     pub sort: Sort,
     pub quick: QuickSlotState<'a>,
+    /// The game's quick slot marker glyph.
+    pub marker_icon: Icon,
     pub selected: Option<&'a str>,
     /// A snapshot to scroll into view this frame.
     pub reveal: Option<&'a str>,
@@ -659,7 +661,7 @@ impl SnapshotTable<'_> {
         }
 
         let gutter = Rect::from_x_y_ranges(layout.gutter, rect.y_range());
-        if let Some(action) = marker_gutter(ui, gutter, id, row, tokens) {
+        if let Some(action) = marker_gutter(ui, gutter, id, row, self.marker_icon, tokens) {
             events.push(TableEvent::Action(action));
         }
     }
@@ -706,6 +708,7 @@ fn marker_gutter(
     gutter: Rect,
     row_id: Id,
     row: &Row,
+    icon: Icon,
     tokens: &Tokens,
 ) -> Option<SnapshotAction> {
     let glyph = Rect::from_center_size(gutter.center(), egui::Vec2::splat(MARKER));
@@ -734,7 +737,7 @@ fn marker_gutter(
     };
     response.widget_info(|| WidgetInfo::labeled(Role::Button, clickable, label));
     match row.marker {
-        Marker::QuickSlot => icons::paint(ui.painter(), glyph, Icon::Flame, tokens.accent),
+        Marker::QuickSlot => icons::paint(ui.painter(), glyph, icon, tokens.accent),
         Marker::Pending => Spinner::new()
             .size(MARKER - 2.0)
             .color(tokens.accent)
@@ -743,7 +746,7 @@ fn marker_gutter(
         Marker::Available | Marker::Waiting => {
             if response.hovered() {
                 let faint = tokens.dim.gamma_multiply(0.6);
-                icons::paint(ui.painter(), glyph, Icon::Flame, faint);
+                icons::paint(ui.painter(), glyph, icon, faint);
             }
         }
     }
@@ -1136,6 +1139,7 @@ mod tests {
                         current: Some(current),
                         pending: None,
                     },
+                    marker_icon: Icon::Flame,
                     selected: None,
                     reveal: None,
                 }

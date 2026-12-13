@@ -140,11 +140,17 @@ pub enum CardAction {
     DismissHint,
 }
 
-/// Which marker glyph represents the quick slot for `game_slug`.
-///
-/// Defaults to [`Icon::Flame`] until #53 adds per-game rest-point glyphs.
-pub fn marker_for_game(_game_slug: &str) -> Icon {
-    Icon::Flame
+/// Which marker glyph represents the quick slot for `game_slug`: one that
+/// suggests the game's rest point, or a flame for a game without its own.
+pub fn marker_for_game(game_slug: &str) -> Icon {
+    match game_slug {
+        "ds1r" | "ds2" | "ds2-sotfs" | "ds3" => Icon::Bonfire,
+        "elden-ring" | "nightreign" => Icon::Grace,
+        "sekiro" => Icon::Idol,
+        "lies-of-p" => Icon::Lantern,
+        "ac6" => Icon::Checkpoint,
+        _ => Icon::Flame,
+    }
 }
 
 /// Computes the flash intensity in `0.0..=1.0` for a quick event that landed
@@ -1407,6 +1413,25 @@ mod tests {
 
     fn today() -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 12, 12).unwrap()
+    }
+
+    #[test]
+    fn each_game_has_its_marker_and_others_get_a_flame() {
+        for (slug, marker) in [
+            ("ds1r", Icon::Bonfire),
+            ("ds2", Icon::Bonfire),
+            ("ds2-sotfs", Icon::Bonfire),
+            ("ds3", Icon::Bonfire),
+            ("elden-ring", Icon::Grace),
+            ("nightreign", Icon::Grace),
+            ("sekiro", Icon::Idol),
+            ("lies-of-p", Icon::Lantern),
+            ("ac6", Icon::Checkpoint),
+            ("my-own-game", Icon::Flame),
+            ("", Icon::Flame),
+        ] {
+            assert_eq!(marker_for_game(slug), marker, "{slug}");
+        }
     }
 
     fn local_rfc3339(date: NaiveDate, hour: u32, minute: u32) -> String {

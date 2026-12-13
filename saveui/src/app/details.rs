@@ -2,10 +2,15 @@
 
 use super::{
     SaveUiApp,
+    checkpoint_card::marker_for_game,
     format::{kind_name, when},
     snapshots::SnapshotAction,
 };
-use crate::{jobs::PlanKey, theme};
+use crate::{
+    icons::{self, Tone},
+    jobs::PlanKey,
+    theme,
+};
 use eframe::egui::{self, RichText};
 use savecore::types::{
     ActivityWarning, DetectGame, RestorePlanWarning, SnapshotIntegrity, SnapshotSummary,
@@ -31,6 +36,18 @@ impl SaveUiApp {
         ui.strong(when(summary));
         ui.label(RichText::new(&summary.id).weak());
         ui.label(format!("Kind: {}", kind_name(summary)));
+        if self
+            .quick
+            .as_ref()
+            .is_some_and(|quick| quick.current.as_deref() == Some(summary.id.as_str()))
+        {
+            ui.horizontal(|ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(14.0), egui::Sense::hover());
+                icons::paint_toned(ui, rect, marker_for_game(&game.slug), Tone::Accent);
+                ui.label("Quick slot");
+            });
+        }
         ui.label(match summary.integrity {
             SnapshotIntegrity::Verified => {
                 RichText::new("Archive checksum verified").color(colors.good)

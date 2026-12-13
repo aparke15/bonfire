@@ -83,6 +83,7 @@ struct SettingsSnapshot {
     start_minimized: bool,
     start_on_login: bool,
     show_game_art: bool,
+    show_attempt_count: bool,
 }
 
 pub(super) struct SettingsForm {
@@ -133,6 +134,7 @@ impl SettingsForm {
                 start_minimized: false,
                 start_on_login: false,
                 show_game_art: true,
+                show_attempt_count: true,
             },
             section: SettingsSection::default(),
             recording: None,
@@ -157,6 +159,7 @@ impl SettingsForm {
             start_minimized: self.app.start_minimized,
             start_on_login: self.app.start_on_login,
             show_game_art: self.app.show_game_art,
+            show_attempt_count: self.app.show_attempt_count,
         }
     }
 
@@ -189,6 +192,7 @@ impl SettingsForm {
         self.app.start_minimized = self.baseline.start_minimized;
         self.app.start_on_login = self.baseline.start_on_login;
         self.app.show_game_art = self.baseline.show_game_art;
+        self.app.show_attempt_count = self.baseline.show_attempt_count;
         self.recording = None;
         self.confirm_close = None;
         self.error = None;
@@ -958,6 +962,18 @@ impl SaveUiApp {
             )
             .color(colors.dim),
         );
+
+        ui.add_space(14.0);
+        ui.checkbox(&mut form.app.show_attempt_count, "Show attempt count")
+            .on_hover_text("Show the attempt count on the checkpoint card after quickloading.");
+        ui.label(
+            RichText::new(
+                "Shows \"attempt n\" on the checkpoint card. Attempts still appear in the \
+                 snapshot table and details.",
+            )
+            .small()
+            .color(colors.dim),
+        );
     }
 
     fn section_backups(&mut self, ui: &mut egui::Ui, colors: theme::Tokens) {
@@ -1406,10 +1422,12 @@ mod tests {
         form.app.start_minimized = true;
         form.app.start_on_login = true;
         form.app.show_game_art = false;
+        form.app.show_attempt_count = false;
         assert!(form.is_dirty());
         form.revert();
         assert!(!form.is_dirty());
         assert!(form.app.show_game_art);
+        assert!(form.app.show_attempt_count);
     }
 
     #[test]

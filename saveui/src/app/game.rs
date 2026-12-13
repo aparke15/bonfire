@@ -224,6 +224,7 @@ impl SaveUiApp {
             hotkeys_enabled: settings.hotkeys_enabled,
             hotkeys_route_to_game,
             hint_dismissed: settings.quickload_hint_dismissed,
+            show_attempt_count: settings.show_attempt_count,
             today: chrono::Local::now().date_naive(),
         });
 

@@ -52,6 +52,7 @@ pub struct CardInput<'a> {
     pub hotkeys_enabled: bool,
     pub hotkeys_route_to_game: bool,
     pub hint_dismissed: bool,
+    pub show_attempt_count: bool,
     pub today: NaiveDate,
 }
 
@@ -116,8 +117,8 @@ pub struct CheckpointCardModel {
     pub quickload_key: String,
     pub running: bool,
     pub show_hint: bool,
-    /// Reserved slot for #51 (attempt count on the checkpoint card).
-    /// Always `None` until #51 populates it; `None` and `Some(0)` stay hidden.
+    /// Confirmed quickload attempt count for the quick slot, when shown and > 0.
+    /// `None` and `Some(0)` stay hidden.
     pub attempts: Option<u32>,
 }
 
@@ -170,7 +171,8 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
     let quicksaves = quick.map(|q| q.quicksaves.as_slice()).unwrap_or(&[]);
     let pending = input.quick_change_busy;
 
-    let (state, stepper) = if let Some(problem) = quick.and_then(|q| q.problem.as_deref()) {
+    let (state, stepper, attempts) = if let Some(problem) = quick.and_then(|q| q.problem.as_deref())
+    {
         let has_quicksaves = !quicksaves.is_empty();
         let guidance = if has_quicksaves {
             "Click a snapshot's marker to make it the quick slot, or choose Newest to repair it."
@@ -192,10 +194,16 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
                 can_newest: has_quicksaves,
                 busy: pending,
             },
+            None,
         )
     } else if let Some(current_id) = quick.and_then(|q| q.current.as_deref()) {
         let in_list = input.snapshots.iter().find(|s| s.id == current_id);
         let summary = in_list.or_else(|| quicksaves.iter().find(|s| s.id == current_id));
+        let attempts = if input.show_attempt_count {
+            summary.map(|s| s.attempts).filter(|&count| count > 0)
+        } else {
+            None
+        };
         let slot = match summary {
             Some(snapshot) => {
                 let label = snapshot
@@ -225,7 +233,7 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
         };
 
         let stepper = build_stepper(current_id, quicksaves, pending);
-        (CardState::Ready(slot), stepper)
+        (CardState::Ready(slot), stepper, attempts)
     } else {
         let detail = if input.hotkeys_enabled && !input.quicksave_key.trim().is_empty() {
             format!("Press {} in game to make one.", input.quicksave_key.trim())
@@ -244,6 +252,7 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
                 can_newest: !quicksaves.is_empty(),
                 busy: pending,
             },
+            None,
         )
     };
 
@@ -266,7 +275,7 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
         quickload_key: input.quickload_key.trim().to_string(),
         running: input.running,
         show_hint: input.running && !input.hint_dismissed,
-        attempts: None,
+        attempts,
     }
 }
 
@@ -887,7 +896,6 @@ fn draw_meta(ui: &mut Ui, model: &CheckpointCardModel, tokens: &Tokens) {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.add(egui::Label::new(RichText::new(&slot.meta).color(tokens.dim)).wrap());
-                // Slot for #51 (attempt count on the checkpoint card).
                 if let Some(attempts) = model.attempts.filter(|&count| count > 0) {
                     ui.label(RichText::new(format!("· attempt {attempts}")).color(tokens.dim));
                 }
@@ -1305,12 +1313,15 @@ pub fn preview_models(today: NaiveDate) -> Vec<(&'static str, CheckpointCardMode
             None,
             None,
         ),
-        make(
-            "elden-ring/20261212T142100.000Z",
-            SnapshotKind::Quick,
-            Some("Margit, fog gate"),
-            Some("Bosses"),
-        ),
+        SnapshotSummary {
+            attempts: 18,
+            ..make(
+                "elden-ring/20261212T142100.000Z",
+                SnapshotKind::Quick,
+                Some("Margit, fog gate"),
+                Some("Bosses"),
+            )
+        },
         make(
             "elden-ring/20261212T141500.000Z",
             SnapshotKind::Quick,
@@ -1361,6 +1372,7 @@ pub fn preview_models(today: NaiveDate) -> Vec<(&'static str, CheckpointCardMode
         hotkeys_enabled: true,
         hotkeys_route_to_game: true,
         hint_dismissed: false,
+        show_attempt_count: true,
         today,
     };
 
@@ -1486,6 +1498,7 @@ mod tests {
             hotkeys_enabled: true,
             hotkeys_route_to_game: true,
             hint_dismissed: false,
+            show_attempt_count: true,
             today: today(),
         }
     }
@@ -1825,6 +1838,57 @@ mod tests {
 
         input.hint_dismissed = true;
         assert!(!build_model(&input).show_hint);
+    }
+
+    #[test]
+    fn attempts_show_for_positive_counts_and_respect_the_setting() {
+        let mut s = snap(
+            "elden-ring/20261212T142100.000Z",
+            Some(SnapshotKind::Quick),
+            Some("Margit, fog gate"),
+            None,
+            None,
+        );
+        let make_quick = |snapshot: &SnapshotSummary| QuickSlotsResult {
+            game_slug: "elden-ring".into(),
+            current: Some(snapshot.id.clone()),
+            problem: None,
+            quicksaves: vec![snapshot.clone()],
+        };
+
+        // Hidden at 0 even when the setting is on.
+        let quick0 = make_quick(&s);
+        assert_eq!(
+            build_model(&base_input(Some(&quick0), &[s.clone()])).attempts,
+            None
+        );
+
+        // Shown at 1 and higher when the setting is on.
+        s.attempts = 1;
+        let quick1 = make_quick(&s);
+        assert_eq!(
+            build_model(&base_input(Some(&quick1), &[s.clone()])).attempts,
+            Some(1)
+        );
+
+        s.attempts = 18;
+        let quick18 = make_quick(&s);
+        assert_eq!(
+            build_model(&base_input(Some(&quick18), &[s.clone()])).attempts,
+            Some(18)
+        );
+
+        // Falls back to the quick slots list if snapshots haven't loaded it yet.
+        assert_eq!(
+            build_model(&base_input(Some(&quick18), &[])).attempts,
+            Some(18)
+        );
+
+        // Hidden when the Settings switch is off.
+        let snapshots = [s];
+        let mut hidden = base_input(Some(&quick18), &snapshots);
+        hidden.show_attempt_count = false;
+        assert_eq!(build_model(&hidden).attempts, None);
     }
 
     #[test]

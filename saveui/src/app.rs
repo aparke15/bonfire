@@ -411,6 +411,25 @@ impl SaveUiApp {
         }
     }
 
+    pub(super) fn apply_attempts_update(&mut self, id: &str, attempts: u32) {
+        if let Some(snapshot) = self.snapshots.iter_mut().find(|s| s.id == id) {
+            snapshot.attempts = attempts;
+        }
+        if let Some(quick) = &mut self.quick
+            && let Some(snapshot) = quick.quicksaves.iter_mut().find(|s| s.id == id)
+        {
+            snapshot.attempts = attempts;
+        }
+        if let Some(details) = &mut self.details
+            && details.snapshot.id == id
+        {
+            details.snapshot.attempts = attempts;
+            if let Some(metadata) = &mut details.metadata {
+                metadata.attempts = attempts;
+            }
+        }
+    }
+
     /// Changes app settings in `config.toml` and tells the hub.
     fn update_app_settings(&mut self, change: impl FnOnce(&mut AppSettings)) {
         let result = (|| -> anyhow::Result<()> {
@@ -637,6 +656,7 @@ impl SaveUiApp {
                 } => self.finish_plan(key, request, result),
                 Done::Restore { key, result } => self.finish_restore(key, result),
                 Done::Label { id, result } => self.finish_label(&id, result),
+                Done::SetAttempts { id, result } => self.finish_set_attempts(&id, result),
                 Done::SelectQuick {
                     game,
                     selection,
@@ -670,6 +690,11 @@ impl eframe::App for SaveUiApp {
             && event.seq != self.seen_quick_seq
         {
             self.seen_quick_seq = event.seq;
+            if self.selected_game.as_deref() == Some(event.game.as_str())
+                && let Some((snapshot_id, attempts)) = event.quickload_attempts
+            {
+                self.apply_attempts_update(&snapshot_id, attempts);
+            }
             if event.at.elapsed() < checkpoint_card::FLASH_DURATION {
                 self.card_flash = Some((event.game, event.at));
             }

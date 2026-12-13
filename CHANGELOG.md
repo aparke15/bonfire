@@ -5,6 +5,7 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 ## [Unreleased]
 
 ### Added
+- Attempt counts on snapshots: each successful quickload increments `attempts` in the restored snapshot's metadata (surviving restarts, switching the quick slot, and Trash round trips), with a core operation to set or reset the count and display in `savectl` (`quickload`, `show-snapshot`, `list-snapshots`, `quick`).
 - Steam library hero art behind the checkpoint card, using only images your Steam client has already cached on disk (including custom grid heroes) under a theme-matched scrim. Toggle **Show game art** under **Settings → Appearance** (on by default).
 - A menu for each snapshot: right-click it, click its **⋯**, or press Shift+F10 / the Menu key on the selected one. It has **Make quick slot**, **Restore…**, **Rename**, **Move to** (including **New folder…**, which creates a folder and moves the snapshot into it), **Copy a character from this…** for games with Characters, **Copy snapshot ID**, **Show in file manager** and **Delete**. Incomplete snapshots offer only Copy snapshot ID, Show in file manager and Delete, and items that change something wait while another change is running.
 

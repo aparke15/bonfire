@@ -515,6 +515,7 @@ mod tests {
             label: None,
             notes: None,
             folder: None,
+            attempts: 0,
             steam_id64: None,
             source_path: "/saves".into(),
             files: Vec::new(),

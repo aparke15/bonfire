@@ -11,7 +11,7 @@ use crate::{
     jobs::PlanKey,
     theme,
 };
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, RichText, text::CCursorRange};
 use savecore::types::{
     ActivityWarning, DetectGame, RestorePlanWarning, SnapshotIntegrity, SnapshotSummary,
 };
@@ -78,11 +78,18 @@ impl SaveUiApp {
             ui.colored_label(colors.warn, format!("{warning:?}"));
         }
         ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.label_edit)
-                    .hint_text("label")
-                    .desired_width(160.0),
-            );
+            let mut edit = egui::TextEdit::singleline(&mut self.label_edit)
+                .hint_text("label")
+                .desired_width(160.0)
+                .show(ui);
+            // Rename from the snapshot menu: the label, selected.
+            if std::mem::take(&mut self.focus_label) {
+                edit.response.response.request_focus();
+                edit.state
+                    .cursor
+                    .set_char_range(Some(CCursorRange::select_all_str(&self.label_edit)));
+                edit.state.store(ui.ctx(), edit.response.response.id);
+            }
             if ui.button("Save label").clicked() {
                 actions.push(SnapshotAction::Rename {
                     id: summary.id.clone(),

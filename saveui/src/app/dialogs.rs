@@ -25,6 +25,8 @@ enum FolderDialog {
         from: Option<String>,
         draft: String,
         focus_name: bool,
+        /// From **Move to ▸ New folder…**: move this snapshot into the folder.
+        snapshot: Option<String>,
     },
     Remove(String),
 }
@@ -131,6 +133,27 @@ fn validate_name(draft: &str, from: Option<&str>, folders: &[FolderInfo]) -> Val
     validation
 }
 
+/// A new folder's name for moving snapshot `id` into it. An existing folder
+/// isn't opened: the snapshot moves there.
+fn validate_move(draft: &str, id: &str, folders: &[FolderInfo]) -> Validation {
+    let mut validation = validate_name(draft, None, folders);
+    let into = |folder| {
+        DialogAction::Submit(Organize::Move {
+            id: id.to_owned(),
+            folder: Some(folder),
+        })
+    };
+    validation.action = match validation.action {
+        Some(DialogAction::Open(folder)) => {
+            validation.button = format!("Move to \"{folder}\"");
+            Some(into(folder))
+        }
+        Some(DialogAction::Submit(Organize::CreateFolder { name })) => Some(into(name)),
+        other => other,
+    };
+    validation
+}
+
 impl Dialog {
     pub(super) fn name(from: Option<String>) -> Self {
         let draft = from.clone().unwrap_or_default();
@@ -138,7 +161,33 @@ impl Dialog {
             from,
             draft,
             focus_name: true,
+            snapshot: None,
         })
+    }
+
+    /// A new folder that snapshot `id` moves into.
+    pub(super) fn new_folder_for(id: String) -> Self {
+        Self::new(FolderDialog::Name {
+            from: None,
+            draft: String::new(),
+            focus_name: true,
+            snapshot: Some(id),
+        })
+    }
+
+    /// Whether this dialog is waiting for `action` to finish.
+    fn waits_for(&self, action: &Organize) -> bool {
+        let moves = match (&self.folder, action) {
+            (
+                FolderDialog::Name {
+                    snapshot: Some(snapshot),
+                    ..
+                },
+                Organize::Move { id, .. },
+            ) => snapshot == id,
+            _ => false,
+        };
+        self.pending && (action.changes_folders() || moves)
     }
 
     pub(super) fn remove(name: String) -> Self {
@@ -162,9 +211,12 @@ impl Dialog {
                     from,
                     draft,
                     focus_name,
+                    snapshot,
                 } => {
                     ui.heading(if from.is_some() {
                         "Rename folder"
+                    } else if snapshot.is_some() {
+                        "New folder for 1 snapshot"
                     } else {
                         "New folder"
                     });
@@ -194,7 +246,10 @@ impl Dialog {
                     if response.changed() {
                         self.error = None;
                     }
-                    let validation = validate_name(draft, from.as_deref(), folders);
+                    let validation = match snapshot {
+                        Some(id) => validate_move(draft, id, folders),
+                        None => validate_name(draft, from.as_deref(), folders),
+                    };
                     if let Some(message) = validation.message {
                         message.show(ui, colors);
                     }
@@ -324,12 +379,21 @@ impl SaveUiApp {
                 }
                 message
             }
-            Ok(Organized::Snapshot(message)) => message,
+            Ok(Organized::Snapshot(message)) => {
+                if same_game
+                    && self
+                        .dialog
+                        .as_ref()
+                        .is_some_and(|dialog| dialog.waits_for(action))
+                {
+                    self.dialog = None;
+                }
+                message
+            }
             Err(error) => {
                 if same_game
-                    && action.changes_folders()
                     && let Some(dialog) = &mut self.dialog
-                    && dialog.pending
+                    && dialog.waits_for(action)
                 {
                     dialog.pending = false;
                     dialog.error = Some(error.clone());
@@ -418,6 +482,51 @@ mod tests {
             Some(Message::Hint("\"Bosses\" already exists".into()))
         );
         assert!(matches!(validation.action, Some(DialogAction::Open(name)) if name == "Bosses"));
+    }
+
+    #[test]
+    fn new_folder_for_a_snapshot_moves_it_there() {
+        let id = "ds3/20000101T000000.000Z";
+        let created = validate_move(" Any% ", id, &[bosses()]);
+        assert_eq!(created.button, "Create");
+        assert!(matches!(
+            created.action,
+            Some(DialogAction::Submit(Organize::Move { id: moved, folder: Some(folder) }))
+                if moved == id && folder == "Any%"
+        ));
+
+        let existing = validate_move("bosses", id, &[bosses()]);
+        assert_eq!(existing.button, "Move to \"Bosses\"");
+        assert_eq!(
+            existing.message,
+            Some(Message::Hint("\"Bosses\" already exists".into()))
+        );
+        assert!(matches!(
+            existing.action,
+            Some(DialogAction::Submit(Organize::Move { id: moved, folder: Some(folder) }))
+                if moved == id && folder == "Bosses"
+        ));
+
+        assert!(validate_move("a/b", id, &[]).action.is_none());
+        assert!(validate_move("", id, &[]).action.is_none());
+    }
+
+    #[test]
+    fn a_new_folder_dialog_waits_only_for_its_own_move() {
+        let mut dialog = Dialog::new_folder_for("ds3/a".into());
+        let mine = Organize::Move {
+            id: "ds3/a".into(),
+            folder: Some("Bosses".into()),
+        };
+        let other = Organize::Move {
+            id: "ds3/b".into(),
+            folder: Some("Bosses".into()),
+        };
+        assert!(!dialog.waits_for(&mine));
+        dialog.pending = true;
+        assert!(dialog.waits_for(&mine));
+        assert!(!dialog.waits_for(&other));
+        assert!(!Dialog::name(None).waits_for(&mine));
     }
 
     #[test]

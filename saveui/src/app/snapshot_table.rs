@@ -9,9 +9,12 @@
 //!   for the one dispatcher; selection is separate.
 //! - [`QuickSlotChange`]: the quick slot change in flight. The marker only
 //!   moves when the core confirms it.
+//! - Each row's menu ([`snapshot_menu`]), opened by right-click, the hover
+//!   `⋯`, or Shift+F10 / the Menu key on the selected row.
 
 use super::{
     format::{kind_name, kind_title, when as absolute_when},
+    snapshot_menu::{MenuContext, MenuTarget, snapshot_menu},
     snapshots::SnapshotAction,
 };
 use crate::{
@@ -20,7 +23,8 @@ use crate::{
 };
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, Utc};
 use eframe::egui::{
-    self, Align2, Color32, Id, Rangef, Rect, Role, Sense, Spinner, Ui, WidgetInfo, pos2,
+    self, Align2, Color32, Id, Popup, PopupAnchor, Rangef, Rect, RectAlign, Role, Sense,
+    SetOpenCommand, Spinner, Ui, WidgetInfo, pos2,
     text::{LayoutJob, TextWrapping},
     vec2,
 };
@@ -37,6 +41,8 @@ const MARKER: f32 = 14.0;
 const ACCENT_BAR: f32 = 2.0;
 /// Space between columns.
 const GAP: f32 = 8.0;
+/// The hover `⋯` at the right end of a row.
+const MORE_BUTTON: f32 = 22.0;
 /// Columns are dropped (see [`Column::drop_order`]) rather than squeezing the
 /// label below this.
 const MIN_LABEL: f32 = 140.0;
@@ -462,6 +468,18 @@ pub(super) struct SnapshotTable<'a> {
     pub selected: Option<&'a str>,
     /// A snapshot to scroll into view this frame.
     pub reveal: Option<&'a str>,
+    /// What every row's menu shares.
+    pub menu: MenuContext<'a>,
+    /// The table may take keys: no dialog is open.
+    pub keys: bool,
+}
+
+/// Whether Shift+F10 or the Menu key asks for the selected row's menu.
+fn menu_key_pressed(ui: &Ui) -> bool {
+    ui.input_mut(|input| {
+        input.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)
+            || input.consume_key(egui::Modifiers::NONE, egui::Key::Menu)
+    })
 }
 
 impl SnapshotTable<'_> {
@@ -477,6 +495,17 @@ impl SnapshotTable<'_> {
             .collect();
         let separate = self.sort.separates_days();
         let lines = lines(&days, separate);
+
+        // The selected row's menu from the keyboard, scrolled into view.
+        let keyboard_menu = self
+            .selected
+            .filter(|_| self.keys && !ui.ctx().text_edit_focused() && !Popup::is_any_open(ui.ctx()))
+            .and_then(|selected| {
+                lines.iter().position(
+                    |line| matches!(*line, Line::Row(row) if rows[row].snapshot.id == selected),
+                )
+            })
+            .filter(|_| menu_key_pressed(ui));
 
         let width = ui.available_width();
         let left = ui.max_rect().left();
@@ -498,11 +527,12 @@ impl SnapshotTable<'_> {
                 let x = ui.max_rect().x_range();
                 // The scroll bar can take some of the width the header had.
                 let layout = Layout::new(self.columns, x);
-                if let Some(reveal) = self.reveal
-                    && let Some(index) = lines.iter().position(
+                let reveal = self.reveal.and_then(|reveal| {
+                    lines.iter().position(
                         |line| matches!(*line, Line::Row(row) if rows[row].snapshot.id == reveal),
                     )
-                {
+                });
+                if let Some(index) = reveal.or(keyboard_menu) {
                     let y = top + index as f32 * ROW_HEIGHT;
                     ui.scroll_to_rect(
                         Rect::from_x_y_ranges(x, y..=y + ROW_HEIGHT),
@@ -511,7 +541,11 @@ impl SnapshotTable<'_> {
                 }
                 let first = (viewport.min.y / ROW_HEIGHT).floor().max(0.0) as usize;
                 let last = ((viewport.max.y / ROW_HEIGHT).ceil() as usize + 1).min(lines.len());
-                for (index, line) in lines.iter().enumerate().take(last).skip(first) {
+                // A row whose menu the keyboard opens is drawn even while it
+                // scrolls into view, so the menu stays open.
+                let offscreen = keyboard_menu.filter(|index| !(first..last).contains(index));
+                for index in (first..last).chain(offscreen) {
+                    let line = &lines[index];
                     let y = top + index as f32 * ROW_HEIGHT;
                     let rect = Rect::from_x_y_ranges(x, y..=y + ROW_HEIGHT);
                     match *line {
@@ -524,6 +558,7 @@ impl SnapshotTable<'_> {
                             local(&rows[row]),
                             now,
                             separate,
+                            keyboard_menu == Some(index),
                             &tokens,
                             &mut events,
                         ),
@@ -589,6 +624,7 @@ impl SnapshotTable<'_> {
         at: Option<NaiveDateTime>,
         now: NaiveDateTime,
         under_separator: bool,
+        open_menu: bool,
         tokens: &Tokens,
         events: &mut Vec<TableEvent>,
     ) {
@@ -625,8 +661,18 @@ impl SnapshotTable<'_> {
             ui.painter().rect_filled(bar, 0.0, tokens.accent);
         }
 
+        let menu = id.with("menu");
+        let menu_open = Popup::is_id_open(ui.ctx(), menu);
+        let more_rect = Rect::from_center_size(
+            pos2(rect.right() - MORE_BUTTON / 2.0 - 2.0, rect.center().y),
+            vec2(MORE_BUTTON, ROW_HEIGHT - 6.0),
+        );
+        let show_more = menu_open || ui.rect_contains_pointer(rect);
+
         let mut tooltip = None;
-        let pointer = response.hover_pos();
+        let pointer = response
+            .hover_pos()
+            .filter(|pointer| !(show_more && more_rect.contains(*pointer)));
         for &(column, x) in &layout.cells {
             let cell = Rect::from_x_y_ranges(x, rect.y_range());
             let (text, full, color) = match column {
@@ -653,17 +699,64 @@ impl SnapshotTable<'_> {
                 tooltip = full;
             }
         }
-        if response.clicked() {
+        // Right-click selects the row, then opens its menu.
+        if response.clicked() || response.secondary_clicked() {
             events.push(TableEvent::Select(snapshot.id.clone()));
-        }
-        if let Some(tooltip) = tooltip {
-            response.on_hover_text_at_pointer(tooltip);
         }
 
         let gutter = Rect::from_x_y_ranges(layout.gutter, rect.y_range());
         if let Some(action) = marker_gutter(ui, gutter, id, row, self.marker_icon, tokens) {
             events.push(TableEvent::Action(action));
         }
+
+        let more_clicked =
+            show_more && more_button(ui, more_rect, id, selected, menu_open, tokens).clicked();
+        if open_menu {
+            // Arrow keys move from the row into its menu.
+            response.request_focus();
+        }
+        let target = MenuTarget {
+            snapshot,
+            quick_slot: row.marker == Marker::QuickSlot,
+            context: self.menu,
+        };
+        if let Some(action) = self.row_menu(&response, menu, open_menu, more_clicked, &target) {
+            events.push(TableEvent::Action(action));
+        }
+        if let Some(tooltip) = tooltip {
+            response.on_hover_text_at_pointer(tooltip);
+        }
+    }
+
+    /// The row's menu: at the pointer when right-clicked, otherwise under the
+    /// row, lined up with its `⋯`.
+    fn row_menu(
+        &self,
+        row: &egui::Response,
+        menu: Id,
+        open_menu: bool,
+        more_clicked: bool,
+        target: &MenuTarget,
+    ) -> Option<SnapshotAction> {
+        let open = if row.secondary_clicked() || open_menu {
+            Some(SetOpenCommand::Bool(true))
+        } else if more_clicked {
+            Some(SetOpenCommand::Toggle)
+        } else {
+            None
+        };
+        let at_pointer = row.secondary_clicked()
+            || (open.is_none() && Popup::position_of_id(&row.ctx, menu).is_some());
+        let popup = Popup::menu(row).id(menu).open_memory(open);
+        let popup = if at_pointer {
+            popup.anchor(PopupAnchor::PointerFixed)
+        } else {
+            popup.align(RectAlign::BOTTOM_END)
+        };
+        popup
+            .accessible_name("Snapshot actions")
+            .show(|ui| snapshot_menu(ui, target))
+            .and_then(|shown| shown.inner)
     }
 }
 
@@ -699,6 +792,39 @@ fn cell_text(ui: &Ui, cell: Rect, text: &str, color: Color32, right: bool) -> bo
         .min;
     ui.painter().galley(pos, galley, color);
     elided
+}
+
+/// The `⋯` that opens a row's menu, shown while the row is hovered or its
+/// menu is open.
+fn more_button(
+    ui: &Ui,
+    rect: Rect,
+    row_id: Id,
+    selected: bool,
+    menu_open: bool,
+    tokens: &Tokens,
+) -> egui::Response {
+    let response = ui.interact(rect, row_id.with("more"), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Snapshot actions"));
+    // Covers the cell text underneath.
+    let fill = if selected {
+        tokens.surfaces.selection
+    } else {
+        tokens.surfaces.panel
+    };
+    ui.painter().rect_filled(rect, 4.0, fill);
+    if response.hovered() || menu_open {
+        ui.painter()
+            .rect_stroke(rect, 4.0, (1.0, tokens.line), egui::StrokeKind::Inside);
+    }
+    let color = if response.hovered() || menu_open {
+        tokens.ink
+    } else {
+        tokens.dim
+    };
+    let glyph = Rect::from_center_size(rect.center(), egui::Vec2::splat(MARKER));
+    icons::paint(ui.painter(), glyph, Icon::More, color);
+    response.on_hover_text("Snapshot actions")
 }
 
 /// The marker or warning glyph in a row's gutter. Clicking an available
@@ -1120,6 +1246,23 @@ mod tests {
         pixels_per_point: f32,
         pos: egui::Pos2,
     ) -> Vec<TableEvent> {
+        click_with(
+            snapshots,
+            current,
+            pixels_per_point,
+            pos,
+            egui::PointerButton::Primary,
+        )
+    }
+
+    /// Clicks `button` at `pos` and returns what the table reported.
+    fn click_with(
+        snapshots: &[SnapshotSummary],
+        current: &str,
+        pixels_per_point: f32,
+        pos: egui::Pos2,
+        button: egui::PointerButton,
+    ) -> Vec<TableEvent> {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(pixels_per_point);
         let columns = columns(true);
@@ -1142,6 +1285,8 @@ mod tests {
                     marker_icon: Icon::Flame,
                     selected: None,
                     reveal: None,
+                    menu: MenuContext::default(),
+                    keys: true,
                 }
                 .show(ui);
             });
@@ -1150,7 +1295,7 @@ mod tests {
         };
         let button = |pressed| egui::Event::PointerButton {
             pos,
-            button: egui::PointerButton::Primary,
+            button,
             pressed,
             modifiers: Default::default(),
         };
@@ -1204,5 +1349,22 @@ mod tests {
                 "at {pixels_per_point}"
             );
         }
+    }
+
+    #[test]
+    fn a_right_click_selects_the_row() {
+        let newer = quick("20261210T120001.000Z");
+        let older = quick("20261210T120000.000Z");
+        let snapshots = [older.clone(), newer.clone()];
+        let row_y =
+            HEADER_HEIGHT + egui::Style::default().spacing.item_spacing.y + ROW_HEIGHT * 1.5;
+        let events = click_with(
+            &snapshots,
+            &older.id,
+            1.0,
+            pos2(200.0, row_y),
+            egui::PointerButton::Secondary,
+        );
+        assert!(matches!(events.as_slice(), [TableEvent::Select(id)] if *id == newer.id));
     }
 }

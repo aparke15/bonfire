@@ -63,6 +63,21 @@ The checkpoint card at the top of the game view shows what **Quickload** will re
 
 Quicksaves rotate: the app keeps the last 10 per game by default. Use **Older**, **Newer** and **Newest** on the checkpoint card to step the quick slot through your quicksaves in time order, or click the space to the left of any snapshot in the list (including manual snapshots) to make it the quick slot until you quicksave again. A small marker in the game's own style marks the current quick slot: a flame on a coiled stem (Dark Souls), a point of light (Elden Ring, Nightreign), a carved idol (Sekiro), a lantern (Lies of P), a diamond (Armored Core VI) or a plain flame for any other game.
 
+### The snapshot menu
+
+Right-click a snapshot (which also selects it), click the **⋯** at the end of its row, or press **Shift+F10** or the **Menu** key on the selected snapshot to open its menu:
+
+- **Make quick slot**: quickload restores this snapshot until you quicksave again. On the current quick slot it reads **Quick slot**, ticked.
+- **Restore…**: selects it and shows the restore preview.
+- **Rename**: edits its label in the details.
+- **Move to**: **Unfiled**, any folder (the current one is ticked), or **New folder…**, which creates a folder and moves the snapshot into it.
+- **Copy a character from this…** (Elden Ring): opens **Characters** with this snapshot to copy from.
+- **Copy snapshot ID**, for `savectl`.
+- **Show in file manager**: opens the snapshot's folder on disk.
+- **Delete**: moves it to the Trash.
+
+An incomplete snapshot only offers **Copy snapshot ID**, **Show in file manager** and **Delete**. While a backup, restore or other change is running, items that would change something wait until it finishes.
+
 Every quickload first keeps the save it replaces as a *safety* snapshot, unless that exact save is already stored. A mistaken quickload is never a lost save.
 
 ## Backups and restores
@@ -81,14 +96,14 @@ Folders group a game's snapshots, for example "Bosses", "Any%" or "Co-op". The *
 
 - Click the folder-plus button beside **Folders** or press **Ctrl+Shift+N**, enter a name, then choose **Create**. If the folder already exists, choose **Open** to go to it.
 - Click a folder to see only its snapshots. **Back up now** while viewing a folder puts the new snapshot into it. **Unfiled** shows snapshots in no folder, and **All snapshots** shows every snapshot outside the Trash.
-- To move a snapshot, select it and pick a folder under **Folder** in its details.
+- To move a snapshot, use **Move to** in its [menu](#the-snapshot-menu), or select it and pick a folder under **Folder** in its details. **Move to ▸ New folder…** creates a folder and moves the snapshot into it in one go.
 - Right-click a folder in the navigator and choose **Rename…** or **Remove…**. If you enter the name of another folder, choose **Merge** to combine them. Removing a folder keeps its snapshots under **Unfiled**.
 
 Filed snapshots are never rotated out, so a quicksave you move into a folder stays.
 
 ## Deleting and the trash
 
-**Delete** in a snapshot's details moves it to the game's **Trash**. Choose **Trash** in the navigator, then select the snapshot and choose **Restore from trash** to put it back exactly as it was. Snapshots stay in the trash for 30 days by default. Change the retention under **Settings → Trash**, where 0 keeps them until you empty the trash. **Delete for good** and **Empty trash** remove snapshots sooner, after you tick that you understand it can't be undone.
+**Delete** in a snapshot's menu or details moves it to the game's **Trash**. Choose **Trash** in the navigator, then select the snapshot and choose **Restore from trash** to put it back exactly as it was. Snapshots stay in the trash for 30 days by default. Change the retention under **Settings → Trash**, where 0 keeps them until you empty the trash. **Delete for good** and **Empty trash** remove snapshots sooner, after you tick that you understand it can't be undone.
 
 Deleting the snapshot quickload would restore makes quickload use the newest quicksave instead.
 
@@ -97,7 +112,7 @@ Deleting the snapshot quickload would restore makes quickload use the newest qui
 Elden Ring keeps up to 10 characters in one save. The **Characters** tab (next to **Snapshots**) copies a character from your save, or from any snapshot, into a slot of your save:
 
 1. Close the game.
-2. Under **Copy from**, pick **Your save (live)** or a snapshot, then the character. If the snapshot has Seamless Co-op saves too, pick the file.
+2. Under **Copy from**, pick **Your save (live)** or a snapshot (or choose **Copy a character from this…** in a snapshot's menu), then the character. If the snapshot has Seamless Co-op saves too, pick the file.
 3. Under **Into your save**, pick a slot. An empty slot is simplest; to overwrite a character, tick **Replace**.
 4. Choose **Copy character**.
 

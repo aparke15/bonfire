@@ -4,6 +4,10 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.1.0-beta.3] - 2026-12-13
+
+A redesigned desktop app: a navigator, a sortable snapshot table with a details panel and snapshot menus, a checkpoint card with attempt counts, toasts with Undo, and snapshot locations, which Elden Ring snapshots now detect.
+
 ### Added
 - Empty views offer next steps for game detection, missing save folders, first quicksaves, empty snapshot folders, filters and Trash.
 - The game header's **⋯** menu opens the game's save or backup folder, copies the save path and lets you choose a Steam account.

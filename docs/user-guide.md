@@ -163,6 +163,7 @@ A location is a free-text place name on a snapshot, such as "Stormveil Castle", 
 - Right-click a location and choose **Rename…** to rename it on every snapshot of the game, the Trash included. If you enter another location's name, choose **Merge** to combine them.
 - Setting or renaming a location shows an 8-second **Undo** toast (**Ctrl+Z**) that puts the old location back.
 - Names ignore letter case and surrounding spaces when grouped, so "stormhill" and "Stormhill" are one location, shown with the first spelling used.
+- **Elden Ring** fills in the location for you: each new snapshot gets the place where the character you're playing is, such as "Stormveil Castle" or "Limgrave". The character is the one whose play time changed since the last snapshot. A place Bonfire doesn't know (or a modded save) gets no location, a location you type always wins, and editing a detected location makes it yours.
 
 Locations don't keep quick, auto or safety snapshots from being rotated out; the dialog says so when it applies. Labels and folders keep them.
 

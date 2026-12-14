@@ -253,18 +253,36 @@ pub fn place_name(slot: &Slot) -> Option<&'static str> {
         .flatten()
 }
 
-/// Where the character being played is (see [`played_slot`] and
-/// [`place_name`]), in the main save file `current`. `previous` is the same
-/// file from the game's previous snapshot, if any. `None` on any doubt: a
-/// file that isn't a readable save, a damaged summary block, no clear
-/// character, or an unknown place.
-pub fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<&'static str> {
-    let current = read(current).ok().filter(|info| info.general_checksum_ok)?;
+/// Where the character being played is (see [`played_slot`]), in the main
+/// save file `current`: its region ([`place_name`]) and the Site of Grace it
+/// last rested at ([`grace::location`]), as "Region — Grace". `previous` is
+/// the same file from the game's previous snapshot, if any.
+///
+/// Each half is dropped on its own doubt: an unknown grace (none found,
+/// several, or one our table doesn't name), or a slot whose data fails its
+/// checksum, leaves the region; an unknown place leaves the grace, whose name
+/// comes from the game's own data. `None` when neither is known, and on any
+/// doubt about the character: a file that isn't a readable save, a damaged
+/// summary block, or no clear character.
+pub fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
+    let info = read(current).ok().filter(|info| info.general_checksum_ok)?;
     let previous = previous
         .and_then(|previous| read(previous).ok())
         .filter(|info| info.general_checksum_ok);
-    let slot = played_slot(&current, previous.as_ref())?;
-    place_name(&current.slots[slot])
+    let index = played_slot(&info, previous.as_ref())?;
+    slot_location(current, &info, index)
+}
+
+/// Where the character in slot `index` of the save `bytes` (read as `info`)
+/// is: see [`detect_location`].
+fn slot_location(bytes: &[u8], info: &SaveInfo, index: usize) -> Option<String> {
+    let slot = &info.slots[index];
+    let region = place_name(slot);
+    if slot.checksum_ok {
+        grace::location(bytes, index, region)
+    } else {
+        region.map(str::to_string)
+    }
 }
 
 /// Copies the character in `source`'s slot `from` into `target`'s slot
@@ -398,6 +416,25 @@ pub(crate) mod fake {
             .unwrap()
             .read_to_end(&mut bytes)
             .unwrap();
+        bytes
+    }
+
+    /// `played-before.sl2` or `played-after.sl2` with real slot data, so
+    /// their characters have graces. Those fixtures keep only the profile
+    /// summaries; slots 0, 1 and 3–6 of `locations.sl2` come from the same
+    /// quicksave as `played-before.sl2` (see the README), so their data is
+    /// copied in, with the slot checksums recomputed. In `played-after.sl2`,
+    /// slot 6's data is then 73 seconds of play older than its summary.
+    pub fn played_with_graces(name: &str) -> Vec<u8> {
+        let mut bytes = fixture(name);
+        let locations = fixture("locations.sl2");
+        let (played, source) = (read(&bytes).unwrap(), read(&locations).unwrap());
+        for index in [0, 1, 3, 4, 5, 6] {
+            assert_eq!(played.slots[index].name, source.slots[index].name);
+            bytes[slot_data(index)].copy_from_slice(&locations[slot_data(index)]);
+            let digest = md5(&bytes[slot_data(index)]);
+            bytes[slot_md5(index)].copy_from_slice(&digest);
+        }
         bytes
     }
 
@@ -633,34 +670,90 @@ mod tests {
 
     #[test]
     fn names_where_each_character_is() {
-        let info = read(&fixture("locations.sl2")).unwrap();
+        let bytes = fixture("locations.sl2");
+        let info = read(&bytes).unwrap();
         let places: Vec<_> = info
             .slots
             .iter()
-            .map(|slot| (slot.map_id.to_string(), slot.place_id, place_name(slot)))
+            .map(|slot| {
+                (
+                    slot.map_id.to_string(),
+                    slot.place_id,
+                    place_name(slot),
+                    slot_location(&bytes, &info, slot.index),
+                )
+            })
             .collect();
         let expected = [
-            ("m11_10_00_00", 11100, Some("Roundtable Hold")),
+            (
+                "m11_10_00_00",
+                11100,
+                Some("Roundtable Hold"),
+                Some("Roundtable Hold — Table of Lost Grace"),
+            ),
             (
                 "m21_01_00_00",
                 21010,
                 Some("Specimen Storehouse (Shadow Keep)"),
+                Some("Specimen Storehouse (Shadow Keep) — Dark Chamber Entrance"),
             ),
-            ("m60_43_53_00", 63002, Some("Capital Outskirts")),
-            ("m13_00_00_00", 13000, Some("Crumbling Farum Azula")),
-            ("m10_00_00_00", 10000, Some("Stormveil Castle")),
+            (
+                "m60_43_53_00",
+                63002,
+                Some("Capital Outskirts"),
+                Some("Capital Outskirts — Outer Wall Battleground"),
+            ),
+            (
+                "m13_00_00_00",
+                13000,
+                Some("Crumbling Farum Azula"),
+                Some("Crumbling Farum Azula — Dragon Temple"),
+            ),
+            (
+                "m10_00_00_00",
+                10000,
+                Some("Stormveil Castle"),
+                Some("Stormveil Castle — Secluded Cell"),
+            ),
             (
                 "m60_52_53_00",
                 65001,
                 Some("Flame Peak (Mountaintops of the Giants)"),
+                Some("Flame Peak (Mountaintops of the Giants) — Foot of the Forge"),
             ),
-            ("m60_43_37_00", 61000, Some("Limgrave")),
-            ("m60_42_36_00", 61000, Some("Limgrave")),
-            ("m00_00_00_00", 0, None),
-            ("m00_00_00_00", 0, None),
+            (
+                "m60_43_37_00",
+                61000,
+                Some("Limgrave"),
+                Some("Limgrave — Agheel Lake North"),
+            ),
+            (
+                "m60_42_36_00",
+                61000,
+                Some("Limgrave"),
+                Some("Limgrave — The First Step"),
+            ),
+            ("m00_00_00_00", 0, None, None),
+            ("m00_00_00_00", 0, None, None),
         ]
-        .map(|(map, id, name)| (map.to_string(), id, name));
+        .map(|(map, id, region, location)| {
+            (map.to_string(), id, region, location.map(str::to_string))
+        });
         assert_eq!(places, expected);
+
+        // The same through `detect_location`, with each slot in turn the
+        // one whose play time changed.
+        for (slot, (.., location)) in info.slots.iter().zip(&expected).take(8) {
+            let mut previous = bytes.clone();
+            let seconds = slot.seconds_played - 1;
+            set_summary_u32(&mut previous, slot.index, SECONDS_PLAYED_OFFSET, seconds);
+            assert_eq!(
+                &detect_location(&bytes, Some(&previous)),
+                location,
+                "slot {}",
+                slot.index
+            );
+        }
     }
 
     #[test]
@@ -672,8 +765,17 @@ mod tests {
         assert_eq!(before.slots[6].seconds_played, 8 * 60 + 16);
         assert_eq!(after.slots[6].seconds_played, 9 * 60 + 29);
         assert_eq!(played_slot(&after, Some(&before)), Some(6));
+        let (with_graces_before, with_graces_after) = (
+            fake::played_with_graces("played-before.sl2"),
+            fake::played_with_graces("played-after.sl2"),
+        );
         assert_eq!(
-            detect_location(&after_bytes, Some(&before_bytes)),
+            detect_location(&with_graces_after, Some(&with_graces_before)).as_deref(),
+            Some("Limgrave — Agheel Lake North")
+        );
+        // These fixtures have no slot data, so no grace: the region alone.
+        assert_eq!(
+            detect_location(&after_bytes, Some(&before_bytes)).as_deref(),
             Some("Limgrave")
         );
 
@@ -683,7 +785,10 @@ mod tests {
         assert!(after.slots[9].seconds_played > after.slots[0].seconds_played);
         assert_eq!(played_slot(&after, None), Some(0));
         assert_eq!(played_slot(&after, Some(&after)), Some(0));
-        assert_eq!(detect_location(&after_bytes, None), Some("Roundtable Hold"));
+        assert_eq!(
+            detect_location(&with_graces_after, None).as_deref(),
+            Some("Roundtable Hold — Table of Lost Grace")
+        );
 
         // Another account's previous save doesn't count.
         let mut other = before.clone();
@@ -699,11 +804,12 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_place_or_a_modded_save_gives_no_location() {
+    fn an_unknown_place_or_a_modded_save_gives_no_region() {
+        // Without slot data there's no grace, so no region means no location.
         let original = fixture("played-after.sl2");
         let before = fixture("played-before.sl2");
         let detect = |bytes: &[u8]| detect_location(bytes, Some(&before));
-        assert_eq!(detect(&original), Some("Limgrave"));
+        assert_eq!(detect(&original).as_deref(), Some("Limgrave"));
 
         // A place ID the table doesn't know (63000 is still unconfirmed).
         let mut unknown = original.clone();
@@ -732,5 +838,51 @@ mod tests {
         // Not a save at all.
         assert_eq!(detect(b"not a save"), None);
         assert_eq!(detect(&original[..MIN_LEN - 1]), None);
+    }
+
+    /// The grace's name comes from the game's own data, so it stands on its
+    /// own when the region is unknown, rather than giving no location.
+    #[test]
+    fn an_unknown_region_leaves_the_grace() {
+        let original = fake::played_with_graces("played-after.sl2");
+        let before = fake::played_with_graces("played-before.sl2");
+        let detect = |bytes: &[u8]| detect_location(bytes, Some(&before));
+        assert_eq!(
+            detect(&original).as_deref(),
+            Some("Limgrave — Agheel Lake North")
+        );
+
+        let mut unknown = original.clone();
+        set_summary_u32(&mut unknown, 6, PLACE_ID_OFFSET, 63000);
+        assert_eq!(detect(&unknown).as_deref(), Some("Agheel Lake North"));
+        let mut moved = original.clone();
+        set_summary_u32(
+            &mut moved,
+            6,
+            MAP_ID_OFFSET,
+            u32::from_le_bytes([0, 0, 0, 10]),
+        );
+        assert_eq!(detect(&moved).as_deref(), Some("Agheel Lake North"));
+
+        // A damaged summary block still gives nothing: which character was
+        // played is in doubt.
+        let mut damaged = original.clone();
+        damaged[profile(6).start + PLACE_ID_OFFSET] ^= 0xFF;
+        assert_eq!(detect(&damaged), None);
+    }
+
+    #[test]
+    fn a_damaged_slot_leaves_the_region() {
+        let mut damaged = fake::played_with_graces("played-after.sl2");
+        let before = fake::played_with_graces("played-before.sl2");
+        // Past the grace, in the zeroed tail, so the scan alone would still
+        // find it.
+        let last = slot_data(6).end - 1;
+        damaged[last] ^= 0xFF;
+        assert!(!read(&damaged).unwrap().slots[6].checksum_ok);
+        assert_eq!(
+            detect_location(&damaged, Some(&before)).as_deref(),
+            Some("Limgrave")
+        );
     }
 }

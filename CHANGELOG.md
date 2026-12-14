@@ -4,6 +4,9 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Changed
+- Detected Elden Ring locations now cover the whole map: every open-world region of the base game and the DLC (such as Altus Plateau, Caelid and Gravesite Plain), the legacy dungeons, the underground, the DLC's areas, and the catacombs, caves, tunnels, gaols and divine towers. Bonfire's place table is now generated from the game's own text, so place names match the game: Specimen Storehouse and Flame Peak no longer add their region in parentheses.
+
 ## [0.1.0-beta.3] - 2026-12-13
 
 A redesigned desktop app: a navigator, a sortable snapshot table with a details panel and snapshot menus, a checkpoint card with attempt counts, toasts with Undo, and snapshot locations, which Elden Ring snapshots now detect.

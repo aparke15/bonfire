@@ -641,19 +641,11 @@ mod tests {
             .collect();
         let expected = [
             ("m11_10_00_00", 11100, Some("Roundtable Hold")),
-            (
-                "m21_01_00_00",
-                21010,
-                Some("Specimen Storehouse (Shadow Keep)"),
-            ),
+            ("m21_01_00_00", 21010, Some("Specimen Storehouse")),
             ("m60_43_53_00", 63002, Some("Capital Outskirts")),
             ("m13_00_00_00", 13000, Some("Crumbling Farum Azula")),
             ("m10_00_00_00", 10000, Some("Stormveil Castle")),
-            (
-                "m60_52_53_00",
-                65001,
-                Some("Flame Peak (Mountaintops of the Giants)"),
-            ),
+            ("m60_52_53_00", 65001, Some("Flame Peak")),
             ("m60_43_37_00", 61000, Some("Limgrave")),
             ("m60_42_36_00", 61000, Some("Limgrave")),
             ("m00_00_00_00", 0, None),
@@ -705,9 +697,9 @@ mod tests {
         let detect = |bytes: &[u8]| detect_location(bytes, Some(&before));
         assert_eq!(detect(&original), Some("Limgrave"));
 
-        // A place ID the table doesn't know (63000 is still unconfirmed).
+        // A place ID the table doesn't know.
         let mut unknown = original.clone();
-        set_summary_u32(&mut unknown, 6, PLACE_ID_OFFSET, 63000);
+        set_summary_u32(&mut unknown, 6, PLACE_ID_OFFSET, 99999);
         assert_eq!(detect(&unknown), None);
 
         // A known place ID on a map it doesn't belong to, as a mod that

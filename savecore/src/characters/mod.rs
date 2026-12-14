@@ -99,7 +99,7 @@ pub(crate) fn detect_location(
                 .iter()
                 .find(|(current, before)| before.as_deref() != Some(*current))
                 .or(candidates.first())?;
-            elden_ring::detect_location(current, before.as_deref()).map(str::to_string)
+            elden_ring::detect_location(current, before.as_deref())
         }
     }
 }
@@ -625,33 +625,42 @@ mod tests {
 
     #[test]
     fn new_snapshots_get_the_played_character_s_location() {
-        let fixture = Fixture::elden_ring(&fake::fixture("played-before.sl2"));
+        let fixture = Fixture::elden_ring(&fake::played_with_graces("played-before.sl2"));
         // No previous snapshot: the most played character, in Roundtable Hold.
         let first = back_up(&fixture, None);
         assert_eq!(
             located(&first),
-            (Some("Roundtable Hold"), Some(LocationSource::Detected))
+            (
+                Some("Roundtable Hold — Table of Lost Grace"),
+                Some(LocationSource::Detected)
+            )
         );
-        // Then slot 6 is played, in Limgrave.
+        // Then slot 6 is played, in Limgrave, last rested at Agheel Lake North.
         fs::write(
             fixture.save_dir.join("ER0000.sl2"),
-            fake::fixture("played-after.sl2"),
+            fake::played_with_graces("played-after.sl2"),
         )
         .unwrap();
         let second = back_up(&fixture, None);
         assert_eq!(
             located(&second),
-            (Some("Limgrave"), Some(LocationSource::Detected))
+            (
+                Some("Limgrave — Agheel Lake North"),
+                Some(LocationSource::Detected)
+            )
         );
         // The snapshot list shows it.
         let listed = api::list_snapshots(
             &fixture.ctx(),
             Some("elden-ring"),
-            &SnapshotFilter::Location("limgrave".into()),
+            &SnapshotFilter::Location("limgrave — agheel lake north".into()),
         )
         .unwrap();
         assert_eq!(listed.snapshots.len(), 1);
-        assert_eq!(listed.snapshots[0].location.as_deref(), Some("Limgrave"));
+        assert_eq!(
+            listed.snapshots[0].location.as_deref(),
+            Some("Limgrave — Agheel Lake North")
+        );
     }
 
     #[test]

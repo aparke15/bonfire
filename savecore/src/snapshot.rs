@@ -35,6 +35,17 @@ pub enum SnapshotKind {
     Safety,
 }
 
+/// Where a snapshot's location came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocationSource {
+    /// Typed by the player.
+    Player,
+    /// Read from the save when the snapshot was taken (see
+    /// [`crate::characters::detect_location`]).
+    Detected,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotFile {
     /// Path relative to the save directory, `/`-separated.
@@ -61,6 +72,10 @@ pub struct SnapshotMetadata {
     /// The free-text in-game location (see [`crate::locations`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
+    /// Where `location` came from. `None` with a location means the player
+    /// typed it (snapshots from before detection).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_source: Option<LocationSource>,
     /// How many times this snapshot has been quickloaded.
     #[serde(default)]
     pub attempts: u32,

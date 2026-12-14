@@ -10,7 +10,9 @@
 //!   `+0x1954`, and the slots' profile summaries (`0x24C` bytes each, what
 //!   the load menu shows: name, level, appearance, equipment) at `+0x195E`.
 //!   A summary starts with the name, 16 UTF-16 code units, with the level
-//!   at `+0x22`.
+//!   at `+0x22`, the play time in seconds at `+0x26`, the map the character
+//!   is in at `+0x2E` and the place-name ID of where it is at `+0x32` (see
+//!   [`places`]).
 //! - More entries after that (the game's regulation), left alone.
 //!
 //! The game rejects a file whose MD5s don't match. A slot's data also
@@ -20,10 +22,16 @@
 //! Offsets match the community's documentation of the format and
 //! established save tools.
 
+mod places;
+
 use anyhow::{bail, ensure};
 use md5::{Digest, Md5};
+use std::fmt;
 
 pub const SLOT_COUNT: usize = 10;
+/// The main save files, vanilla's before Seamless Co-op's. Other files with
+/// the same name in subfolders (`practicing/ER0000.sl2`) are other saves.
+pub const MAIN_FILES: [&str; 2] = ["ER0000.sl2", "ER0000.co2"];
 const SLOTS_START: usize = 0x300;
 const MD5_LEN: usize = 0x10;
 const SLOT_DATA_LEN: usize = 0x28_0000;
@@ -36,6 +44,9 @@ const PROFILES_OFFSET: usize = 0x195E;
 const PROFILE_LEN: usize = 0x24C;
 const NAME_UNITS: usize = 16;
 const LEVEL_OFFSET: usize = 0x22;
+const SECONDS_PLAYED_OFFSET: usize = 0x26;
+const MAP_ID_OFFSET: usize = 0x2E;
+const PLACE_ID_OFFSET: usize = 0x32;
 /// The smallest file that holds every part above.
 pub const MIN_LEN: usize = GENERAL_START + MD5_LEN + GENERAL_DATA_LEN;
 
@@ -47,8 +58,40 @@ pub struct Slot {
     pub active: bool,
     pub name: Option<String>,
     pub level: u32,
+    /// The character's play time. The game counts it only while the
+    /// character is loaded, so it tells which character was played.
+    pub seconds_played: u32,
+    /// The map the character is in.
+    pub map_id: MapId,
+    /// The place-name ID of where the character is (see [`place_name`]).
+    pub place_id: u32,
     /// The slot's data matches its MD5.
     pub checksum_ok: bool,
+}
+
+/// A map ID as the save stores it: four bytes, little-endian, written
+/// `mAA_BB_CC_DD` (`[0, 36, 42, 60]` is `m60_42_36_00`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MapId(pub [u8; 4]);
+
+impl MapId {
+    /// `AA`: 60 is the base game's open world, 61 the DLC's; legacy
+    /// dungeons, caves and DLC areas have their own.
+    pub fn area(self) -> u8 {
+        self.0[3]
+    }
+
+    /// `BB`: which part of the area.
+    pub fn block(self) -> u8 {
+        self.0[2]
+    }
+}
+
+impl fmt::Display for MapId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [d, c, b, a] = self.0;
+        write!(f, "m{a:02}_{b:02}_{c:02}_{d:02}")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,22 +188,26 @@ pub fn read(bytes: &[u8]) -> anyhow::Result<SaveInfo> {
         .map(|index| {
             let summary = &bytes[profile(index)];
             let units = summary[..NAME_UNITS * 2]
-                .chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_le_bytes(*pair))
                 .take_while(|unit| *unit != 0)
                 .collect::<Vec<_>>();
             let name = String::from_utf16(&units)
                 .ok()
                 .filter(|name| !name.trim().is_empty());
+            let u32_at = |offset: usize| {
+                u32::from_le_bytes(summary[offset..offset + 4].try_into().expect("4 bytes"))
+            };
             Slot {
                 index,
                 active: bytes[active_flag(index)] != 0,
                 name,
-                level: u32::from_le_bytes(
-                    summary[LEVEL_OFFSET..LEVEL_OFFSET + 4]
-                        .try_into()
-                        .expect("4 bytes"),
-                ),
+                level: u32_at(LEVEL_OFFSET),
+                seconds_played: u32_at(SECONDS_PLAYED_OFFSET),
+                map_id: MapId(u32_at(MAP_ID_OFFSET).to_le_bytes()),
+                place_id: u32_at(PLACE_ID_OFFSET),
                 checksum_ok: md5(&bytes[slot_data(index)]) == bytes[slot_md5(index)],
             }
         })
@@ -170,6 +217,54 @@ pub fn read(bytes: &[u8]) -> anyhow::Result<SaveInfo> {
         slots,
         general_checksum_ok: md5(&bytes[general_data()]) == bytes[general_md5()],
     })
+}
+
+/// The slot of the character being played: of the in-use slots, the one
+/// whose play time changed since `previous` (this account's save in the
+/// game's previous snapshot). With no previous save, or no change, the one
+/// with the most play time (the first of equals). `None` when no slot is in
+/// use, or when several changed, since then which was played last is unknown.
+pub fn played_slot(current: &SaveInfo, previous: Option<&SaveInfo>) -> Option<usize> {
+    let in_use = || current.slots.iter().filter(|slot| slot.active);
+    // Another account's save says nothing about this one's characters.
+    let previous = previous.filter(|previous| previous.steam_id64 == current.steam_id64);
+    if let Some(previous) = previous {
+        let mut changed = in_use()
+            .filter(|slot| slot.seconds_played != previous.slots[slot.index].seconds_played);
+        match (changed.next(), changed.next()) {
+            (Some(slot), None) => return Some(slot.index),
+            (Some(_), Some(_)) => return None,
+            (None, _) => {}
+        }
+    }
+    in_use()
+        .rev()
+        .max_by_key(|slot| slot.seconds_played)
+        .map(|slot| slot.index)
+}
+
+/// The name of the place the character in `slot` is, from our own table
+/// (see [`places`]). `None` for an empty slot, and for a place ID the table
+/// doesn't know or that doesn't fit the slot's map (a modded game, or a game
+/// update).
+pub fn place_name(slot: &Slot) -> Option<&'static str> {
+    slot.active
+        .then(|| places::name(slot.place_id, slot.map_id))
+        .flatten()
+}
+
+/// Where the character being played is (see [`played_slot`] and
+/// [`place_name`]), in the main save file `current`. `previous` is the same
+/// file from the game's previous snapshot, if any. `None` on any doubt: a
+/// file that isn't a readable save, a damaged summary block, no clear
+/// character, or an unknown place.
+pub fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<&'static str> {
+    let current = read(current).ok().filter(|info| info.general_checksum_ok)?;
+    let previous = previous
+        .and_then(|previous| read(previous).ok())
+        .filter(|info| info.general_checksum_ok);
+    let slot = played_slot(&current, previous.as_ref())?;
+    place_name(&current.slots[slot])
 }
 
 /// Copies the character in `source`'s slot `from` into `target`'s slot
@@ -281,6 +376,26 @@ pub(crate) mod fake {
         }
         let digest = md5(&bytes[general_data()]);
         bytes[general_md5()].copy_from_slice(&digest);
+        bytes
+    }
+
+    /// Real saves from `savecore/testdata/elden-ring` (see its README), with
+    /// the owner's SteamID replaced by this one.
+    pub const FIXTURE_ID: u64 = 76_561_197_960_265_729;
+
+    pub fn fixture(name: &str) -> Vec<u8> {
+        use std::io::Read;
+        let path = format!(
+            "{}/testdata/elden-ring/{name}.zip",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut bytes = Vec::new();
+        archive
+            .by_name("ER0000.sl2")
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
         bytes
     }
 
@@ -474,26 +589,6 @@ mod tests {
         assert_eq!(target, save(ME, &[]));
     }
 
-    /// Real saves from `savecore/testdata/elden-ring` (see its README), with
-    /// the owner's SteamID replaced by this one.
-    const FIXTURE_ID: u64 = 76_561_197_960_265_729;
-
-    fn fixture(name: &str) -> Vec<u8> {
-        use std::io::Read;
-        let path = format!(
-            "{}/testdata/elden-ring/{name}.zip",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
-        let mut bytes = Vec::new();
-        archive
-            .by_name("ER0000.sl2")
-            .unwrap()
-            .read_to_end(&mut bytes)
-            .unwrap();
-        bytes
-    }
-
     #[test]
     fn reads_the_real_save_fixtures() {
         let info = read(&fixture("locations.sl2")).unwrap();
@@ -523,5 +618,117 @@ mod tests {
             assert_eq!(info.steam_id64, FIXTURE_ID);
             assert_eq!(info.slots.iter().filter(|slot| slot.active).count(), 7);
         }
+    }
+
+    /// Rewrites a u32 of slot `index`'s profile summary, keeping the
+    /// checksums valid, as a mod or a game update might.
+    fn set_summary_u32(bytes: &mut [u8], index: usize, offset: usize, value: u32) {
+        let at = profile(index).start + offset;
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        let digest = md5(&bytes[general_data()]);
+        bytes[general_md5()].copy_from_slice(&digest);
+    }
+
+    #[test]
+    fn names_where_each_character_is() {
+        let info = read(&fixture("locations.sl2")).unwrap();
+        let places: Vec<_> = info
+            .slots
+            .iter()
+            .map(|slot| (slot.map_id.to_string(), slot.place_id, place_name(slot)))
+            .collect();
+        let expected = [
+            ("m11_10_00_00", 11100, Some("Roundtable Hold")),
+            (
+                "m21_01_00_00",
+                21010,
+                Some("Specimen Storehouse (Shadow Keep)"),
+            ),
+            ("m60_43_53_00", 63002, Some("Capital Outskirts")),
+            ("m13_00_00_00", 13000, Some("Crumbling Farum Azula")),
+            ("m10_00_00_00", 10000, Some("Stormveil Castle")),
+            (
+                "m60_52_53_00",
+                65001,
+                Some("Flame Peak (Mountaintops of the Giants)"),
+            ),
+            ("m60_43_37_00", 61000, Some("Limgrave")),
+            ("m60_42_36_00", 61000, Some("Limgrave")),
+            ("m00_00_00_00", 0, None),
+            ("m00_00_00_00", 0, None),
+        ]
+        .map(|(map, id, name)| (map.to_string(), id, name));
+        assert_eq!(places, expected);
+    }
+
+    #[test]
+    fn the_played_character_is_the_one_whose_play_time_changed() {
+        let (before_bytes, after_bytes) =
+            (fixture("played-before.sl2"), fixture("played-after.sl2"));
+        let before = read(&before_bytes).unwrap();
+        let after = read(&after_bytes).unwrap();
+        assert_eq!(before.slots[6].seconds_played, 8 * 60 + 16);
+        assert_eq!(after.slots[6].seconds_played, 9 * 60 + 29);
+        assert_eq!(played_slot(&after, Some(&before)), Some(6));
+        assert_eq!(
+            detect_location(&after_bytes, Some(&before_bytes)),
+            Some("Limgrave")
+        );
+
+        // With no previous save, or no change, the most played in-use slot:
+        // slot 0, not slot 9, which has more play time but isn't in use.
+        assert!(!after.slots[9].active);
+        assert!(after.slots[9].seconds_played > after.slots[0].seconds_played);
+        assert_eq!(played_slot(&after, None), Some(0));
+        assert_eq!(played_slot(&after, Some(&after)), Some(0));
+        assert_eq!(detect_location(&after_bytes, None), Some("Roundtable Hold"));
+
+        // Another account's previous save doesn't count.
+        let mut other = before.clone();
+        other.steam_id64 += 1;
+        assert_eq!(played_slot(&after, Some(&other)), Some(0));
+
+        // Two characters played since: which was last is unknown.
+        let mut both = after.clone();
+        both.slots[2].seconds_played += 1;
+        assert_eq!(played_slot(&both, Some(&before)), None);
+
+        assert_eq!(played_slot(&read(&save(ME, &[])).unwrap(), None), None);
+    }
+
+    #[test]
+    fn an_unknown_place_or_a_modded_save_gives_no_location() {
+        let original = fixture("played-after.sl2");
+        let before = fixture("played-before.sl2");
+        let detect = |bytes: &[u8]| detect_location(bytes, Some(&before));
+        assert_eq!(detect(&original), Some("Limgrave"));
+
+        // A place ID the table doesn't know (63000 is still unconfirmed).
+        let mut unknown = original.clone();
+        set_summary_u32(&mut unknown, 6, PLACE_ID_OFFSET, 63000);
+        assert_eq!(detect(&unknown), None);
+
+        // A known place ID on a map it doesn't belong to, as a mod that
+        // reuses IDs would give.
+        let mut modded = original.clone();
+        set_summary_u32(&mut modded, 6, PLACE_ID_OFFSET, 10000);
+        assert_eq!(detect(&modded), None);
+        let mut moved = original.clone();
+        set_summary_u32(
+            &mut moved,
+            6,
+            MAP_ID_OFFSET,
+            u32::from_le_bytes([0, 0, 0, 10]),
+        );
+        assert_eq!(detect(&moved), None);
+
+        // A summary block that fails its checksum.
+        let mut damaged = original.clone();
+        damaged[profile(6).start + PLACE_ID_OFFSET] ^= 0xFF;
+        assert_eq!(detect(&damaged), None);
+
+        // Not a save at all.
+        assert_eq!(detect(b"not a save"), None);
+        assert_eq!(detect(&original[..MIN_LEN - 1]), None);
     }
 }

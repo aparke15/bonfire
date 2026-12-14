@@ -38,3 +38,5 @@ In every slot, scanning the slot data for a value that meets all three of these 
 ## `played-before.sl2` and `played-after.sl2`
 
 These are two consecutive snapshots (the 2026-12-10 20:28 quicksave and the 20:30 safety snapshot). Slot data and everything in the general data except the SteamID, active flags and profile summaries are zeroed, because they are only for working out which character was played. Between them, only slot 6 (Char G) changed its `seconds_played` (+0x26): 8m16s → 9m29s.
+
+Slots 0, 1 and 3–6 of `locations.sl2` come from the same 20:28 quicksave as `played-before.sl2`, with the same summaries. Tests that need graces on the played pair copy that slot data in (`fake::played_with_graces`).

@@ -4,6 +4,9 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Changed
+- Detected Elden Ring locations now include the Site of Grace where the character last rested, such as "Limgrave — Agheel Lake North" or "Roundtable Hold — Table of Lost Grace". A grace with the same name as its place is shown once. When the grace can't be read, or isn't one of the game's, the location is the place alone. When the place is unknown but the grace is known, the location is the grace alone, since grace names come from the game's own data. Existing snapshots keep their locations.
+
 ## [0.1.0-beta.3] - 2026-12-13
 
 A redesigned desktop app: a navigator, a sortable snapshot table with a details panel and snapshot menus, a checkpoint card with attempt counts, toasts with Undo, and snapshot locations, which Elden Ring snapshots now detect.

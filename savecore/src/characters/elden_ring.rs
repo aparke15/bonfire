@@ -694,8 +694,8 @@ mod tests {
             (
                 "m21_01_00_00",
                 21010,
-                Some("Specimen Storehouse (Shadow Keep)"),
-                Some("Specimen Storehouse (Shadow Keep) — Dark Chamber Entrance"),
+                Some("Specimen Storehouse"),
+                Some("Specimen Storehouse — Dark Chamber Entrance"),
             ),
             (
                 "m60_43_53_00",
@@ -718,8 +718,8 @@ mod tests {
             (
                 "m60_52_53_00",
                 65001,
-                Some("Flame Peak (Mountaintops of the Giants)"),
-                Some("Flame Peak (Mountaintops of the Giants) — Foot of the Forge"),
+                Some("Flame Peak"),
+                Some("Flame Peak — Foot of the Forge"),
             ),
             (
                 "m60_43_37_00",
@@ -811,9 +811,9 @@ mod tests {
         let detect = |bytes: &[u8]| detect_location(bytes, Some(&before));
         assert_eq!(detect(&original).as_deref(), Some("Limgrave"));
 
-        // A place ID the table doesn't know (63000 is still unconfirmed).
+        // A place ID the table doesn't know.
         let mut unknown = original.clone();
-        set_summary_u32(&mut unknown, 6, PLACE_ID_OFFSET, 63000);
+        set_summary_u32(&mut unknown, 6, PLACE_ID_OFFSET, 99999);
         assert_eq!(detect(&unknown), None);
 
         // A known place ID on a map it doesn't belong to, as a mod that
@@ -853,7 +853,7 @@ mod tests {
         );
 
         let mut unknown = original.clone();
-        set_summary_u32(&mut unknown, 6, PLACE_ID_OFFSET, 63000);
+        set_summary_u32(&mut unknown, 6, PLACE_ID_OFFSET, 99999);
         assert_eq!(detect(&unknown).as_deref(), Some("Agheel Lake North"));
         let mut moved = original.clone();
         set_summary_u32(

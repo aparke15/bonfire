@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Regenerates savecore/src/characters/elden_ring/grace/names.rs, the table
+of Elden Ring Site of Grace names by entity ID, from the game's own data.
+
+    python scripts/elden-ring-graces.py --game "<Steam>/steamapps/common/ELDEN RING/Game" \
+        --smithbox <a Smithbox checkout>
+
+What it reads, all from the installed game:
+
+- regulation.bin: the BonfireWarpParam rows. Each row is one grace, with its
+  `bonfireEntityId` (what the save stores, + 1000) and `textId1`, the ID of
+  its name in the PlaceName text.
+- msg/engus/item_dlc02.msgbnd.dcx, inside Data0.bdt: the English PlaceName
+  text (PlaceName.fmg, PlaceName_dlc01.fmg and PlaceName_dlc02.fmg).
+
+Rows whose text ID has no English name (unused rows) are left out.
+
+The regulation and the archives are encrypted with keys the modding tools
+publish. This script doesn't carry them: it reads them from a checkout of
+Smithbox (https://github.com/vawser/Smithbox, GPL-3.0), from `Keys.cs`
+(ER_REGULATION_KEY) and `ArchiveKeys.cs` (EldenRingKeys). Files in the
+archives are compressed with Oodle, so this runs on Windows only, using the
+game's own oo2core_6_win64.dll.
+
+Needs Python 3.10+ with `cryptography` and `zstandard`.
+"""
+
+import argparse
+import ctypes
+import pathlib
+import re
+import struct
+import sys
+import zlib
+
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.serialization import load_pem_public_key
+import zstandard
+
+PLACE_NAME_FMGS = ("PlaceName.fmg", "PlaceName_dlc01.fmg", "PlaceName_dlc02.fmg")
+MSGBND = "/msg/engus/item_dlc02.msgbnd.dcx"
+OUT = pathlib.Path(__file__).resolve().parent.parent / "savecore/src/characters/elden_ring/grace/names.rs"
+
+
+def search(root, name, pattern):
+    """The first match of `pattern` in a file called `name` under `root`."""
+    for path in sorted(pathlib.Path(root).rglob(name)):
+        match = re.search(pattern, path.read_text(encoding="utf-8-sig"), re.S)
+        if match:
+            return match
+    sys.exit(f"no {name} under {root} matches {pattern}")
+
+
+def regulation_key(smithbox):
+    match = search(smithbox, "Keys.cs", r'ER_REGULATION_KEY\s*=\s*ParseHexString\("([0-9A-Fa-f ]+)"\)')
+    return bytes.fromhex(match.group(1).replace(" ", ""))
+
+
+def archive_key(smithbox, archive):
+    pem = r"(-----BEGIN RSA PUBLIC KEY-----.*?-----END RSA PUBLIC KEY-----)"
+    match = search(smithbox, "ArchiveKeys.cs", rf'EldenRingKeys = new.*?\["{archive}"\]\s*=\s*@"{pem}"')
+    return load_pem_public_key(match.group(1).encode()).public_numbers()
+
+
+def dcx(data, oodle_dll):
+    """Decompresses a DCX container (zstd, deflate or Oodle Kraken)."""
+    assert data[:4] == b"DCX\0", data[:16]
+    kind = data[0x28:0x2C]
+    size, packed_size = struct.unpack_from(">II", data, 0x1C)
+    packed = data[0x4C:0x4C + packed_size]
+    if kind == b"ZSTD":
+        return zstandard.ZstdDecompressor().decompress(packed, max_output_size=size)
+    if kind == b"DFLT":
+        return zlib.decompress(packed)
+    if kind == b"KRAK":
+        oodle = ctypes.WinDLL(str(oodle_dll))
+        decompress = oodle.OodleLZ_Decompress
+        decompress.restype = ctypes.c_int64
+        decompress.argtypes = [ctypes.c_char_p, ctypes.c_int64, ctypes.c_void_p, ctypes.c_int64]
+        decompress.argtypes += [ctypes.c_int] * 3 + [ctypes.c_void_p, ctypes.c_int64]
+        decompress.argtypes += [ctypes.c_void_p] * 3 + [ctypes.c_int64, ctypes.c_int]
+        out = ctypes.create_string_buffer(size)
+        got = decompress(packed, len(packed), out, size, 1, 0, 0, None, 0, None, None, None, 0, 3)
+        assert got == size, (got, size)
+        return out.raw
+    sys.exit(f"unknown DCX compression {kind}")
+
+
+def utf16z(data, at):
+    end = at
+    while data[end:end + 2] != b"\0\0":
+        end += 2
+    return data[at:end].decode("utf-16-le")
+
+
+def bnd4(data):
+    """{name: data} for the files in a BND4 binder."""
+    assert data[:4] == b"BND4", data[:16]
+    count = struct.unpack_from("<i", data, 0x0C)[0]
+    header_size = struct.unpack_from("<q", data, 0x20)[0]
+    assert data[0x30] == 1 and header_size == 0x24, "expected UTF-16 names and 0x24-byte file headers"
+    files = {}
+    for i in range(count):
+        header = 0x40 + i * header_size
+        size = struct.unpack_from("<q", data, header + 0x08)[0]
+        offset, _, name_at = struct.unpack_from("<Iii", data, header + 0x18)
+        files[utf16z(data, name_at).rsplit("\\", 1)[-1]] = data[offset:offset + size]
+    return files
+
+
+def regulation_binder(regulation, key):
+    """The params binder inside regulation.bin."""
+    iv, body = regulation[:16], regulation[16:]
+    decryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
+    return dcx(decryptor.update(body) + decryptor.finalize(), None)
+
+
+def bonfire_warp_rows(binder):
+    """(row ID, bonfireEntityId, textId1) for every BonfireWarpParam row."""
+    param = bnd4(binder)["BonfireWarpParam.param"]
+    rows = []
+    for i in range(struct.unpack_from("<H", param, 0x0A)[0]):
+        row_id, _, at, _ = struct.unpack_from("<iiqq", param, 0x40 + i * 0x18)
+        # BONFIRE_WARP_PARAM_ST: bonfireEntityId at +0x08, textId1 at +0x30.
+        entity_id = struct.unpack_from("<I", param, at + 0x08)[0]
+        text_id = struct.unpack_from("<i", param, at + 0x30)[0]
+        rows.append((row_id, entity_id, text_id))
+    return rows
+
+
+def rsa_public_decrypt(data, key):
+    size = (key.n.bit_length() + 7) // 8
+    out = bytearray()
+    for i in range(0, len(data), size):
+        block = pow(int.from_bytes(data[i:i + size], "big"), key.e, key.n)
+        out += block.to_bytes(size - 1, "big")
+    return bytes(out)
+
+
+def path_hash(path):
+    value = 0
+    for char in path.lower():
+        value = (value * 0x85 + ord(char)) & 0xFFFF_FFFF_FFFF_FFFF
+    return value
+
+
+def archive_file(game, archive, key, path):
+    """One file from Data<n>.bdt, decrypted and decompressed."""
+    bhd = rsa_public_decrypt((game / f"{archive}.bhd").read_bytes(), key)
+    assert bhd[:4] == b"BHD5", bhd[:16]
+    wanted = path_hash(path)
+    bucket_count, buckets = struct.unpack_from("<ii", bhd, 0x10)
+    for bucket in range(bucket_count):
+        count, at = struct.unpack_from("<ii", bhd, buckets + bucket * 8)
+        for i in range(count):
+            name_hash, padded, size, offset, _, aes = struct.unpack_from("<QiiqqQ", bhd, at + i * 40)
+            if name_hash != wanted:
+                continue
+            with open(game / f"{archive}.bdt", "rb") as bdt:
+                bdt.seek(offset)
+                data = bytearray(bdt.read(padded))
+            if aes:
+                aes_key = bhd[aes:aes + 16]
+                for r in range(struct.unpack_from("<i", bhd, aes + 16)[0]):
+                    start, end = struct.unpack_from("<qq", bhd, aes + 20 + r * 16)
+                    if start != -1 and end > start:
+                        decryptor = Cipher(algorithms.AES(aes_key), modes.ECB()).decryptor()
+                        data[start:end] = decryptor.update(bytes(data[start:end])) + decryptor.finalize()
+            # The unpadded size is 0 when the file needs no padding.
+            return dcx(bytes(data[:size] if size else data), game / "oo2core_6_win64.dll")
+    sys.exit(f"{path} isn't in {archive}")
+
+
+def fmg(data):
+    """{text ID: text} of an FMG (version 2, as in Elden Ring)."""
+    assert data[2] == 2, data[:4]
+    group_count = struct.unpack_from("<i", data, 0x0C)[0]
+    offsets = struct.unpack_from("<q", data, 0x18)[0]
+    texts = {}
+    for group in range(group_count):
+        index, first, last, _ = struct.unpack_from("<iiii", data, 0x28 + group * 16)
+        for k, text_id in enumerate(range(first, last + 1)):
+            at = struct.unpack_from("<q", data, offsets + (index + k) * 8)[0]
+            if at > 0:
+                texts[text_id] = utf16z(data, at)
+    return texts
+
+
+def rust_string(text):
+    assert text.isprintable(), repr(text)
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--game", required=True, type=pathlib.Path, help="the game's Game folder")
+    parser.add_argument("--smithbox", required=True, type=pathlib.Path, help="a Smithbox checkout, for the keys")
+    args = parser.parse_args()
+
+    binder = regulation_binder((args.game / "regulation.bin").read_bytes(), regulation_key(args.smithbox))
+    # The binder's version string, such as 11730034.
+    version = binder[0x18:0x20].decode("ascii")
+    rows = bonfire_warp_rows(binder)
+    msgbnd = bnd4(archive_file(args.game, "Data0", archive_key(args.smithbox, "Data0"), MSGBND))
+    names = {}
+    for name in PLACE_NAME_FMGS:
+        names.update(fmg(msgbnd[name]))
+
+    graces = {}
+    for row_id, entity_id, text_id in rows:
+        name = names.get(text_id, "").strip()
+        if not name:
+            print(f"skipped row {row_id} (entity {entity_id}): no name for text {text_id}", file=sys.stderr)
+            continue
+        assert entity_id not in graces, entity_id
+        graces[entity_id] = name
+
+    lines = [
+        "//! Elden Ring Site of Grace names by entity ID, from the game's own data.",
+        "//! Generated by `scripts/elden-ring-graces.py`; rerun it rather than editing.",
+        "//!",
+        "//! Each row is a BonfireWarpParam row's `bonfireEntityId`, named by its",
+        "//! `textId1` in the English PlaceName text. Rows with no name are left out.",
+        f"//! Source: regulation.bin version {version},"
+        f" {len(rows)} rows, {len(graces)} named.",
+        "",
+        "/// (entity ID, grace name), sorted by entity ID.",
+        "pub(super) const GRACES: &[(u32, &str)] = &[",
+    ]
+    lines += [f"    ({entity_id}, {rust_string(name)})," for entity_id, name in sorted(graces.items())]
+    lines.append("];")
+    OUT.write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
+    print(f"wrote {len(graces)} graces from {len(rows)} rows to {OUT}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

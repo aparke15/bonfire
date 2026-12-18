@@ -29,6 +29,7 @@ Under Proton every Windows path maps into the game's prefix: `%AppData%` is `{st
 - Process: `DarkSoulsRemastered.exe` (`comm` is truncated to `DarkSoulsRemast`, which the process matcher handles)
 - Sources: PCGamingWiki *Dark Souls Remastered* (Windows path, Steam app ID); SteamDB's cloud-save page for 570940 (the folder is the Steam3 account ID); Hapfel1/er-save-manager `game_profiles.py` (`steam32_dec` folder, process name); a user's dotfiles on GitHub with the Proton path and an 8-digit account folder.
 - Confidence: high for the folder format and paths. Medium for the `.bak` and `.co2` patterns: DS1R isn't known to write `.bak` files, and there are listed only because they don't hurt.
+- Locations: `"locations": "ds1r"` in the manifest turns on detected locations: a new snapshot gets the area the character being played is in. Only `DRAKS0005.sl2` is read. Its entries are encrypted with the game's save key, which `savecore` embeds ([ADR 0004](adr/0004-dark-souls-save-keys-are-embedded.md)). The layout (the `USER_DATA010` profile block with in-use flags and load-menu summaries, Elden Ring's fields 2 bytes later, and no SteamID) is described in [`savecore/src/detect/ds1r.rs`](../savecore/src/detect/ds1r.rs), and the names come from the game's own text through `scripts/place-names.py`. Read from real saves ([research](research/other-games-save-location.md)); covered by tests on synthetic saves.
 
 ### Dark Souls II (`ds2`)
 

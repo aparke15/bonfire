@@ -1,8 +1,7 @@
 //! The load menu's character summaries. FromSoftware's games keep them in
-//! one block of the save, the menu block: the account's SteamID64, an
-//! in-use flag per slot, then a summary per slot with the character's play
-//! time and the place-name ID of where it is. The games differ in where
-//! these are (see [`Layout`]).
+//! one block of the save, the menu block: an in-use flag per slot, then a
+//! summary per slot with the character's play time and the place-name ID of
+//! where it is. The games differ in where these are (see [`Layout`]).
 
 /// Every game here has 10 character slots.
 pub(crate) const SLOT_COUNT: usize = 10;
@@ -10,8 +9,6 @@ pub(crate) const SLOT_COUNT: usize = 10;
 /// Where a game keeps the summaries, as offsets into its menu block's data.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Layout {
-    /// The account's SteamID64, a u64.
-    pub steam_id: usize,
     /// One in-use flag per slot, a byte each.
     pub in_use: usize,
     /// The first slot's summary.
@@ -43,7 +40,6 @@ pub(crate) struct Summary {
 /// A menu block's summaries, one per slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Menu {
-    pub steam_id64: u64,
     pub slots: Vec<Summary>,
 }
 
@@ -52,11 +48,6 @@ impl Layout {
     /// to hold them.
     pub fn read(&self, data: &[u8]) -> Option<Menu> {
         let u32_at = |at: usize| Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
-        let steam_id64 = u64::from_le_bytes(
-            data.get(self.steam_id..self.steam_id + 8)?
-                .try_into()
-                .ok()?,
-        );
         let slots = (0..SLOT_COUNT)
             .map(|index| {
                 let summary = self.first + index * self.len;
@@ -69,18 +60,16 @@ impl Layout {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(Menu { steam_id64, slots })
+        Some(Menu { slots })
     }
 }
 
 impl Menu {
     /// The slot of the character being played (see [`played_slot`]).
-    /// `previous` is the menu block of the game's previous snapshot; another
-    /// account's says nothing about this one's characters.
+    /// `previous` is the menu block of the same account's previous snapshot
+    /// of the game (see `take`).
     pub fn played(&self, previous: Option<&Menu>) -> Option<usize> {
-        let previous = previous
-            .filter(|previous| previous.steam_id64 == self.steam_id64)
-            .map(Menu::play_times);
+        let previous = previous.map(Menu::play_times);
         played_slot(&self.play_times(), previous.as_deref())
     }
 
@@ -90,16 +79,17 @@ impl Menu {
 }
 
 /// The slot of the character being played: of the in-use slots, the one
-/// whose play time changed since `previous` (the same account's slots in the
-/// game's previous snapshot). With no previous slots, or no change, the one
-/// with the most play time (the first of equals). `None` when no slot is in
-/// use, or when several changed, since then which was played last is unknown.
+/// that changed since `previous` (the same account's slots in the game's
+/// previous snapshot): its play time changed, or it's new, since a new
+/// character is saved before any time is played. With no previous slots, or
+/// no change, the one with the most play time (the first of equals). `None`
+/// when no slot is in use, or when several changed, since then which was
+/// played last is unknown: restoring an older save turns a character's play
+/// time back, for one.
 pub(crate) fn played_slot(current: &[PlayTime], previous: Option<&[PlayTime]>) -> Option<usize> {
     let in_use = || current.iter().enumerate().filter(|(_, slot)| slot.in_use);
     if let Some(previous) = previous {
-        let mut changed = in_use().filter(|(index, slot)| {
-            previous.get(*index).map(|before| before.seconds_played) != Some(slot.seconds_played)
-        });
+        let mut changed = in_use().filter(|&(index, slot)| previous.get(index) != Some(slot));
         match (changed.next(), changed.next()) {
             (Some((index, _)), None) => return Some(index),
             (Some(_), Some(_)) => return None,
@@ -140,6 +130,12 @@ mod tests {
         // Several changed: which was played last is unknown.
         let both = slots(&[(true, 501), (true, 100), (false, 0), (true, 173)]);
         assert_eq!(played_slot(&both, Some(&before)), None);
+        // A new character counts as played, as Dark Souls Remastered saves
+        // one at 0 seconds in the Northern Undead Asylum.
+        let created = slots(&[(true, 500), (true, 100), (true, 0), (true, 100)]);
+        assert_eq!(played_slot(&created, Some(&before)), Some(2));
+        let restored = slots(&[(true, 500), (true, 90), (true, 0), (true, 100)]);
+        assert_eq!(played_slot(&restored, Some(&before)), None);
         // A slot that's no longer in use doesn't count, and none in use
         // gives none.
         let emptied = slots(&[(true, 500), (false, 0), (false, 0), (true, 100)]);
@@ -148,35 +144,26 @@ mod tests {
     }
 
     #[test]
-    fn another_account_s_previous_menu_is_ignored() {
+    fn a_layout_reads_every_slot_or_nothing() {
         let layout = Layout {
-            steam_id: 0,
-            in_use: 8,
-            first: 0x20,
+            in_use: 0,
+            first: 0x10,
             len: 0x10,
             seconds_played: 0,
             place_id: 4,
         };
-        let menu = |steam_id64: u64, seconds: [u32; 2]| {
-            let mut data = vec![0u8; layout.first + SLOT_COUNT * layout.len];
-            data[..8].copy_from_slice(&steam_id64.to_le_bytes());
-            for (slot, seconds) in seconds.into_iter().enumerate() {
-                data[layout.in_use + slot] = 1;
-                let at = layout.first + slot * layout.len;
-                data[at..at + 4].copy_from_slice(&seconds.to_le_bytes());
-                data[at + 4..at + 8].copy_from_slice(&(1000 + slot as u32).to_le_bytes());
-            }
-            layout.read(&data).unwrap()
-        };
-        let current = menu(1, [500, 173]);
-        assert_eq!(current.slots[1].place_id, 1001);
-        assert_eq!(current.played(Some(&menu(1, [500, 100]))), Some(1));
-        // Another account's slot 1 changing says nothing: the most played.
-        assert_eq!(current.played(Some(&menu(2, [500, 100]))), Some(0));
+        let mut data = vec![0u8; layout.first + SLOT_COUNT * layout.len];
+        for (slot, seconds) in [500u32, 173].into_iter().enumerate() {
+            data[layout.in_use + slot] = 1;
+            let at = layout.first + slot * layout.len;
+            data[at..at + 4].copy_from_slice(&seconds.to_le_bytes());
+            data[at + 4..at + 8].copy_from_slice(&(1000 + slot as u32).to_le_bytes());
+        }
+        let menu = layout.read(&data).unwrap();
+        assert_eq!(menu.slots[1].place_id, 1001);
+        assert_eq!(menu.played(None), Some(0));
         // Too short to hold the last slot's place ID.
         let last_place = layout.first + (SLOT_COUNT - 1) * layout.len + layout.place_id;
-        let mut short = vec![0u8; last_place + 3];
-        short[layout.in_use] = 1;
-        assert_eq!(layout.read(&short), None);
+        assert_eq!(layout.read(&data[..last_place + 3]), None);
     }
 }

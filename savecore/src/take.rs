@@ -268,10 +268,19 @@ impl SaveReading<'_> {
             return None;
         }
         let format = self.game.manifest.locations?;
+        // The game's latest snapshot of the same Steam account: another
+        // account's says nothing about which of this one's characters was
+        // played.
         let previous = store
             .list(Some(&self.game.manifest.slug), Location::Live)
             .unwrap_or_default()
             .into_iter()
+            .filter(|entry| {
+                entry
+                    .metadata
+                    .as_ref()
+                    .is_some_and(|metadata| metadata.steam_id64 == self.source.steam_id64)
+            })
             .find_map(|entry| store.load(&entry.id).ok());
         detect::location(format, self.contents(), |path| {
             let previous = previous.as_ref()?;

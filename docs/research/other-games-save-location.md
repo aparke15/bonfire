@@ -30,7 +30,7 @@ Not covered:
 | Game | Location in the save | Names from | Names | Verified | Effort |
 | --- | --- | --- | --- | --- | --- |
 | DS3 | Profile summary place ID, as in Elden Ring | PlaceName FMG | 63 | ✅ Changes between snapshots | Low; needs AES |
-| DS1R | Profile summary place ID, 2 bytes later than Elden Ring | `Place_name_.fmg` | 85 | ✅ Follows one character through 16 snapshots | Low; needs AES |
+| DS1R | Profile summary place ID, 2 bytes later than Elden Ring | `Place_name_.fmg` | 53 | ✅ Follows one character through 16 snapshots | Low; needs AES |
 | Sekiro | Profile summary place ID, as in Elden Ring | PlaceName FMG | 11 (coarse areas) | ✅ Read; no change seen | Lowest; no encryption |
 | DS2, DS2 SotFS | Profile summary map number, which keys MapName | `mapname.fmg` | 54 | ✅ Changes between snapshots | Low-medium; needs AES and its own layout |
 | Lies of P | `LatestLocationName`, an internal level name (GVAS) | No readable text: the paks are encrypted | — | ⚠️ Field found; no names | Medium; needs a name table |
@@ -118,11 +118,11 @@ Across 16 snapshots, one new character's place goes:
 4. Undead Burg
 5. Firelink Shrine (1020, `m10_02`)
 
-Today's safety snapshots switch between Undead Burg and Firelink Shrine as quicksaves are restored. In each pair of snapshots, only the played character's play time changed, so Elden Ring's `played_slot` rule works here too.
+Today's safety snapshots switch between Undead Burg and Firelink Shrine as quicksaves are restored. In all but one pair of snapshots, only the played character's play time changed, so Elden Ring's `played_slot` rule works here too. The exception: when the new character was created, another character's play time went *back* 22 seconds, from an older save being restored in between. The new character is at 0 seconds before and after, so the rule now counts a slot that's newly in use as changed, and two changes give no location.
 
 A place ID can sit on a map named for another area: Darkroot Basin is on `m16_00`. That doesn't matter, because the name comes from the place ID, which is what the load menu shows.
 
-**Names:** `Place_name_.fmg` in `msg/ENGLISH/item.msgbnd.dcx`. That's 85 names. The file is loose in the install, has no encryption and is zlib-compressed. The binder is BND3.
+**Names:** `Place_name_.fmg` in `msg/ENGLISH/item.msgbnd.dcx`. That's 85 entries, 53 of them named. The file is loose in the install, has no encryption and is zlib-compressed. The binder is BND3.
 
 ### Sekiro [V]
 

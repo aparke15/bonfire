@@ -7,8 +7,8 @@
 //! - 10 character slots from `0x300`, each a 16-byte MD5 of its data
 //!   followed by `0x100000` bytes of data.
 //! - `USER_DATA010` at `0xA003A0`: an MD5, then `0x60000` bytes of data with
-//!   the account's SteamID64 at `+0x24`, one in-use flag per slot at `+0xD4`
-//!   and the slots' load-menu summaries (`0x218` bytes each) from `+0xE2`.
+//!   one in-use flag per slot at `+0xD4` and the slots' load-menu summaries
+//!   (`0x218` bytes each) from `+0xE2`.
 //!   As in Elden Ring, a summary has the play time in seconds at `+0x26`,
 //!   the map at `+0x2E` and the place-name ID at `+0x32` (see [`places`]).
 //!   Characters have no names.
@@ -29,7 +29,6 @@ const MENU_START: usize = 0xA0_03A0;
 const MD5_LEN: usize = 0x10;
 const MENU_LEN: usize = 0x6_0000;
 const LAYOUT: Layout = Layout {
-    steam_id: 0x24,
     in_use: 0xD4,
     first: 0xE2,
     len: 0x218,
@@ -75,18 +74,17 @@ pub(crate) mod fake {
         pub place_id: u32,
     }
 
-    /// A save of `steam_id64`'s with `characters`, holding just what
-    /// [`read_menu`] reads. The file offsets are written out rather than
-    /// taken from [`LAYOUT`], so the tests check the layout too: they're the
-    /// ones read from real saves (see the module docs).
-    pub fn save(steam_id64: u64, characters: &[Character]) -> Vec<u8> {
+    /// A save with `characters`, holding just what [`read_menu`] reads. The
+    /// file offsets are written out rather than taken from [`LAYOUT`], so the
+    /// tests check the layout too: they're the ones read from real saves (see
+    /// the module docs).
+    pub fn save(characters: &[Character]) -> Vec<u8> {
         let mut bytes = vec![0u8; 0xB6_03D0];
         bytes[..4].copy_from_slice(b"BND4");
         let data = 0xA0_03A0 + 0x10;
         let mut put = |at: usize, value: &[u8]| {
             bytes[data + at..data + at + value.len()].copy_from_slice(value)
         };
-        put(0x24, &steam_id64.to_le_bytes());
         for character in characters {
             let summary = 0xE2 + character.slot * 0x218;
             put(0xD4 + character.slot, &[1]);
@@ -105,29 +103,27 @@ mod tests {
     use super::*;
 
     const ME: u64 = 76_561_198_000_000_000;
-    const FRIEND: u64 = 76_561_198_000_000_777;
 
     fn two(seconds: [u32; 2]) -> Vec<u8> {
-        save(
-            ME,
-            &[
-                Character {
-                    slot: 0,
-                    seconds_played: seconds[0],
-                    place_id: 1100,
-                },
-                Character {
-                    slot: 3,
-                    seconds_played: seconds[1],
-                    place_id: 2000,
-                },
-            ],
-        )
+        save(&[
+            Character {
+                slot: 0,
+                seconds_played: seconds[0],
+                place_id: 1100,
+            },
+            Character {
+                slot: 3,
+                seconds_played: seconds[1],
+                place_id: 2000,
+            },
+        ])
     }
 
     #[test]
     fn the_played_character_s_place_is_named_with_the_game_s_text() {
-        let before = two([310_765, 232_020]);
+        // Play times past 16 bits, so reading them 2 bytes early would
+        // order them differently.
+        let before = two([310_765, 60_000]);
         // No previous snapshot: the most played character.
         assert_eq!(
             detect_location(&before, None).as_deref(),
@@ -135,28 +131,15 @@ mod tests {
         );
         // Slot 3 was played since. The game's text has a double space in
         // this name; the table doesn't.
-        let after = two([310_765, 232_120]);
+        let after = two([310_765, 60_100]);
         assert_eq!(
             detect_location(&after, Some(&before)).as_deref(),
             Some("Senpou Temple, Mt. Kongo")
         );
         // Both changed: no clear character.
         assert_eq!(
-            detect_location(&two([310_766, 232_120]), Some(&before)),
+            detect_location(&two([310_766, 60_100]), Some(&before)),
             None
-        );
-        // Another account's previous save says nothing about this one's.
-        let theirs = save(
-            FRIEND,
-            &[Character {
-                slot: 0,
-                seconds_played: 1,
-                place_id: 1100,
-            }],
-        );
-        assert_eq!(
-            detect_location(&after, Some(&theirs)).as_deref(),
-            Some("Ashina Outskirts")
         );
         // A previous save that can't be read is no previous save.
         assert_eq!(
@@ -167,16 +150,13 @@ mod tests {
 
     #[test]
     fn doubt_gives_no_location() {
-        let unknown = save(
-            ME,
-            &[Character {
-                slot: 0,
-                seconds_played: 60,
-                place_id: 99_999,
-            }],
-        );
+        let unknown = save(&[Character {
+            slot: 0,
+            seconds_played: 60,
+            place_id: 99_999,
+        }]);
         assert_eq!(detect_location(&unknown, None), None);
-        assert_eq!(detect_location(&save(ME, &[]), None), None);
+        assert_eq!(detect_location(&save(&[]), None), None);
 
         // A menu block that doesn't match its MD5.
         let mut damaged = two([1, 2]);

@@ -95,6 +95,17 @@ pub(crate) mod fake {
         [Md5::digest(&rest).as_slice(), &rest].concat()
     }
 
+    /// A save of `entries` entries, all encrypted with `key`: entry `menu`
+    /// holds `data` (starting with its length field), and the others are
+    /// empty.
+    pub fn save(entries: usize, menu: usize, data: &[u8], key: &[u8; 16]) -> Vec<u8> {
+        let menu_entry = encrypt(data, key);
+        let empty = encrypt(&[0; 4], key);
+        let mut all = vec![&empty[..]; entries];
+        all[menu] = &menu_entry;
+        container(&all)
+    }
+
     /// A BND4 container of `entries`, with the games' 0x20-byte entry
     /// headers.
     pub fn container(entries: &[&[u8]]) -> Vec<u8> {

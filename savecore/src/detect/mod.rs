@@ -2,7 +2,9 @@
 //! the games whose manifest names a [`LocationFormat`]. A new snapshot gets
 //! one unless the player typed a location (see `take`).
 
+mod ds3;
 mod sekiro;
+mod sl2;
 pub(crate) mod summary;
 
 use crate::{LocationFormat, characters::elden_ring};
@@ -13,9 +15,10 @@ type Detect = fn(&[u8], Option<&[u8]>) -> Option<String>;
 
 /// Where the character being played is in a new snapshot's `files` (paths
 /// in the save directory, and contents), named for the snapshot's location.
-/// Only the game's main save file is read: Sekiro's `S0000.sl2`, or Elden
-/// Ring's `ER0000.sl2` (`ER0000.co2` when that's the one that changed),
-/// never `practicing/ER0000.sl2` or a backup. `previous` gives a file of the
+/// Only the game's main save file is read: Sekiro's `S0000.sl2`, Dark Souls
+/// III's `DS30000.sl2`, or Elden Ring's `ER0000.sl2` (Seamless Co-op's
+/// `.co2` when that's the one that changed), never `practicing/ER0000.sl2`
+/// or a backup. `previous` gives a file of the
 /// game's previous snapshot by its path, which tells which character was
 /// played. `None` on any doubt.
 pub(crate) fn location(
@@ -26,6 +29,7 @@ pub(crate) fn location(
     let (main_files, detect): (&[&str], Detect) = match format {
         LocationFormat::EldenRing => (&elden_ring::MAIN_FILES, elden_ring::detect_location),
         LocationFormat::Sekiro => (&sekiro::MAIN_FILES, sekiro::detect_location),
+        LocationFormat::Ds3 => (&ds3::MAIN_FILES, ds3::detect_location),
     };
     let candidates: Vec<_> = main_files
         .iter()
@@ -47,7 +51,7 @@ pub(crate) fn location(
 
 #[cfg(test)]
 mod tests {
-    use super::sekiro;
+    use super::{ds3, sekiro};
     use crate::{
         api,
         characters::elden_ring::fake,
@@ -180,12 +184,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn games_without_a_location_format_get_no_location() {
-        let fixture = Fixture::ds3();
-        assert_eq!(located(&back_up(&fixture, "ds3", None)), (None, None));
-    }
-
     fn sekiro_save(slot_3_seconds: u32) -> Vec<u8> {
         sekiro::fake::save(
             STEAM_ID.parse().unwrap(),
@@ -237,5 +235,67 @@ mod tests {
         // Even when only the backup changed since.
         fs::write(&backup, sekiro_save(2)).unwrap();
         assert_eq!(located(&back_up(&fixture, "sekiro", None)), (None, None));
+    }
+
+    fn ds3_save(characters: &[(usize, u32, u32)]) -> Vec<u8> {
+        let characters: Vec<_> = characters
+            .iter()
+            .map(|&(slot, seconds_played, place_id)| ds3::fake::Character {
+                slot,
+                seconds_played,
+                place_id,
+            })
+            .collect();
+        ds3::fake::save(STEAM_ID.parse().unwrap(), &characters)
+    }
+
+    #[test]
+    fn new_ds3_snapshots_get_the_played_character_s_place() {
+        let fixture = Fixture::ds3();
+        let save = fixture.save_file();
+        fs::write(&save, ds3_save(&[(0, 149_461, 5100), (4, 900, 4005)])).unwrap();
+        // No previous snapshot: the most played character.
+        assert_eq!(
+            located(&back_up(&fixture, "ds3", None)),
+            (Some("The Ringed City"), Some(LocationSource::Detected))
+        );
+        // Then slot 4 is played.
+        fs::write(&save, ds3_save(&[(0, 149_461, 5100), (4, 960, 4005)])).unwrap();
+        assert_eq!(
+            located(&back_up(&fixture, "ds3", None)),
+            (Some("Firelink Shrine"), Some(LocationSource::Detected))
+        );
+        // A typed location wins.
+        assert_eq!(
+            located(&back_up(&fixture, "ds3", Some("Nameless King"))),
+            (Some("Nameless King"), Some(LocationSource::Player))
+        );
+    }
+
+    #[test]
+    fn ds3_s_main_save_is_read_or_seamless_co_op_s_but_never_the_backup() {
+        let fixture = Fixture::ds3();
+        fs::write(fixture.save_file(), ds3_save(&[(0, 100, 5100)])).unwrap();
+        let backup = fixture.save_dir.join("DS30000.sl2.bak");
+        fs::write(&backup, ds3_save(&[(0, 999, 4005)])).unwrap();
+        let co2 = fixture.save_dir.join("DS30000.co2");
+        fs::write(&co2, ds3_save(&[(0, 200, 4005)])).unwrap();
+        // All new: the main save comes first.
+        assert_eq!(
+            back_up(&fixture, "ds3", None).location.as_deref(),
+            Some("The Ringed City")
+        );
+        // Only the backup changed since: still the main save.
+        fs::write(&backup, ds3_save(&[(0, 1000, 4005)])).unwrap();
+        assert_eq!(
+            back_up(&fixture, "ds3", None).location.as_deref(),
+            Some("The Ringed City")
+        );
+        // Only the co-op save changed: it's the one being played.
+        fs::write(&co2, ds3_save(&[(0, 260, 4005)])).unwrap();
+        assert_eq!(
+            back_up(&fixture, "ds3", None).location.as_deref(),
+            Some("Firelink Shrine")
+        );
     }
 }

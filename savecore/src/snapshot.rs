@@ -277,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn old_metadata_without_location_loads_as_none() {
+    fn the_oldest_metadata_loads_with_defaults_for_newer_fields() {
         let root = crate::test_support::temp_dir();
         let dir = root.join("ds3/20261129T101500.000Z");
         fs::create_dir_all(&dir).unwrap();
@@ -287,14 +287,14 @@ mod tests {
             &[("DS30000.sl2".to_string(), b"fake save".to_vec())],
         )
         .unwrap();
-        let sha = archive::sha256_file(&archive_path).unwrap();
-        // Metadata written before `location` (and `folder`) existed.
+        // Written by 0.1.0-beta.1: before `folder`, `location`,
+        // `location_source` and `attempts`. Every later field must default.
         let legacy = serde_json::json!({
             "format_version": FORMAT_VERSION,
             "game_slug": "ds3",
             "game_name": "Dark Souls III",
             "created_at": "2026-11-29T10:15:00.000Z",
-            "kind": "manual",
+            "kind": "quick",
             "label": "before Pontiff",
             "notes": null,
             "steam_id64": "76561198000000000",
@@ -302,9 +302,9 @@ mod tests {
             "files": [{
                 "path": "DS30000.sl2",
                 "size": 9,
-                "sha256": "sha256:0000"
+                "sha256": archive::sha256_bytes(b"fake save")
             }],
-            "archive_sha256": sha,
+            "archive_sha256": archive::sha256_file(&archive_path).unwrap(),
             "app_version": "0.1.0-beta.1"
         });
         fs::write(
@@ -315,70 +315,28 @@ mod tests {
 
         let loaded = load(None, &dir).unwrap();
         assert!(loaded.summary.warnings.is_empty());
-        assert_eq!(loaded.summary.location, None);
-        assert_eq!(loaded.metadata.location, None);
-        assert_eq!(loaded.metadata.folder, None);
+        assert_eq!(
+            (
+                &loaded.metadata.folder,
+                &loaded.metadata.location,
+                loaded.metadata.location_source,
+                loaded.metadata.attempts
+            ),
+            (&None, &None, None, 0)
+        );
+        assert_eq!(
+            (&loaded.summary.location, loaded.summary.attempts),
+            (&None, 0)
+        );
         assert_eq!(
             verify(&loaded.dir, &loaded.metadata).unwrap(),
             SnapshotIntegrity::Verified
         );
 
-        // Serialized SnapshotSummary from before `location` existed also loads.
+        // A serialized SnapshotSummary from before `location` loads too.
         let mut summary_json = serde_json::to_value(&loaded.summary).unwrap();
         summary_json.as_object_mut().unwrap().remove("location");
         let parsed: SnapshotSummary = serde_json::from_value(summary_json).unwrap();
         assert_eq!(parsed.location, None);
-    }
-
-    #[test]
-    fn metadata_without_attempts_field_defaults_to_zero() {
-        let root = crate::test_support::temp_dir();
-        let dir = root.join("ds3/20261211T100000.000Z");
-        fs::create_dir_all(&dir).unwrap();
-        let archive_path = dir.join(PAYLOAD_FILE);
-        let contents = vec![("DS30000.sl2".to_string(), b"old save".to_vec())];
-        archive::write(&archive_path, &contents).unwrap();
-        let archive_sha256 = archive::sha256_file(&archive_path).unwrap();
-        let file_sha256 = archive::sha256_bytes(b"old save");
-
-        let legacy_json = serde_json::json!({
-            "format_version": FORMAT_VERSION,
-            "game_slug": "ds3",
-            "game_name": "Dark Souls III",
-            "created_at": "2026-12-11T10:00:00.000Z",
-            "kind": "quick",
-            "label": "Before Pontiff",
-            "notes": null,
-            "steam_id64": "76561198000000000",
-            "source_path": "/saves",
-            "files": [
-                {
-                    "path": "DS30000.sl2",
-                    "size": 8,
-                    "sha256": file_sha256,
-                }
-            ],
-            "archive_sha256": archive_sha256,
-            "app_version": "0.1.0-beta.2",
-        });
-        fs::write(
-            dir.join(METADATA_FILE),
-            serde_json::to_vec_pretty(&legacy_json).unwrap(),
-        )
-        .unwrap();
-
-        let (summary, metadata) = summarize(None, &dir);
-        assert!(summary.warnings.is_empty(), "{:?}", summary.warnings);
-        assert_eq!(summary.attempts, 0);
-        let metadata = metadata.expect("legacy metadata should parse");
-        assert_eq!(metadata.attempts, 0);
-
-        let loaded = load(None, &dir).expect("legacy snapshot should load");
-        assert_eq!(loaded.summary.attempts, 0);
-        assert_eq!(loaded.metadata.attempts, 0);
-        assert_eq!(
-            verify(&loaded.dir, &loaded.metadata).unwrap(),
-            SnapshotIntegrity::Verified
-        );
     }
 }

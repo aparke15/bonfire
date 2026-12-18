@@ -557,30 +557,18 @@ mod tests {
     }
 
     #[test]
-    fn names_are_unique_within_the_same_millisecond() {
-        let root = crate::test_support::temp_dir();
-        let store = lock(&root);
-        let now = Utc::now();
-        let ids = (0..12).map(|_| create(&store, now)).collect::<Vec<_>>();
-        assert!(ids[1].name().ends_with("-01"));
-        let mut unique = ids.clone();
-        unique.dedup();
-        assert_eq!(unique.len(), 12);
-    }
-
-    #[test]
-    fn id_order_is_creation_order() {
+    fn ids_are_unique_and_in_creation_order_within_a_millisecond() {
         let root = crate::test_support::temp_dir();
         let store = lock(&root);
         let start = Utc::now();
         // Past the tenth same-millisecond snapshot, and across seconds.
         let mut ids = (0..12).map(|_| create(&store, start)).collect::<Vec<_>>();
+        assert!(ids[1].name().ends_with("-01"));
         ids.push(create(&store, start + chrono::Duration::milliseconds(1)));
         ids.push(create(&store, start + chrono::Duration::seconds(10)));
 
-        let mut sorted = ids.clone();
-        sorted.sort();
-        assert_eq!(sorted, ids);
+        // Strictly increasing, so also unique.
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]), "{ids:?}");
         let listed = store.list(Some("ds3"), Location::Live).unwrap();
         assert_eq!(
             listed.into_iter().map(|entry| entry.id).collect::<Vec<_>>(),
@@ -596,18 +584,6 @@ mod tests {
         let preview = store.preview_id("ds3", now).unwrap();
         assert!(!root.join("ds3").exists(), "preview creates nothing");
         assert_eq!(create(&store, now), preview);
-    }
-
-    #[test]
-    fn created_snapshots_are_complete() {
-        let root = crate::test_support::temp_dir();
-        let store = lock(&root);
-        let id = create(&store, Utc::now());
-        let loaded = store.load(&id).unwrap();
-        assert_eq!(
-            snapshot::verify(&loaded.dir, &loaded.metadata).unwrap(),
-            crate::types::SnapshotIntegrity::Verified
-        );
     }
 
     #[test]

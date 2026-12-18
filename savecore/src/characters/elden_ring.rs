@@ -183,6 +183,16 @@ pub fn steam_id64(bytes: &[u8]) -> anyhow::Result<u64> {
 
 /// Reads the account and the 10 slots.
 pub fn read(bytes: &[u8]) -> anyhow::Result<SaveInfo> {
+    let mut info = read_unhashed(bytes)?;
+    for slot in &mut info.slots {
+        slot.checksum_ok = slot_checksum_ok(bytes, slot.index);
+    }
+    Ok(info)
+}
+
+/// [`read`] without hashing the slots' data (2.5 MB each), so every
+/// `checksum_ok` is false: see [`slot_checksum_ok`].
+fn read_unhashed(bytes: &[u8]) -> anyhow::Result<SaveInfo> {
     check(bytes)?;
     let slots = (0..SLOT_COUNT)
         .map(|index| {
@@ -208,7 +218,7 @@ pub fn read(bytes: &[u8]) -> anyhow::Result<SaveInfo> {
                 seconds_played: u32_at(SECONDS_PLAYED_OFFSET),
                 map_id: MapId(u32_at(MAP_ID_OFFSET).to_le_bytes()),
                 place_id: u32_at(PLACE_ID_OFFSET),
-                checksum_ok: md5(&bytes[slot_data(index)]) == bytes[slot_md5(index)],
+                checksum_ok: false,
             }
         })
         .collect();
@@ -217,6 +227,11 @@ pub fn read(bytes: &[u8]) -> anyhow::Result<SaveInfo> {
         slots,
         general_checksum_ok: md5(&bytes[general_data()]) == bytes[general_md5()],
     })
+}
+
+/// Whether slot `index`'s data in `bytes` matches its MD5.
+fn slot_checksum_ok(bytes: &[u8], index: usize) -> bool {
+    md5(&bytes[slot_data(index)]) == bytes[slot_md5(index)]
 }
 
 /// The slot of the character being played: of the in-use slots, the one
@@ -265,9 +280,12 @@ pub fn place_name(slot: &Slot) -> Option<&'static str> {
 /// doubt about the character: a file that isn't a readable save, a damaged
 /// summary block, or no clear character.
 pub fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
-    let info = read(current).ok().filter(|info| info.general_checksum_ok)?;
+    // Only the played slot's data is used, so only its checksum is checked.
+    let info = read_unhashed(current)
+        .ok()
+        .filter(|info| info.general_checksum_ok)?;
     let previous = previous
-        .and_then(|previous| read(previous).ok())
+        .and_then(|previous| read_unhashed(previous).ok())
         .filter(|info| info.general_checksum_ok);
     let index = played_slot(&info, previous.as_ref())?;
     slot_location(current, &info, index)
@@ -278,7 +296,7 @@ pub fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String
 fn slot_location(bytes: &[u8], info: &SaveInfo, index: usize) -> Option<String> {
     let slot = &info.slots[index];
     let region = place_name(slot);
-    if slot.checksum_ok {
+    if slot_checksum_ok(bytes, index) {
         grace::location(bytes, index, region)
     } else {
         region.map(str::to_string)

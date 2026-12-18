@@ -5,7 +5,7 @@
 //! checks the size and modification time again; an attempt where anything
 //! moved is discarded. The read is accepted once two consecutive attempts,
 //! [`StableReadPolicy::retry_delay`] apart, produce identical contents
-//! (compared by SHA-256). If that doesn't happen within
+//! (compared byte for byte). If that doesn't happen within
 //! [`StableReadPolicy::timeout`], the read fails. Save formats are not parsed.
 //!
 //! An empty file is usually a save caught between being truncated and
@@ -123,22 +123,19 @@ pub(crate) fn read_until_stable(
     mut attempt: impl FnMut() -> anyhow::Result<Option<FileContents>>,
 ) -> anyhow::Result<StableFiles> {
     let deadline = Instant::now() + policy.timeout;
-    let mut previous: Option<StableFiles> = None;
+    let mut previous: Option<FileContents> = None;
     let mut last_error = None;
     loop {
         match attempt() {
             Ok(Some(contents)) => {
-                let current = StableFiles::from_contents(contents);
                 let may_be_mid_write =
-                    current.files.iter().any(|file| file.size == 0) && Instant::now() < deadline;
-                if !may_be_mid_write
-                    && previous
-                        .as_ref()
-                        .is_some_and(|previous| previous.files == current.files)
-                {
-                    return Ok(current);
+                    contents.iter().any(|(_, bytes)| bytes.is_empty()) && Instant::now() < deadline;
+                // Comparing the bytes is several times cheaper than hashing
+                // every attempt; only the accepted read is hashed.
+                if !may_be_mid_write && previous.as_ref() == Some(&contents) {
+                    return Ok(StableFiles::from_contents(contents));
                 }
-                previous = Some(current);
+                previous = Some(contents);
             }
             Ok(None) => previous = None,
             Err(error) => {
@@ -185,16 +182,14 @@ mod tests {
     }
 
     #[test]
-    fn two_matching_reads_are_accepted() {
+    fn changing_contents_torn_reads_and_errors_are_retried() {
+        // Two matching reads are enough.
         let (attempt, calls) = scripted(vec![file(b"a"), file(b"a")]);
         let files = read_until_stable(FAST, attempt).unwrap();
         assert_eq!(files.contents[0].1, b"a");
         assert_eq!(files.files[0].size, 1);
         assert_eq!(calls.get(), 2);
-    }
 
-    #[test]
-    fn changing_contents_torn_reads_and_errors_are_retried() {
         let (attempt, calls) = scripted(vec![
             file(b"partial"),
             Ok(None),
@@ -206,6 +201,7 @@ mod tests {
         ]);
         let files = read_until_stable(FAST, attempt).unwrap();
         assert_eq!(files.contents[0].1, b"d");
+        assert_eq!(files.files[0].sha256, archive::sha256_bytes(b"d"));
         assert_eq!(calls.get(), 7);
     }
 
@@ -261,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    fn real_files_are_read_with_their_hashes() {
+    fn real_save_files_are_read_and_a_timeout_says_what_to_do() {
         let dir = crate::test_support::temp_dir();
         fs::write(dir.join("ER0000.sl2"), b"save").unwrap();
         fs::write(dir.join("notes.txt"), b"ignored").unwrap();
@@ -272,16 +268,11 @@ mod tests {
             vec![("ER0000.sl2".into(), b"save".to_vec())]
         );
         assert_eq!(files.files[0].sha256, archive::sha256_bytes(b"save"));
-    }
 
-    #[test]
-    fn timeout_error_explains_what_to_do() {
-        let dir = crate::test_support::temp_dir();
         let policy = StableReadPolicy {
             retry_delay: Duration::from_millis(1),
             timeout: Duration::ZERO,
         };
-        fs::write(dir.join("ER0000.sl2"), b"save").unwrap();
         let err = read_save_files(&dir, &["ER*.sl2".into()], policy).unwrap_err();
         assert!(err.to_string().contains("kept changing"), "{err}");
     }

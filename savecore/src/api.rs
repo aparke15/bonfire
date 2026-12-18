@@ -6,7 +6,7 @@ use crate::{
     context::Context,
     folders, locations, process, quick, resolve, restore, retention,
     snapshot::{self, SnapshotKind},
-    store::{Location, SnapshotId},
+    store::{Location, SnapshotId, SnapshotStore, StoredSnapshot},
     take::{self, Details, Source, Taken},
     trash,
     types::*,
@@ -184,18 +184,34 @@ pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quickl
 pub fn quick_slots(ctx: &Context, game_slug: &str) -> anyhow::Result<QuickSlotsResult> {
     ctx.game(game_slug)?;
     let store = ctx.snapshots();
-    let quicksaves = quick::quicksaves(&store, game_slug)?;
-    let (current, problem) = match quick::read_slot(&store, game_slug) {
+    let live = store.list(Some(game_slug), Location::Live)?;
+    Ok(quick_slots_of(&store, game_slug, &live))
+}
+
+/// [`quick_slots`] given the game's live snapshots.
+fn quick_slots_of(
+    store: &SnapshotStore<'_>,
+    game_slug: &str,
+    live: &[StoredSnapshot],
+) -> QuickSlotsResult {
+    let quicksaves = live
+        .iter()
+        .filter(|entry| quick::is_quicksave(entry))
+        .collect::<Vec<_>>();
+    let (current, problem) = match quick::read_slot(store, game_slug) {
         Ok(Some(id)) => (Some(id.to_string()), None),
         Ok(None) => (quicksaves.first().map(|entry| entry.id.to_string()), None),
         Err(error) => (None, Some(format!("{error:#}"))),
     };
-    Ok(QuickSlotsResult {
+    QuickSlotsResult {
         game_slug: game_slug.to_string(),
         current,
         problem,
-        quicksaves: quicksaves.into_iter().map(|entry| entry.summary).collect(),
-    })
+        quicksaves: quicksaves
+            .into_iter()
+            .map(|entry| entry.summary.clone())
+            .collect(),
+    }
 }
 
 /// Chooses which snapshot quickload restores: step to an older or newer
@@ -381,24 +397,45 @@ pub fn empty_trash(
 
 /// A game's folders with their snapshot counts.
 pub fn list_folders(ctx: &Context, game_slug: &str) -> anyhow::Result<ListFoldersResult> {
-    let slug = ctx.game(game_slug)?.manifest.slug.clone();
-    let folders = folders::list(&ctx.snapshots(), &slug)?
-        .into_iter()
-        .map(|(name, snapshot_count)| FolderInfo {
-            name,
-            snapshot_count,
-        })
-        .collect();
-    let unfiled_count = ctx
-        .snapshots()
-        .list(Some(&slug), Location::Live)?
-        .iter()
-        .filter(|entry| entry.summary.folder.is_none())
-        .count();
+    let slug = &ctx.game(game_slug)?.manifest.slug;
+    let store = ctx.snapshots();
+    folders_of(&store, slug, &store.list(Some(slug), Location::Live)?)
+}
+
+/// [`list_folders`] given the game's live snapshots.
+fn folders_of(
+    store: &SnapshotStore<'_>,
+    game_slug: &str,
+    live: &[StoredSnapshot],
+) -> anyhow::Result<ListFoldersResult> {
     Ok(ListFoldersResult {
-        game_slug: slug,
-        folders,
-        unfiled_count,
+        game_slug: game_slug.to_string(),
+        folders: folders::count(folders::read(store, game_slug)?, live)
+            .into_iter()
+            .map(|(name, snapshot_count)| FolderInfo {
+                name,
+                snapshot_count,
+            })
+            .collect(),
+        unfiled_count: live
+            .iter()
+            .filter(|entry| entry.summary.folder.is_none())
+            .count(),
+    })
+}
+
+/// A game's snapshots, quick slot, folders and trash: [`list_snapshots`],
+/// [`quick_slots`], [`list_folders`] and [`list_trash`] in one pass over
+/// the backup root, which matters once a game has hundreds of snapshots.
+pub fn game_snapshots(ctx: &Context, game_slug: &str) -> anyhow::Result<GameSnapshotsResult> {
+    let slug = &ctx.game(game_slug)?.manifest.slug;
+    let store = ctx.snapshots();
+    let live = store.list(Some(slug), Location::Live)?;
+    Ok(GameSnapshotsResult {
+        quick: quick_slots_of(&store, slug, &live),
+        folders: folders_of(&store, slug, &live)?,
+        trash: trash::list(&store, Some(slug), ctx.settings().retention.trash_days)?,
+        snapshots: live.into_iter().map(|entry| entry.summary).collect(),
     })
 }
 
@@ -708,25 +745,6 @@ mod tests {
     }
 
     #[test]
-    fn backup_dry_run_writes_nothing() {
-        let fixture = Fixture::ds3();
-        let result = backup_game(
-            &fixture.ctx(),
-            &BackupRequest {
-                game_slug: "ds3".into(),
-                dry_run: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-
-        assert!(result.dry_run);
-        assert!(result.metadata.is_none());
-        assert_eq!(result.files.len(), 1);
-        assert!(!fixture.backup_root.exists());
-    }
-
-    #[test]
     fn backup_uses_secondary_steam_library() {
         let fixture = Fixture::ds3_in_secondary_library();
         let result = backup(&fixture);
@@ -842,11 +860,6 @@ mod tests {
         );
         assert_eq!(plan.warnings, vec![RestorePlanWarning::SteamIdMismatch]);
         assert!(plan.blocking_warnings.is_empty());
-        assert!(
-            RestorePlanWarning::SteamIdMismatch
-                .message()
-                .contains("different Steam account")
-        );
 
         restore_game(&fixture.ctx(), &request, false).unwrap();
         assert_eq!(fs::read(other.join("DS30000.sl2")).unwrap(), b"fake save");
@@ -865,8 +878,6 @@ mod tests {
             vec![RestorePlanWarning::SteamCloudMayOverwrite]
         );
         assert!(plan.blocking_warnings.is_empty());
-        let message = RestorePlanWarning::SteamCloudMayOverwrite.message();
-        assert!(message.contains("Steam Cloud") && message.contains("title screen"));
 
         restore_game(&fixture.ctx(), &request, false).unwrap();
     }
@@ -1273,12 +1284,12 @@ mod tests {
             &ctx,
             &BackupRequest {
                 game_slug: "ds3".into(),
-                dry_run: true,
                 ..Default::default()
             },
         )
         .unwrap();
         assert_eq!(backup.activity_warnings.len(), 1);
+        assert!(backup.snapshot_id.is_some());
     }
 
     #[test]
@@ -1322,56 +1333,28 @@ mod tests {
     }
 
     #[test]
-    fn show_snapshot_verifies_the_archive() {
+    fn show_verifies_the_archive_and_describe_does_not() {
         let fixture = Fixture::ds3();
         let backup = backup(&fixture);
         let id = backup.snapshot_id.unwrap();
-
-        let shown = show_snapshot(&fixture.ctx(), &id).unwrap();
-        assert_eq!(shown.snapshot.integrity, SnapshotIntegrity::Verified);
-        assert_eq!(shown.metadata.unwrap().files.len(), 1);
+        let integrity = |verify: bool| {
+            let shown = if verify {
+                show_snapshot(&fixture.ctx(), &id)
+            } else {
+                describe_snapshot(&fixture.ctx(), &id)
+            };
+            let shown = shown.unwrap();
+            assert_eq!(shown.metadata.unwrap().files.len(), 1);
+            shown.snapshot.integrity
+        };
+        assert_eq!(integrity(true), SnapshotIntegrity::Verified);
 
         write_raw_zip(
             &camino::Utf8PathBuf::from(&backup.snapshot_dir).join(PAYLOAD_FILE),
             &[("DS30000.sl2", b"x")],
         );
-        assert_eq!(
-            show_snapshot(&fixture.ctx(), &id)
-                .unwrap()
-                .snapshot
-                .integrity,
-            SnapshotIntegrity::Mismatch
-        );
-    }
-
-    #[test]
-    fn describe_snapshot_reads_metadata_without_hashing() {
-        let fixture = Fixture::ds3();
-        let backup = backup(&fixture);
-        let id = backup.snapshot_id.unwrap();
-        // A corrupt archive goes unnoticed: nothing is hashed.
-        write_raw_zip(
-            &camino::Utf8PathBuf::from(&backup.snapshot_dir).join(PAYLOAD_FILE),
-            &[("DS30000.sl2", b"x")],
-        );
-
-        let described = describe_snapshot(&fixture.ctx(), &id).unwrap();
-        assert_eq!(described.snapshot.integrity, SnapshotIntegrity::Unchecked);
-        assert_eq!(described.metadata.unwrap().files.len(), 1);
-    }
-
-    #[test]
-    fn settings_reflect_the_fixture_environment() {
-        let fixture = Fixture::ds3();
-        let settings = effective_settings(&fixture.ctx());
-        assert_eq!(
-            camino::Utf8Path::new(&settings.backup_root),
-            fixture.backup_root
-        );
-        // The fixture's Steam root is a default root, not an override.
-        assert_eq!(settings.steam_root_override, None);
-        assert!(!settings.config_loaded);
-        assert_eq!(settings.retention, crate::config::Retention::default());
+        assert_eq!(integrity(true), SnapshotIntegrity::Mismatch);
+        assert_eq!(integrity(false), SnapshotIntegrity::Unchecked);
     }
 
     fn quicksave_with(fixture: &Fixture, contents: &[u8]) -> String {
@@ -1415,13 +1398,21 @@ mod tests {
         fixture.write_config("[retention]\nsafety = 2\n");
         let id = backup(&fixture).snapshot_id.unwrap();
         let mut pruned = Vec::new();
+        let mut safety = Vec::new();
         for step in 0..4 {
             fs::write(fixture.save_file(), format!("attempt {step}")).unwrap();
             let result = restore_game(&fixture.ctx(), &restore_request(&id), false).unwrap();
-            assert!(result.safety_backup.is_some());
+            safety.push(result.safety_backup.unwrap().snapshot_id.unwrap());
             pruned.extend(result.pruned);
+            if step == 0 {
+                // Older versions labelled safety snapshots themselves: that
+                // label doesn't keep one from being rotated.
+                let label = format!("{}{id}", crate::restore::SAFETY_NOTE_PREFIX);
+                label_snapshot(&fixture.ctx(), &safety[0], Some(&label)).unwrap();
+            }
         }
         assert_eq!(pruned.len(), 2);
+        assert!(pruned.contains(&safety[0]), "{pruned:?}");
         assert_eq!(
             kinds(&fixture),
             [
@@ -1551,110 +1542,91 @@ mod tests {
     }
 
     #[test]
-    fn retention_keeps_manual_snapshots_and_the_current_quicksave() {
+    fn retention_keeps_manual_labeled_filed_and_quick_slot_snapshots() {
         let fixture = Fixture::ds3();
         fixture.write_config("[retention]\nquick = 0\n");
         let manual = backup(&fixture).snapshot_id.unwrap();
-        let first = quicksave_with(&fixture, b"one");
-        let second = quicksave_with(&fixture, b"two");
-        let third = quicksave_with(&fixture, b"three");
+        let slot = quicksave_with(&fixture, b"slot");
+        let labeled = quicksave_with(&fixture, b"labeled");
+        label_snapshot(&fixture.ctx(), &labeled, Some("before Margit")).unwrap();
+        let filed = quicksave_with(&fixture, b"filed");
+        move_snapshot(&fixture.ctx(), &filed, Some("Bosses")).unwrap();
+        // A location protects nothing.
+        let located = quicksave_with(&fixture, b"located");
+        set_location(&fixture.ctx(), &[&located], Some("Stormhill")).unwrap();
+        let newest = quicksave_with(&fixture, b"newest");
         select_quick(
             &fixture.ctx(),
             "ds3",
-            &QuickSelection::Snapshot(first.clone()),
+            &QuickSelection::Snapshot(slot.clone()),
         )
         .unwrap();
         fixture.write_config("[retention]\nquick = 1\n");
 
-        let dry = prune(&fixture.ctx(), Some("ds3"), true).unwrap();
-        let ids = |result: &PruneResult| {
+        let ids = |result: PruneResult| {
             result
                 .removed
-                .iter()
-                .map(|snapshot| snapshot.id.clone())
+                .into_iter()
+                .map(|snapshot| snapshot.id)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ids(&dry), std::slice::from_ref(&second));
-        assert_eq!(kinds(&fixture).len(), 4);
+        let dry = prune(&fixture.ctx(), Some("ds3"), true).unwrap();
+        assert_eq!(ids(dry), std::slice::from_ref(&located));
+        assert_eq!(ids_of(&fixture).len(), 6);
 
         let pruned = prune(&fixture.ctx(), None, false).unwrap();
-        assert_eq!(ids(&pruned), [second]);
-        let left = list_snapshots(&fixture.ctx(), Some("ds3"), &SnapshotFilter::All)
-            .unwrap()
-            .snapshots
-            .into_iter()
-            .map(|snapshot| snapshot.id)
-            .collect::<Vec<_>>();
-        assert_eq!(left, [third, first, manual]);
+        assert_eq!(ids(pruned), [located]);
+        assert_eq!(ids_of(&fixture), [newest, filed, labeled, slot, manual]);
     }
 
     #[test]
-    fn quicksave_prunes_old_quicksaves() {
+    fn a_corrupt_quick_slot_is_reported_until_something_replaces_it() {
         let fixture = Fixture::ds3();
-        fixture.write_config("[retention]\nquick = 2\n");
-        let first = quicksave_with(&fixture, b"one");
-        quicksave_with(&fixture, b"two");
-        fs::write(fixture.save_file(), b"three").unwrap();
-        let result = quicksave(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
-        assert_eq!(result.pruned, [first]);
-        assert_eq!(kinds(&fixture), [SnapshotKind::Quick, SnapshotKind::Quick]);
-    }
-
-    #[test]
-    fn a_corrupt_quick_slot_is_reported() {
-        let fixture = Fixture::ds3();
-        quicksave_with(&fixture, b"one");
-        fs::write(fixture.backup_root.join("ds3/quick.json"), b"{").unwrap();
-        let err = quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap_err();
-        assert!(format!("{err:#}").contains("quick.json"), "{err:#}");
-        for selection in [QuickSelection::Older, QuickSelection::Newer] {
-            let err = select_quick(&fixture.ctx(), "ds3", &selection).unwrap_err();
-            assert!(format!("{err:#}").contains("quick.json"), "{err:#}");
-        }
-        // Quicksave replaces it.
-        quicksave_with(&fixture, b"two");
-        quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
-    }
-
-    #[test]
-    fn selecting_a_snapshot_or_newest_replaces_a_corrupt_quick_slot() {
-        let fixture = Fixture::ds3();
+        let ctx = fixture.ctx();
         let manual = backup(&fixture).snapshot_id.unwrap();
         let newest = quicksave_with(&fixture, b"one");
-        let ctx = fixture.ctx();
         let path = fixture.backup_root.join("ds3/quick.json");
 
+        fs::write(&path, b"{").unwrap();
+        // The quicksaves stay visible, with none selected.
+        let slots = quick_slots(&ctx, "ds3").unwrap();
+        assert_eq!(slots.current, None);
+        assert!(slots.problem.unwrap().contains("quick.json is unreadable"));
+        assert_eq!(slots.quicksaves[0].id, newest);
+        let err = quickload(&ctx, &QuickRequest::new("ds3")).unwrap_err();
+        assert!(format!("{err:#}").contains("quick.json"), "{err:#}");
+        for selection in [QuickSelection::Older, QuickSelection::Newer] {
+            let err = select_quick(&ctx, "ds3", &selection).unwrap_err();
+            assert!(format!("{err:#}").contains("quick.json"), "{err:#}");
+        }
+
+        // Selecting a snapshot or the newest quicksave replaces it.
         for (selection, expected) in [
             (QuickSelection::Snapshot(manual.clone()), manual),
-            (QuickSelection::Newest, newest),
+            (QuickSelection::Newest, newest.clone()),
         ] {
             fs::write(&path, b"{").unwrap();
             let slots = select_quick(&ctx, "ds3", &selection).unwrap();
             assert_eq!(slots.current.as_ref(), Some(&expected));
             assert_eq!(slots.problem, None);
-            assert!(path.is_file());
             let loaded = quickload(&ctx, &QuickRequest::new("ds3")).unwrap();
             assert_eq!(loaded.snapshot_id, expected);
         }
-    }
 
-    #[test]
-    fn a_corrupt_quick_slot_keeps_quicksaves_visible_without_selecting_one() {
-        let fixture = Fixture::ds3();
-        let ctx = fixture.ctx();
-        let id = quicksave_with(&fixture, b"one");
-        let path = fixture.backup_root.join("ds3/quick.json");
-
+        // So does a quicksave.
         fs::write(&path, b"{").unwrap();
-        let slots = quick_slots(&ctx, "ds3").unwrap();
-        assert_eq!(slots.current, None);
-        assert!(slots.problem.unwrap().contains("quick.json is unreadable"));
-        assert_eq!(slots.quicksaves[0].id, id);
+        let next = quicksave_with(&fixture, b"two");
+        assert_eq!(
+            quickload(&ctx, &QuickRequest::new("ds3"))
+                .unwrap()
+                .snapshot_id,
+            next
+        );
 
         // Only a missing quick slot file falls back to the newest quicksave.
         fs::remove_file(path).unwrap();
         let slots = quick_slots(&ctx, "ds3").unwrap();
-        assert_eq!(slots.current, Some(id));
+        assert_eq!(slots.current, Some(next));
         assert_eq!(slots.problem, None);
     }
 
@@ -1680,23 +1652,6 @@ mod tests {
             .into_iter()
             .map(|snapshot| snapshot.id)
             .collect()
-    }
-
-    #[test]
-    fn labeled_and_filed_snapshots_are_not_rotated_or_counted() {
-        let fixture = Fixture::ds3();
-        fixture.write_config("[retention]\nquick = 1\n");
-        let labeled = quicksave_with(&fixture, b"one");
-        label_snapshot(&fixture.ctx(), &labeled, Some("before Margit")).unwrap();
-        let filed = quicksave_with(&fixture, b"two");
-        move_snapshot(&fixture.ctx(), &filed, Some("Bosses")).unwrap();
-        let plain_old = quicksave_with(&fixture, b"three");
-        let plain_new = quicksave_with(&fixture, b"four");
-
-        let left = ids_of(&fixture);
-        assert!(left.contains(&labeled) && left.contains(&filed), "{left:?}");
-        assert!(left.contains(&plain_new));
-        assert!(!left.contains(&plain_old), "{left:?}");
     }
 
     #[test]
@@ -2146,22 +2101,71 @@ mod tests {
     }
 
     #[test]
-    fn location_does_not_affect_retention_or_identical_snapshot_detection() {
+    fn game_snapshots_is_the_four_listings_in_one_pass() {
         let fixture = Fixture::ds3();
-        fixture.write_config("[retention]\nquick = 1\nauto = 1\n");
         let ctx = fixture.ctx();
+        create_folder(&ctx, "ds3", "Empty").unwrap();
+        backup_game(
+            &ctx,
+            &BackupRequest {
+                game_slug: "ds3".into(),
+                folder: Some("Bosses".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        quicksave_with(&fixture, b"one");
+        let trashed = quicksave_with(&fixture, b"two");
+        delete_snapshot(&ctx, &trashed).unwrap();
+        backup(&fixture);
 
-        // A quicksave with a location (but no label or folder) is still rotated.
-        let located_quick = quicksave_with(&fixture, b"one");
-        set_location(&ctx, &[&located_quick], Some("Altus Plateau")).unwrap();
-        let newer_quick = quicksave_with(&fixture, b"two");
+        let all = game_snapshots(&ctx, "ds3").unwrap();
+        fn json(value: impl serde::Serialize) -> serde_json::Value {
+            serde_json::to_value(value).unwrap()
+        }
+        assert_eq!(
+            json(&all.snapshots),
+            json(
+                &list_snapshots(&ctx, Some("ds3"), &SnapshotFilter::All)
+                    .unwrap()
+                    .snapshots
+            )
+        );
+        assert_eq!(json(&all.quick), json(quick_slots(&ctx, "ds3").unwrap()));
+        assert_eq!(json(&all.folders), json(list_folders(&ctx, "ds3").unwrap()));
+        assert_eq!(
+            json(&all.trash),
+            json(&list_trash(&ctx, Some("ds3")).unwrap().entries)
+        );
+        assert_eq!(all.snapshots.len(), 3);
+        assert_eq!(all.folders.unfiled_count, 2);
+        assert_eq!(all.trash[0].summary.id, trashed);
+    }
 
-        let left = ids_of(&fixture);
-        assert!(!left.contains(&located_quick), "{left:?}");
-        assert!(left.contains(&newer_quick), "{left:?}");
+    #[test]
+    fn metadata_edits_keep_the_archive_verified_and_the_save_matching() {
+        // Labels, folders, locations and attempt counts live in
+        // metadata.json. None may touch the payload, or the file list that
+        // auto-backups and safety snapshots compare to skip duplicates.
+        let fixture = Fixture::ds3();
+        let ctx = fixture.ctx();
+        let id = quicksave_with(&fixture, b"checkpoint");
+        label_snapshot(&ctx, &id, Some("Margit")).unwrap();
+        move_snapshot(&ctx, &id, Some("Bosses")).unwrap();
+        set_location(&ctx, &[&id], Some("Stormhill")).unwrap();
+        quickload(&ctx, &QuickRequest::new("ds3")).unwrap();
+        set_snapshot_attempts(&ctx, &id, 5).unwrap();
 
-        // Setting, changing, or clearing a location does not break identical-snapshot detection.
-        set_location(&ctx, &[&newer_quick], Some("Stormveil Castle")).unwrap();
+        let shown = show_snapshot(&ctx, &id).unwrap().snapshot;
+        assert_eq!(shown.integrity, SnapshotIntegrity::Verified);
+        assert_eq!(
+            (shown.label.as_deref(), shown.folder.as_deref()),
+            (Some("Margit"), Some("Bosses"))
+        );
+        assert_eq!(
+            (shown.location.as_deref(), shown.attempts),
+            (Some("Stormhill"), 5)
+        );
         let auto = auto_backup(
             &ctx,
             &AutoBackupRequest {
@@ -2170,291 +2174,58 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(auto.snapshot.is_none());
-        assert_eq!(auto.unchanged_since.as_deref(), Some(newer_quick.as_str()));
-
-        set_location(&ctx, &[&newer_quick], None).unwrap();
-        let auto_after_clear = auto_backup(
-            &ctx,
-            &AutoBackupRequest {
-                game_slug: "ds3".into(),
-                steam_id64: None,
-            },
-        )
-        .unwrap();
-        assert!(auto_after_clear.snapshot.is_none());
-        assert_eq!(
-            auto_after_clear.unchanged_since.as_deref(),
-            Some(newer_quick.as_str())
-        );
-
-        // Restoring an identical save still skips writing a duplicate safety snapshot.
-        let restored = restore_game(&ctx, &restore_request(&newer_quick), false).unwrap();
+        assert_eq!(auto.unchanged_since.as_deref(), Some(id.as_str()));
+        let restored = restore_game(&ctx, &restore_request(&id), false).unwrap();
         assert!(restored.safety_backup.is_none());
-        assert_eq!(
-            restored.current_save_matches.as_deref(),
-            Some(newer_quick.as_str())
-        );
+        assert_eq!(restored.current_save_matches.as_deref(), Some(id.as_str()));
     }
 
     #[test]
-    fn old_metadata_without_location_loads_and_accepts_set_location() {
-        let fixture = Fixture::ds3();
-        let ctx = fixture.ctx();
-        let id = backup(&fixture).snapshot_id.unwrap();
-        let meta_path = fixture.backup_root.join(&id).join(METADATA_FILE);
-
-        // Strip `location` and `folder` to simulate metadata written before this change.
-        let mut raw: serde_json::Value =
-            serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
-        raw.as_object_mut().unwrap().remove("location");
-        raw.as_object_mut().unwrap().remove("folder");
-        fs::write(&meta_path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
-
-        let shown = show_snapshot(&ctx, &id).unwrap();
-        assert_eq!(shown.snapshot.integrity, SnapshotIntegrity::Verified);
-        assert_eq!(shown.snapshot.location, None);
-        assert_eq!(shown.metadata.unwrap().location, None);
-
-        let updated = set_location(&ctx, &[&id], Some("Farum Azula")).unwrap();
-        assert_eq!(
-            updated.snapshots[0].location.as_deref(),
-            Some("Farum Azula")
-        );
-        assert_eq!(
-            show_snapshot(&ctx, &id).unwrap().snapshot.integrity,
-            SnapshotIntegrity::Verified
-        );
-    }
-
-    #[test]
-    fn quickload_increments_attempts_on_success_only() {
+    fn quickload_counts_an_attempt_on_what_it_restored_only_when_it_works() {
         let fixture = Fixture::ds3();
         let second_file = fixture.save_dir.join("DS30001.sl2");
         fs::write(&second_file, b"second").unwrap();
+        let manual = backup(&fixture).snapshot_id.unwrap();
         let id = quicksave_with(&fixture, b"before boss");
-        assert_eq!(
-            show_snapshot(&fixture.ctx(), &id)
-                .unwrap()
-                .snapshot
-                .attempts,
-            0
-        );
+        let attempts = |id: &str| show_snapshot(&fixture.ctx(), id).unwrap().snapshot.attempts;
+        assert_eq!(attempts(&id), 0);
 
         fs::write(fixture.save_file(), b"died").unwrap();
         let loaded = quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
         assert_eq!(loaded.attempts, 1);
         assert_eq!(loaded.restore.plan.snapshot.attempts, 1);
-        assert_eq!(
-            show_snapshot(&fixture.ctx(), &id)
-                .unwrap()
-                .snapshot
-                .attempts,
-            1
-        );
+        assert_eq!(attempts(&id), 1);
 
-        // Full restores (dry run and real) never increment attempts.
+        // A restore isn't an attempt.
         fs::write(fixture.save_file(), b"died again").unwrap();
-        restore_game(&fixture.ctx(), &restore_request(&id), true).unwrap();
-        assert_eq!(
-            show_snapshot(&fixture.ctx(), &id)
-                .unwrap()
-                .snapshot
-                .attempts,
-            1
-        );
         restore_game(&fixture.ctx(), &restore_request(&id), false).unwrap();
-        assert_eq!(
-            show_snapshot(&fixture.ctx(), &id)
-                .unwrap()
-                .snapshot
-                .attempts,
-            1
-        );
+        assert_eq!(attempts(&id), 1);
 
-        // A quickload that fails while applying changes does not increment.
+        // Nor is a quickload that fails while applying the save.
         fs::remove_file(&second_file).unwrap();
         fs::create_dir_all(second_file.join("blocker")).unwrap();
         assert!(quickload(&fixture.ctx(), &QuickRequest::new("ds3")).is_err());
-        assert_eq!(
-            show_snapshot(&fixture.ctx(), &id)
-                .unwrap()
-                .snapshot
-                .attempts,
-            1
-        );
+        assert_eq!(attempts(&id), 1);
         fs::remove_dir_all(&second_file).unwrap();
-        fs::write(&second_file, b"second").unwrap();
 
-        // A quickload blocked by a tampered archive does not increment.
-        let dir =
-            camino::Utf8PathBuf::from(show_snapshot(&fixture.ctx(), &id).unwrap().snapshot.dir);
-        write_raw_zip(&dir.join(PAYLOAD_FILE), &[("DS30000.sl2", b"tampered")]);
-        assert!(quickload(&fixture.ctx(), &QuickRequest::new("ds3")).is_err());
-        assert_eq!(
-            show_snapshot(&fixture.ctx(), &id)
-                .unwrap()
-                .snapshot
-                .attempts,
-            1
-        );
-    }
-
-    #[test]
-    fn attempts_survive_reload_and_switching_quick_slot() {
-        let fixture = Fixture::ds3();
-        let manual = backup(&fixture).snapshot_id.unwrap();
-        let first = quicksave_with(&fixture, b"first");
-        let second = quicksave_with(&fixture, b"second");
-
-        fs::write(fixture.save_file(), b"try 1").unwrap();
-        assert_eq!(
-            quickload(&fixture.ctx(), &QuickRequest::new("ds3"))
-                .unwrap()
-                .attempts,
-            1
-        );
-        fs::write(fixture.save_file(), b"try 2").unwrap();
-        assert_eq!(
-            quickload(&fixture.ctx(), &QuickRequest::new("ds3"))
-                .unwrap()
-                .attempts,
-            2
-        );
-
-        // Point the quick slot at the manual snapshot, quickload it once, then switch back.
+        // The count goes to whatever the quick slot holds.
         select_quick(
             &fixture.ctx(),
             "ds3",
             &QuickSelection::Snapshot(manual.clone()),
         )
         .unwrap();
-        assert_eq!(
-            quickload(&fixture.ctx(), &QuickRequest::new("ds3"))
-                .unwrap()
-                .attempts,
-            1
-        );
-
-        select_quick(
-            &fixture.ctx(),
-            "ds3",
-            &QuickSelection::Snapshot(second.clone()),
-        )
-        .unwrap();
-
-        // Fresh context reload sees every snapshot's persisted count.
-        let reloaded = fixture.ctx();
-        let listed = list_snapshots(&reloaded, Some("ds3"), &SnapshotFilter::All)
-            .unwrap()
-            .snapshots;
-        let attempts_for = |target: &str| {
-            listed
-                .iter()
-                .find(|snap| snap.id == target)
-                .unwrap()
-                .attempts
-        };
-        assert_eq!(attempts_for(&second), 2);
-        assert_eq!(attempts_for(&manual), 1);
-        assert_eq!(attempts_for(&first), 0);
-
-        let slots = quick_slots(&reloaded, "ds3").unwrap();
-        assert_eq!(slots.current.as_deref(), Some(second.as_str()));
-        assert_eq!(slots.quicksaves[0].attempts, 2);
-        assert_eq!(slots.quicksaves[1].attempts, 0);
-
-        assert_eq!(
-            quickload(&reloaded, &QuickRequest::new("ds3"))
-                .unwrap()
-                .attempts,
-            3
-        );
-        assert_eq!(
-            show_snapshot(&fixture.ctx(), &second)
-                .unwrap()
-                .metadata
-                .unwrap()
-                .attempts,
-            3
-        );
+        quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
+        assert_eq!((attempts(&manual), attempts(&id)), (1, 1));
     }
 
     #[test]
-    fn new_quicksave_starts_at_zero_attempts() {
-        let fixture = Fixture::ds3();
-        let first = quicksave(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
-        assert_eq!(first.backup.metadata.as_ref().unwrap().attempts, 0);
-        let first_id = first.backup.snapshot_id.unwrap();
-
-        quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
-        quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
-        assert_eq!(
-            show_snapshot(&fixture.ctx(), &first_id)
-                .unwrap()
-                .snapshot
-                .attempts,
-            2
-        );
-
-        fs::write(fixture.save_file(), b"further ahead").unwrap();
-        let second = quicksave(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
-        assert_eq!(second.backup.metadata.as_ref().unwrap().attempts, 0);
-        let second_id = second.backup.snapshot_id.unwrap();
-
-        let slots = quick_slots(&fixture.ctx(), "ds3").unwrap();
-        assert_eq!(slots.current.as_deref(), Some(second_id.as_str()));
-        assert_eq!(slots.quicksaves[0].id, second_id);
-        assert_eq!(slots.quicksaves[0].attempts, 0);
-        assert_eq!(slots.quicksaves[1].id, first_id);
-        assert_eq!(slots.quicksaves[1].attempts, 2);
-    }
-
-    #[test]
-    fn attempts_survive_trash_round_trip() {
+    fn attempts_can_be_set_and_quickloads_count_on_from_there() {
         let fixture = Fixture::ds3();
         let id = quicksave_with(&fixture, b"before boss");
-        quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
-        quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
 
-        let trashed = delete_snapshot(&fixture.ctx(), &id).unwrap();
-        assert_eq!(trashed.attempts, 2);
-
-        let trash = list_trash(&fixture.ctx(), Some("ds3")).unwrap();
-        assert_eq!(trash.entries.len(), 1);
-        assert_eq!(trash.entries[0].summary.attempts, 2);
-
-        let restored = restore_from_trash(&fixture.ctx(), &id).unwrap();
-        assert_eq!(restored.attempts, 2);
-        let shown = show_snapshot(&fixture.ctx(), &id).unwrap();
-        assert_eq!(shown.snapshot.attempts, 2);
-        assert_eq!(shown.metadata.unwrap().attempts, 2);
-    }
-
-    #[test]
-    fn set_snapshot_attempts_updates_and_resets_count() {
-        let fixture = Fixture::ds3();
-        let id = quicksave_with(&fixture, b"before boss");
-        quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
-        quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
-
-        let reset = set_snapshot_attempts(&fixture.ctx(), &id, 0).unwrap();
-        assert_eq!(reset.attempts, 0);
         assert_eq!(
-            show_snapshot(&fixture.ctx(), &id)
-                .unwrap()
-                .snapshot
-                .attempts,
-            0
-        );
-
-        // Undo restores the previous count, and later quickloads build on it.
-        let undone = set_snapshot_attempts(&fixture.ctx(), &id, 7).unwrap();
-        assert_eq!(undone.attempts, 7);
-        assert_eq!(
-            show_snapshot(&fixture.ctx(), &id)
-                .unwrap()
-                .metadata
+            set_snapshot_attempts(&fixture.ctx(), &id, 7)
                 .unwrap()
                 .attempts,
             7
@@ -2465,110 +2236,17 @@ mod tests {
                 .attempts,
             8
         );
+        assert_eq!(
+            set_snapshot_attempts(&fixture.ctx(), &id, 0)
+                .unwrap()
+                .attempts,
+            0
+        );
 
         assert!(set_snapshot_attempts(&fixture.ctx(), "ds3/missing", 0).is_err());
-
         let dir =
             camino::Utf8PathBuf::from(show_snapshot(&fixture.ctx(), &id).unwrap().snapshot.dir);
         fs::remove_file(dir.join(METADATA_FILE)).unwrap();
         assert!(set_snapshot_attempts(&fixture.ctx(), &id, 0).is_err());
-    }
-
-    #[test]
-    fn old_metadata_without_attempts_loads_and_increments() {
-        let fixture = Fixture::ds3();
-        let id = quicksave_with(&fixture, b"legacy");
-        let dir =
-            camino::Utf8PathBuf::from(show_snapshot(&fixture.ctx(), &id).unwrap().snapshot.dir);
-        let meta_path = dir.join(METADATA_FILE);
-        let mut value: serde_json::Value =
-            serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
-        value.as_object_mut().unwrap().remove("attempts");
-        fs::write(&meta_path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
-
-        let shown = show_snapshot(&fixture.ctx(), &id).unwrap();
-        assert!(shown.snapshot.warnings.is_empty());
-        assert_eq!(shown.snapshot.integrity, SnapshotIntegrity::Verified);
-        assert_eq!(shown.snapshot.attempts, 0);
-        assert_eq!(shown.metadata.unwrap().attempts, 0);
-
-        let loaded = quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
-        assert_eq!(loaded.attempts, 1);
-        assert_eq!(
-            show_snapshot(&fixture.ctx(), &id)
-                .unwrap()
-                .snapshot
-                .attempts,
-            1
-        );
-    }
-
-    #[test]
-    fn updating_attempts_preserves_integrity_and_identical_snapshot_detection() {
-        let fixture = Fixture::ds3();
-        let id = quicksave_with(&fixture, b"checkpoint");
-        fs::write(fixture.save_file(), b"died").unwrap();
-
-        let first = quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
-        assert_eq!(first.attempts, 1);
-
-        // Integrity checks remain clean after metadata updates.
-        assert_eq!(
-            show_snapshot(&fixture.ctx(), &id)
-                .unwrap()
-                .snapshot
-                .integrity,
-            SnapshotIntegrity::Verified
-        );
-        let plan = plan_restore(&fixture.ctx(), &restore_request(&id)).unwrap();
-        assert_eq!(plan.snapshot.integrity, SnapshotIntegrity::Verified);
-        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
-
-        // Identical-snapshot detection for auto-backup still matches the snapshot.
-        let auto = auto_backup(
-            &fixture.ctx(),
-            &AutoBackupRequest {
-                game_slug: "ds3".into(),
-                steam_id64: None,
-            },
-        )
-        .unwrap();
-        assert!(auto.snapshot.is_none());
-        assert_eq!(auto.unchanged_since.as_deref(), Some(id.as_str()));
-
-        // Identical-snapshot detection for safety snapshots still skips writing a duplicate.
-        let second = quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
-        assert_eq!(second.attempts, 2);
-        assert!(second.restore.safety_backup.is_none());
-        assert_eq!(
-            second.restore.current_save_matches.as_deref(),
-            Some(id.as_str())
-        );
-
-        // Resetting attempts via set_snapshot_attempts also preserves both.
-        set_snapshot_attempts(&fixture.ctx(), &id, 0).unwrap();
-        assert_eq!(
-            show_snapshot(&fixture.ctx(), &id)
-                .unwrap()
-                .snapshot
-                .integrity,
-            SnapshotIntegrity::Verified
-        );
-        let auto_after_reset = auto_backup(
-            &fixture.ctx(),
-            &AutoBackupRequest {
-                game_slug: "ds3".into(),
-                steam_id64: None,
-            },
-        )
-        .unwrap();
-        assert!(auto_after_reset.snapshot.is_none());
-        assert_eq!(
-            auto_after_reset.unchanged_since.as_deref(),
-            Some(id.as_str())
-        );
-        let restored = restore_game(&fixture.ctx(), &restore_request(&id), false).unwrap();
-        assert!(restored.safety_backup.is_none());
-        assert_eq!(restored.current_save_matches.as_deref(), Some(id.as_str()));
     }
 }

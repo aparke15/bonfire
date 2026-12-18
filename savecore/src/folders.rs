@@ -7,7 +7,9 @@
 //! order; a folder a snapshot names that is missing from the list still
 //! shows up. Filed snapshots are never pruned by retention.
 
-use crate::store::{Location, LockedSnapshotStore, Sidecar, SnapshotId, SnapshotStore};
+use crate::store::{
+    Location, LockedSnapshotStore, Sidecar, SnapshotId, SnapshotStore, StoredSnapshot,
+};
 use anyhow::bail;
 use serde::{Deserialize, Serialize};
 
@@ -80,23 +82,29 @@ pub(crate) fn list(
     store: &SnapshotStore<'_>,
     game_slug: &str,
 ) -> anyhow::Result<Vec<(String, usize)>> {
-    let mut folders = read(store, game_slug)?
-        .into_iter()
-        .map(|name| (name, 0))
-        .collect::<Vec<_>>();
-    for entry in store.list(Some(game_slug), Location::Live)? {
-        let Some(folder) = entry.summary.folder else {
-            continue;
-        };
+    Ok(count(
+        read(store, game_slug)?,
+        &store.list(Some(game_slug), Location::Live)?,
+    ))
+}
+
+/// The folders `names` (a game's `folders.json`) and any others `live` (the
+/// game's live snapshots) are filed in, with their snapshot counts.
+pub(crate) fn count(names: Vec<String>, live: &[StoredSnapshot]) -> Vec<(String, usize)> {
+    let mut folders = names.into_iter().map(|name| (name, 0)).collect::<Vec<_>>();
+    for folder in live
+        .iter()
+        .filter_map(|entry| entry.summary.folder.as_ref())
+    {
         match folders
             .iter_mut()
             .find(|(name, _)| name.to_lowercase() == folder.to_lowercase())
         {
             Some((_, count)) => *count += 1,
-            None => folders.push((folder, 1)),
+            None => folders.push((folder.clone(), 1)),
         }
     }
-    Ok(folders)
+    folders
 }
 
 /// Adds a folder (no-op when it exists, in any letter case) and returns its

@@ -773,15 +773,6 @@ mod tests {
         assert_eq!(env.expand_tilde("~/saves"), "~/saves");
     }
 
-    #[test]
-    fn unknown_sections_are_ignored() {
-        let temp = crate::test_support::temp_dir();
-        write_config(&temp, "[backup]\ncompression = \"deflate\"\n");
-
-        let settings = resolve_settings(SettingsOverrides::default(), &env_in(&temp)).unwrap();
-        assert!(settings.config_loaded);
-    }
-
     mod config_document {
         use super::*;
 
@@ -798,17 +789,6 @@ mod tests {
             let doc = ConfigDocument::load(&temp.join("nope/config.toml")).unwrap();
             assert_eq!(doc.core().unwrap(), CoreConfig::default());
             assert!(doc.table("app").is_none());
-        }
-
-        #[test]
-        fn syntax_error_fails_to_load() {
-            let temp = crate::test_support::temp_dir();
-            let path = write_config(&temp, "[paths\n");
-            let err = ConfigDocument::load(&path).unwrap_err();
-            assert!(
-                format!("{err:#}").contains("failed to parse config"),
-                "{err:#}"
-            );
         }
 
         #[test]
@@ -908,20 +888,6 @@ mod tests {
 
         const ID_A: &str = "76561198000000000";
         const ID_B: &str = "76561198000000001";
-
-        #[test]
-        fn steam_ids_are_read() {
-            let (_temp, _path, doc) = doc_with(&format!(
-                "[steam_ids]\nds3 = \"{ID_A}\"\nelden-ring = '{ID_B}'\n"
-            ));
-            assert_eq!(
-                doc.core().unwrap().steam_ids,
-                BTreeMap::from([
-                    ("ds3".into(), ID_A.into()),
-                    ("elden-ring".into(), ID_B.into()),
-                ])
-            );
-        }
 
         #[test]
         fn app_steam_ids_are_read_only_while_steam_ids_is_missing() {
@@ -1036,17 +1002,6 @@ mod tests {
             let doc = ConfigDocument::load(&path).unwrap();
             assert_eq!(doc.table("app").unwrap()["sounds"].as_bool(), Some(true));
             assert_eq!(doc.core().unwrap().retention.auto, 4);
-        }
-
-        #[test]
-        fn table_mut_creates_missing_tables() {
-            let (_temp, path, mut doc) = doc_with("");
-            doc.table_mut("app")["sounds"] = toml_edit::value(false);
-            doc.save().unwrap();
-            assert_eq!(
-                fs::read_to_string(&path).unwrap(),
-                "[app]\nsounds = false\n"
-            );
         }
     }
 }

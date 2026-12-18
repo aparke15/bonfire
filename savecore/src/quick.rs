@@ -105,10 +105,13 @@ pub(crate) fn quicksaves(
     Ok(store
         .list(Some(game_slug), Location::Live)?
         .into_iter()
-        .filter(|entry| {
-            entry.summary.kind == Some(SnapshotKind::Quick) && entry.summary.archive_size.is_some()
-        })
+        .filter(is_quicksave)
         .collect())
+}
+
+/// Whether `entry` is a complete quicksave.
+pub(crate) fn is_quicksave(entry: &StoredSnapshot) -> bool {
+    entry.summary.kind == Some(SnapshotKind::Quick) && entry.summary.archive_size.is_some()
 }
 
 /// Resolves a selection to the snapshot ID it names.

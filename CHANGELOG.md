@@ -4,6 +4,10 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+- Detected locations for Sekiro: a new snapshot gets the area the character you're playing is in, such as "Ashina Outskirts" or "Senpou Temple, Mt. Kongo", named with the game's own text. The character is the one whose play time changed since the previous snapshot, as in Elden Ring. A location you type always wins.
+- Game manifests have a `locations` key that turns on detected locations, separately from `characters`, which turns on moving characters.
+
 ### Changed
 - The desktop app shows a game's snapshots faster: it reads them once instead of four times, taking about 70 ms instead of 540 ms for 500 snapshots. Elden Ring quicksaves and quickloads are about 40 ms faster, because location detection checks only the played character's slot.
 - Detected Elden Ring locations now include the Site of Grace where the character last rested, such as "Limgrave — Agheel Lake North" or "Roundtable Hold — Table of Lost Grace". A grace with the same name as its place is shown once. When the grace can't be read, or isn't one of the game's, the location is the place alone. When the place is unknown but the grace is known, the location is the grace alone, since grace names come from the game's own data. Existing snapshots keep their locations.

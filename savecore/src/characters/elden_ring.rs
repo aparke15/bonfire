@@ -24,6 +24,7 @@
 
 mod places;
 
+use crate::detect::summary::{self, PlayTime};
 use anyhow::{bail, ensure};
 use md5::{Digest, Md5};
 use std::fmt;
@@ -240,22 +241,19 @@ fn slot_checksum_ok(bytes: &[u8], index: usize) -> bool {
 /// with the most play time (the first of equals). `None` when no slot is in
 /// use, or when several changed, since then which was played last is unknown.
 pub fn played_slot(current: &SaveInfo, previous: Option<&SaveInfo>) -> Option<usize> {
-    let in_use = || current.slots.iter().filter(|slot| slot.active);
     // Another account's save says nothing about this one's characters.
     let previous = previous.filter(|previous| previous.steam_id64 == current.steam_id64);
-    if let Some(previous) = previous {
-        let mut changed = in_use()
-            .filter(|slot| slot.seconds_played != previous.slots[slot.index].seconds_played);
-        match (changed.next(), changed.next()) {
-            (Some(slot), None) => return Some(slot.index),
-            (Some(_), Some(_)) => return None,
-            (None, _) => {}
-        }
-    }
-    in_use()
-        .rev()
-        .max_by_key(|slot| slot.seconds_played)
-        .map(|slot| slot.index)
+    summary::played_slot(&play_times(current), previous.map(play_times).as_deref())
+}
+
+fn play_times(info: &SaveInfo) -> Vec<PlayTime> {
+    info.slots
+        .iter()
+        .map(|slot| PlayTime {
+            in_use: slot.active,
+            seconds_played: slot.seconds_played,
+        })
+        .collect()
 }
 
 /// The name of the place the character in `slot` is, from our own table

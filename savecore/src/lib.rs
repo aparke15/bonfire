@@ -7,6 +7,7 @@ pub mod characters;
 pub mod clock;
 pub mod config;
 pub mod context;
+mod detect;
 pub mod folders;
 pub mod locations;
 pub mod manifest;
@@ -47,6 +48,10 @@ pub struct GameManifest {
     /// The save format, when moving characters between saves is supported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub characters: Option<CharacterFormat>,
+    /// The save format, when Bonfire can read where the character being
+    /// played is (see [`snapshot::SnapshotMetadata::location`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locations: Option<LocationFormat>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +59,15 @@ pub struct GameManifest {
 pub enum CharacterFormat {
     /// [`characters::elden_ring`].
     EldenRing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocationFormat {
+    /// [`characters::elden_ring`].
+    EldenRing,
+    /// Sekiro's `S0000.sl2`.
+    Sekiro,
 }
 
 impl GameManifest {

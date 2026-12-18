@@ -118,6 +118,7 @@
       "S*.sl2",
       "S*.sl2.bak"
     ],
+    "locations": "sekiro",
     "notes": null
   },
   {
@@ -144,6 +145,7 @@
       "ER*.co2.bak"
     ],
     "characters": "elden_ring",
+    "locations": "elden_ring",
     "notes": "Seamless Co-op saves use .co2. Restores take effect at the title screen until the 'updating save data' toast."
   },
   {

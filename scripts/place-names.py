@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Regenerates a game's place-name table for detected locations from the
+game's own text (Elden Ring's has its own script, elden-ring-graces.py).
+
+    python scripts/place-names.py sekiro --game "<Steam>/steamapps/common/Sekiro" \
+        --smithbox <a Smithbox checkout>
+
+Sekiro: writes savecore/src/detect/sekiro/places.rs from the English
+PlaceName text (地名.fmg in msg/engus/item.msgbnd.dcx, inside Data1.bdt),
+and notes sekiro.exe's file version in it.
+
+The archives are encrypted with keys the modding tools publish. This script
+doesn't carry them: it reads them from a checkout of Smithbox
+(https://github.com/vawser/Smithbox, GPL-3.0), from `ArchiveKeys.cs`. Sekiro's
+files are compressed with Oodle, so this runs on Windows only, using the
+game's own oo2core_6_win64.dll.
+
+Needs Python 3.10+ with `cryptography`.
+"""
+
+import argparse
+import ctypes
+import pathlib
+import re
+import string
+import struct
+import sys
+
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.serialization import load_pem_public_key
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def archive_key(smithbox, dictionary, archive):
+    """The RSA public key of `archive` in ArchiveKeys.cs's `dictionary`."""
+    pem = r"(-----BEGIN RSA PUBLIC KEY-----.*?-----END RSA PUBLIC KEY-----)"
+    pattern = rf'{dictionary} = new.*?\["{archive}"\]\s*=\s*@"{pem}"'
+    for path in sorted(pathlib.Path(smithbox).rglob("ArchiveKeys.cs")):
+        match = re.search(pattern, path.read_text(encoding="utf-8-sig"), re.S)
+        if match:
+            return load_pem_public_key(match.group(1).encode()).public_numbers()
+    sys.exit(f"no ArchiveKeys.cs under {smithbox} has {dictionary}[{archive}]")
+
+
+def file_version(path):
+    """A Windows executable's file version, such as 1.6.0.0."""
+    version = ctypes.WinDLL("version")
+    version.GetFileVersionInfoSizeW.restype = ctypes.c_uint32
+    version.GetFileVersionInfoSizeW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p]
+    version.GetFileVersionInfoW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+    version.VerQueryValueW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_void_p]
+    size = version.GetFileVersionInfoSizeW(str(path), None)
+    info = ctypes.create_string_buffer(size)
+    fixed, length = ctypes.c_void_p(), ctypes.c_uint32()
+    if not (
+        size
+        and version.GetFileVersionInfoW(str(path), 0, size, info)
+        and version.VerQueryValueW(info, "\\", ctypes.byref(fixed), ctypes.byref(length))
+    ):
+        sys.exit(f"{path} has no version")
+    # VS_FIXEDFILEINFO: dwFileVersionMS and dwFileVersionLS at +0x08.
+    high, low = struct.unpack_from("<II", ctypes.string_at(fixed.value, length.value), 0x08)
+    return f"{high >> 16}.{high & 0xFFFF}.{low >> 16}.{low & 0xFFFF}"
+
+
+def rsa_public_decrypt(data, key):
+    size = (key.n.bit_length() + 7) // 8
+    out = bytearray()
+    for i in range(0, len(data), size):
+        block = pow(int.from_bytes(data[i:i + size], "big"), key.e, key.n)
+        out += block.to_bytes(size - 1, "big")
+    return bytes(out)
+
+
+def path_hash(path):
+    """The 32-bit path hash of DS3's and Sekiro's archives."""
+    value = 0
+    for char in path.lower():
+        value = (value * 37 + ord(char)) & 0xFFFF_FFFF
+    return value
+
+
+def archive_file(game, archive, key, path):
+    """One file from <archive>.bdt, decrypted and decompressed. DS3's and
+    Sekiro's BHD5 file headers are 40 bytes: a 32-bit path hash, the padded
+    size, the offset, the SHA and AES-key offsets, and the unpadded size."""
+    bhd = rsa_public_decrypt((game / f"{archive}.bhd").read_bytes(), key)
+    assert bhd[:4] == b"BHD5", bhd[:16]
+    wanted = path_hash(path)
+    bucket_count, buckets = struct.unpack_from("<ii", bhd, 0x10)
+    for bucket in range(bucket_count):
+        count, at = struct.unpack_from("<ii", bhd, buckets + bucket * 8)
+        for i in range(count):
+            name_hash, padded, offset, _, aes, size = struct.unpack_from("<IiqqqQ", bhd, at + i * 40)
+            if name_hash != wanted:
+                continue
+            with open(game / f"{archive}.bdt", "rb") as bdt:
+                bdt.seek(offset)
+                data = bytearray(bdt.read(padded))
+            if aes:
+                aes_key = bhd[aes:aes + 16]
+                for r in range(struct.unpack_from("<i", bhd, aes + 16)[0]):
+                    start, end = struct.unpack_from("<qq", bhd, aes + 20 + r * 16)
+                    if start != -1 and end > start:
+                        decryptor = Cipher(algorithms.AES(aes_key), modes.ECB()).decryptor()
+                        data[start:end] = decryptor.update(bytes(data[start:end])) + decryptor.finalize()
+            # The unpadded size is 0 when the file needs no padding.
+            return dcx(bytes(data[:size] if size else data), game / "oo2core_6_win64.dll")
+    sys.exit(f"{path} isn't in {archive}")
+
+
+def dcx(data, oodle_dll):
+    """Decompresses a DCX container compressed with Oodle Kraken."""
+    assert data[:4] == b"DCX\0", data[:16]
+    kind = data[0x28:0x2C]
+    size, packed_size = struct.unpack_from(">II", data, 0x1C)
+    packed = data[0x4C:0x4C + packed_size]
+    if kind != b"KRAK":
+        sys.exit(f"unexpected DCX compression {kind}")
+    oodle = ctypes.WinDLL(str(oodle_dll))
+    decompress = oodle.OodleLZ_Decompress
+    decompress.restype = ctypes.c_int64
+    decompress.argtypes = [ctypes.c_char_p, ctypes.c_int64, ctypes.c_void_p, ctypes.c_int64]
+    decompress.argtypes += [ctypes.c_int] * 3 + [ctypes.c_void_p, ctypes.c_int64]
+    decompress.argtypes += [ctypes.c_void_p] * 3 + [ctypes.c_int64, ctypes.c_int]
+    # The same call now and then returns 0 for input it decompresses on the
+    # next try (see elden-ring-graces.py), so try a few times.
+    for _ in range(10):
+        out = ctypes.create_string_buffer(size)
+        got = decompress(packed, len(packed), out, size, 1, 0, 0, None, 0, None, None, None, 0, 3)
+        if got == size:
+            return out.raw
+    sys.exit(f"Oodle couldn't decompress {size} bytes")
+
+
+def utf16z(data, at):
+    end = at
+    while data[end:end + 2] != b"\0\0":
+        end += 2
+    return data[at:end].decode("utf-16-le")
+
+
+def bnd4(data):
+    """{name: data} for the files in a BND4 binder."""
+    assert data[:4] == b"BND4", data[:16]
+    count = struct.unpack_from("<i", data, 0x0C)[0]
+    header_size = struct.unpack_from("<q", data, 0x20)[0]
+    assert data[0x30] == 1 and header_size == 0x24, "expected UTF-16 names and 0x24-byte file headers"
+    files = {}
+    for i in range(count):
+        header = 0x40 + i * header_size
+        size = struct.unpack_from("<q", data, header + 0x08)[0]
+        offset, _, name_at = struct.unpack_from("<Iii", data, header + 0x18)
+        files[utf16z(data, name_at).rsplit("\\", 1)[-1]] = data[offset:offset + size]
+    return files
+
+
+def fmg(data):
+    """{text ID: text} of an FMG (version 2, 64-bit offsets)."""
+    assert data[2] == 2, data[:4]
+    group_count = struct.unpack_from("<i", data, 0x0C)[0]
+    offsets = struct.unpack_from("<q", data, 0x18)[0]
+    texts = {}
+    for group in range(group_count):
+        index, first, last, _ = struct.unpack_from("<iiii", data, 0x28 + group * 16)
+        for k, text_id in enumerate(range(first, last + 1)):
+            at = struct.unpack_from("<q", data, offsets + (index + k) * 8)[0]
+            if at > 0:
+                texts[text_id] = utf16z(data, at)
+    return texts
+
+
+def rust_string(text):
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def write_table(out, template, names, **notes):
+    """Writes `names` ({ID: name}) as the match arms of `template`'s
+    `name()`. Runs of spaces in the game's text become one: Sekiro's says
+    "Senpou Temple, Mt.  Kongo"."""
+    rows = [f"        {place_id} => {rust_string(' '.join(name.split()))}," for place_id, name in sorted(names.items())]
+    text = string.Template(template).substitute(count=len(names), rows="\n".join(rows), **notes)
+    out.write_bytes(text.encode("utf-8"))
+    print(f"wrote {len(names)} places to {out}", file=sys.stderr)
+
+
+def sekiro(args):
+    version = file_version(args.game / "sekiro.exe")
+    key = archive_key(args.smithbox, "SekiroKeys", "Data1")
+    binder = bnd4(archive_file(args.game, "Data1", key, "/msg/engus/item.msgbnd.dcx"))
+    names = {place_id: name for place_id, name in fmg(binder["地名.fmg"]).items() if name.strip()}
+    write_table(ROOT / "savecore/src/detect/sekiro/places.rs", SEKIRO_TEMPLATE, names, version=version)
+
+
+SEKIRO_TEMPLATE = """\
+//! Sekiro place names by place ID (the u32 at `+0x32` of a profile
+//! summary), from the game's own text: every name in its English PlaceName
+//! text (地名.fmg). Generated by `scripts/place-names.py sekiro`; rerun it
+//! rather than editing.
+//!
+//! They name areas, such as 1100 "Ashina Outskirts", not Sculptor's Idols.
+//! An ID the text doesn't name (a mod, or a game update) gives no name.
+//! Nothing here is copied from another save tool.
+//!
+//! Source: sekiro.exe $version, $count places.
+
+/// The name of place `id`.
+pub fn name(id: u32) -> Option<&'static str> {
+    Some(match id {
+$rows
+        _ => return None,
+    })
+}
+"""
+
+GAMES = {"sekiro": sekiro}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("name", choices=sorted(GAMES), help="the game whose table to write")
+    parser.add_argument("--game", required=True, type=pathlib.Path, help="the game's install folder")
+    parser.add_argument("--smithbox", required=True, type=pathlib.Path, help="a Smithbox checkout, for the keys")
+    args = parser.parse_args()
+    GAMES[args.name](args)
+
+
+if __name__ == "__main__":
+    main()

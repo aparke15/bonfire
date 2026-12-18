@@ -30,6 +30,10 @@ const ER_PROTON_SAVE_SUBDIR: &str =
     "compatdata/1245620/pfx/drive_c/users/steamuser/AppData/Roaming/EldenRing";
 const ER_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"1245620\"\n  \"name\" \"ELDEN RING\"\n  \"installdir\" \"ELDEN RING\"\n}\n";
 
+const SEKIRO_PROTON_SAVE_SUBDIR: &str =
+    "compatdata/814380/pfx/drive_c/users/steamuser/AppData/Roaming/Sekiro";
+const SEKIRO_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"814380\"\n  \"name\" \"Sekiro\"\n  \"installdir\" \"Sekiro\"\n}\n";
+
 /// A temporary directory, deleted on drop.
 pub struct TestDir {
     _dir: tempfile::TempDir,
@@ -165,13 +169,38 @@ impl Fixture {
     /// Elden Ring installed, with `save` as the live `ER0000.sl2` of
     /// [`STEAM_ID`].
     pub fn elden_ring(save: &[u8]) -> Self {
+        Self::installed(
+            ("EldenRing", ER_PROTON_SAVE_SUBDIR),
+            ("appmanifest_1245620.acf", ER_APP_MANIFEST),
+            ("ER0000.sl2", save),
+        )
+    }
+
+    /// Sekiro installed, with `save` as the live `S0000.sl2` of
+    /// [`STEAM_ID`].
+    pub fn sekiro(save: &[u8]) -> Self {
+        Self::installed(
+            ("Sekiro", SEKIRO_PROTON_SAVE_SUBDIR),
+            ("appmanifest_814380.acf", SEKIRO_APP_MANIFEST),
+            ("S0000.sl2", save),
+        )
+    }
+
+    /// A game installed in the main Steam library, with its save folder
+    /// (under `%AppData%` on Windows, or the Proton subdirectory) for
+    /// [`STEAM_ID`] holding one save file.
+    fn installed(
+        (app_data_dir, proton_subdir): (&str, &str),
+        (app_manifest_name, app_manifest): (&str, &str),
+        (save_name, save): (&str, &[u8]),
+    ) -> Self {
         let dir = temp_dir();
         let steam_root = dir.join("steam");
         let steamapps = steam_root.join("steamapps");
         fs::create_dir_all(&steamapps).unwrap();
         let save_parent = match Os::host() {
-            Os::Windows => app_data(&dir).join("EldenRing"),
-            Os::Linux => steamapps.join(ER_PROTON_SAVE_SUBDIR),
+            Os::Windows => app_data(&dir).join(app_data_dir),
+            Os::Linux => steamapps.join(proton_subdir),
         };
         let save_dir = save_parent.join(STEAM_ID);
         fs::create_dir_all(&save_dir).unwrap();
@@ -180,8 +209,8 @@ impl Fixture {
             "\"libraryfolders\"\n{\n}\n",
         )
         .unwrap();
-        fs::write(steamapps.join("appmanifest_1245620.acf"), ER_APP_MANIFEST).unwrap();
-        fs::write(save_dir.join("ER0000.sl2"), save).unwrap();
+        fs::write(steamapps.join(app_manifest_name), app_manifest).unwrap();
+        fs::write(save_dir.join(save_name), save).unwrap();
         let backup_root = dir.join("data/backups");
         Self {
             dir,
@@ -304,6 +333,7 @@ pub fn manifest(slug: &str) -> GameManifest {
         patterns: Vec::new(),
         notes: None,
         characters: None,
+        locations: None,
     }
 }
 

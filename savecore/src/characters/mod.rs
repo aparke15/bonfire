@@ -71,39 +71,6 @@ fn list_or_none(files: &[String]) -> String {
     }
 }
 
-/// Where the character being played is in a new snapshot's `files` (paths
-/// in the save directory, and contents), named for the snapshot's location.
-/// Only the game's main save file is read: `ER0000.sl2`, or `ER0000.co2`
-/// when that's the one that changed, never `practicing/ER0000.sl2` or a
-/// backup. `previous` gives a file of the game's previous snapshot by its
-/// path, which tells which character was played. `None` on any doubt.
-pub(crate) fn detect_location(
-    format: CharacterFormat,
-    files: &[(String, Vec<u8>)],
-    previous: impl Fn(&str) -> Option<Vec<u8>>,
-) -> Option<String> {
-    match format {
-        CharacterFormat::EldenRing => {
-            let candidates: Vec<_> = elden_ring::MAIN_FILES
-                .iter()
-                .filter_map(|main| {
-                    files
-                        .iter()
-                        .find(|(path, _)| path.eq_ignore_ascii_case(main))
-                })
-                .map(|(path, bytes)| (bytes.as_slice(), previous(path)))
-                .collect();
-            // The file that changed since the previous snapshot (or is new)
-            // is the one being played; otherwise the first.
-            let (current, before) = candidates
-                .iter()
-                .find(|(current, before)| before.as_deref() != Some(*current))
-                .or(candidates.first())?;
-            elden_ring::detect_location(current, before.as_deref())
-        }
-    }
-}
-
 fn read_slots(format: CharacterFormat, bytes: &[u8]) -> anyhow::Result<(u64, Vec<CharacterSlot>)> {
     match format {
         CharacterFormat::EldenRing => {
@@ -348,12 +315,7 @@ pub(crate) fn copy(
 #[cfg(test)]
 mod tests {
     use super::elden_ring::fake::{self, Character};
-    use crate::{
-        api,
-        snapshot::{LocationSource, SnapshotMetadata},
-        test_support::Fixture,
-        types::*,
-    };
+    use crate::{api, test_support::Fixture, types::*};
     use std::fs;
 
     const ME: u64 = 76_561_198_000_000_000;
@@ -603,143 +565,6 @@ mod tests {
         let second = super::elden_ring::read(&second).unwrap();
         assert_eq!(second.slots[1].name.as_deref(), Some("Second"));
         assert_eq!(live(&fixture), first);
-    }
-
-    fn back_up(fixture: &Fixture, location: Option<&str>) -> SnapshotMetadata {
-        api::backup_game(
-            &fixture.ctx(),
-            &BackupRequest {
-                game_slug: "elden-ring".into(),
-                location: location.map(str::to_string),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .metadata
-        .unwrap()
-    }
-
-    fn located(metadata: &SnapshotMetadata) -> (Option<&str>, Option<LocationSource>) {
-        (metadata.location.as_deref(), metadata.location_source)
-    }
-
-    #[test]
-    fn new_snapshots_get_the_played_character_s_location() {
-        let fixture = Fixture::elden_ring(&fake::played_with_graces("played-before.sl2"));
-        // No previous snapshot: the most played character, in Roundtable Hold.
-        let first = back_up(&fixture, None);
-        assert_eq!(
-            located(&first),
-            (
-                Some("Roundtable Hold — Table of Lost Grace"),
-                Some(LocationSource::Detected)
-            )
-        );
-        // Then slot 6 is played, in Limgrave, last rested at Agheel Lake North.
-        fs::write(
-            fixture.save_dir.join("ER0000.sl2"),
-            fake::played_with_graces("played-after.sl2"),
-        )
-        .unwrap();
-        let second = back_up(&fixture, None);
-        assert_eq!(
-            located(&second),
-            (
-                Some("Limgrave — Agheel Lake North"),
-                Some(LocationSource::Detected)
-            )
-        );
-        // The snapshot list shows it.
-        let listed = api::list_snapshots(
-            &fixture.ctx(),
-            Some("elden-ring"),
-            &SnapshotFilter::Location("limgrave — agheel lake north".into()),
-        )
-        .unwrap();
-        assert_eq!(listed.snapshots.len(), 1);
-        assert_eq!(
-            listed.snapshots[0].location.as_deref(),
-            Some("Limgrave — Agheel Lake North")
-        );
-    }
-
-    #[test]
-    fn a_typed_location_is_never_overwritten() {
-        let fixture = Fixture::elden_ring(&fake::fixture("played-after.sl2"));
-        let typed = back_up(&fixture, Some(" Margit, again "));
-        assert_eq!(
-            located(&typed),
-            (Some("Margit, again"), Some(LocationSource::Player))
-        );
-
-        // Changing a detected location makes it the player's.
-        let detected = back_up(&fixture, None);
-        assert_eq!(detected.location_source, Some(LocationSource::Detected));
-        let ctx = fixture.ctx();
-        let id = ctx
-            .snapshots()
-            .list(Some("elden-ring"), crate::store::Location::Live)
-            .unwrap()[0]
-            .id
-            .clone();
-        api::set_location(&ctx, &[id.to_string()], Some("Agheel Lake North")).unwrap();
-        let metadata = ctx.snapshots().load(&id).unwrap().metadata;
-        assert_eq!(
-            located(&metadata),
-            (Some("Agheel Lake North"), Some(LocationSource::Player))
-        );
-        api::set_location(&ctx, &[id.to_string()], None).unwrap();
-        let metadata = ctx.snapshots().load(&id).unwrap().metadata;
-        assert_eq!(located(&metadata), (None, None));
-    }
-
-    #[test]
-    fn only_the_main_save_file_is_read() {
-        // The main save has no characters; the practice save and the backup
-        // do, but aren't the game being played.
-        let fixture = Fixture::elden_ring(&fake::save(ME, &[]));
-        let played = fake::fixture("played-after.sl2");
-        fs::create_dir_all(fixture.save_dir.join("practicing")).unwrap();
-        fs::write(fixture.save_dir.join("practicing/ER0000.sl2"), &played).unwrap();
-        fs::write(fixture.save_dir.join("ER0000.sl2.bak"), &played).unwrap();
-        let metadata = back_up(&fixture, None);
-        assert_eq!(metadata.files.len(), 3);
-        assert_eq!(located(&metadata), (None, None));
-    }
-
-    #[test]
-    fn a_seamless_co_op_save_is_read_when_it_is_the_one_played() {
-        let before = fake::fixture("played-before.sl2");
-        let fixture = Fixture::elden_ring(&before);
-        let co2 = fixture.save_dir.join("ER0000.co2");
-        fs::write(&co2, &before).unwrap();
-        // Both new: the vanilla save comes first.
-        assert_eq!(
-            back_up(&fixture, None).location.as_deref(),
-            Some("Roundtable Hold")
-        );
-        // Only the co-op save changed: it's the one being played.
-        fs::write(&co2, fake::fixture("played-after.sl2")).unwrap();
-        assert_eq!(
-            back_up(&fixture, None).location.as_deref(),
-            Some("Limgrave")
-        );
-    }
-
-    #[test]
-    fn games_without_a_character_format_get_no_location() {
-        let fixture = Fixture::ds3();
-        let metadata = api::backup_game(
-            &fixture.ctx(),
-            &BackupRequest {
-                game_slug: "ds3".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .metadata
-        .unwrap();
-        assert_eq!(located(&metadata), (None, None));
     }
 
     #[test]

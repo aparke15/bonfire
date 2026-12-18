@@ -164,6 +164,7 @@ A location is a free-text place name on a snapshot, such as "Stormveil Castle", 
 - Setting or renaming a location shows an 8-second **Undo** toast (**Ctrl+Z**) that puts the old location back.
 - Names ignore letter case and surrounding spaces when grouped, so "stormhill" and "Stormhill" are one location, shown with the first spelling used.
 - **Elden Ring** fills in the location for you: each new snapshot gets the place where the character you're playing is and the Site of Grace where they last rested, such as "Limgrave — Agheel Lake North" or "Stormveil Castle — Secluded Cell". The character is the one whose play time changed since the last snapshot. If Bonfire can't tell the grace (or it's from a mod), the location is just the place, such as "Limgrave". If it doesn't know the place, it's just the grace. If it knows neither, there's no location. A location you type always wins, and editing a detected location makes it yours. Each place and grace pair is its own location under **Locations**.
+- **Sekiro** fills in the area where the character you're playing is, such as "Ashina Outskirts" or "Senpou Temple, Mt. Kongo", named as the game names it. As in Elden Ring, the character is the one whose play time changed since the last snapshot. If Bonfire can't tell, there's no location. A location you type always wins.
 
 Locations don't keep quick, auto or safety snapshots from being rotated out; the dialog says so when it applies. Labels and folders keep them.
 

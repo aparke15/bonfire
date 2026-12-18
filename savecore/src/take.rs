@@ -15,9 +15,9 @@
 //! purging expired trash.
 
 use crate::{
-    archive, characters,
+    archive,
     context::{Context, Game},
-    folders, locations, process, quick, resolve, retention,
+    detect, folders, locations, process, quick, resolve, retention,
     snapshot::{
         self, FORMAT_VERSION, LocationSource, PAYLOAD_FILE, SnapshotFile, SnapshotKind,
         SnapshotMetadata,
@@ -267,13 +267,13 @@ impl SaveReading<'_> {
         if locations::normalize(details.location.as_deref()).is_some() {
             return None;
         }
-        let format = self.game.manifest.characters?;
+        let format = self.game.manifest.locations?;
         let previous = store
             .list(Some(&self.game.manifest.slug), Location::Live)
             .unwrap_or_default()
             .into_iter()
             .find_map(|entry| store.load(&entry.id).ok());
-        characters::detect_location(format, self.contents(), |path| {
+        detect::location(format, self.contents(), |path| {
             let previous = previous.as_ref()?;
             let recorded = previous
                 .metadata

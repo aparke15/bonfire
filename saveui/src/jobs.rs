@@ -8,9 +8,9 @@ use savecore::{
     Context, api, locations,
     types::{
         BackupRequest, BackupResult, CharactersRequest, CharactersResult, CopyCharacterRequest,
-        CopyCharacterResult, DetectGamesResult, EffectiveSettingsResult, ListFoldersResult,
+        CopyCharacterResult, DetectGamesResult, EffectiveSettingsResult, GameSnapshotsResult,
         QuickSelection, QuickSlotsResult, RestorePlanResult, RestoreRequest, RestoreResult,
-        ShowSnapshotResult, SnapshotFilter, SnapshotSummary, TrashEntry,
+        ShowSnapshotResult, SnapshotFilter, SnapshotSummary,
     },
 };
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -217,15 +217,6 @@ pub enum Organized {
     },
 }
 
-/// Everything the snapshot browser shows for one game.
-#[derive(Debug)]
-pub struct GameSnapshots {
-    pub snapshots: Vec<SnapshotSummary>,
-    pub quick: QuickSlotsResult,
-    pub folders: ListFoldersResult,
-    pub trash: Vec<TrashEntry>,
-}
-
 pub type Outcome<T> = Result<T, String>;
 
 // Sent once per job over a channel; boxing the big results buys nothing.
@@ -236,7 +227,7 @@ pub enum Done {
     Snapshots {
         game: String,
         request: u64,
-        result: Outcome<GameSnapshots>,
+        result: Outcome<GameSnapshotsResult>,
     },
     Details {
         id: String,
@@ -379,20 +370,7 @@ fn run(job: Job, hub: &Hub) -> Done {
             Ok((games, api::effective_settings(&ctx)))
         })),
         Job::Snapshots { game, request } => Done::Snapshots {
-            result: ctx.and_then(|ctx| {
-                let snapshots = api::list_snapshots(&ctx, Some(&game), &SnapshotFilter::All)
-                    .map_err(text)?
-                    .snapshots;
-                let quick = api::quick_slots(&ctx, &game).map_err(text)?;
-                let folders = api::list_folders(&ctx, &game).map_err(text)?;
-                let trash = api::list_trash(&ctx, Some(&game)).map_err(text)?.entries;
-                Ok(GameSnapshots {
-                    snapshots,
-                    quick,
-                    folders,
-                    trash,
-                })
-            }),
+            result: ctx.and_then(|ctx| api::game_snapshots(&ctx, &game).map_err(text)),
             game,
             request,
         },

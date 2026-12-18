@@ -516,6 +516,18 @@ pub struct ListFoldersResult {
     pub unfiled_count: usize,
 }
 
+/// Everything a snapshot browser shows for one game (see
+/// [`crate::api::game_snapshots`]).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameSnapshotsResult {
+    /// Newest first.
+    pub snapshots: Vec<SnapshotSummary>,
+    pub quick: QuickSlotsResult,
+    pub folders: ListFoldersResult,
+    /// Most recently deleted first.
+    pub trash: Vec<TrashEntry>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocationInfo {
     pub name: String,

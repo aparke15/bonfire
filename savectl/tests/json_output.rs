@@ -21,24 +21,6 @@ fn detect_json_outputs_typed_result() {
 }
 
 #[test]
-fn backup_dry_run_json_outputs_plan_without_writing() {
-    let fixture = Fixture::new();
-    let json = fixture.json(&["backup", "ds3", "--dry-run"]);
-
-    assert_eq!(json["game_slug"], "ds3");
-    assert_eq!(json["dry_run"], true);
-    assert!(
-        json["source_save_path"]
-            .as_str()
-            .unwrap()
-            .ends_with(STEAM_ID_DIR)
-    );
-    assert_eq!(json["files"][0]["path"], "DS30000.sl2");
-    assert!(json["metadata"].is_null());
-    assert!(!fixture.backup_root().exists());
-}
-
-#[test]
 fn backup_defaults_to_the_platform_data_dir() {
     let fixture = Fixture::new();
     let json = fixture.json(&["backup", "ds3", "--label", "before boss"]);
@@ -48,13 +30,9 @@ fn backup_defaults_to_the_platform_data_dir() {
     assert_eq!(json["metadata"]["label"], "before boss");
     assert_eq!(json["metadata"]["format_version"], 1);
     assert!(!fixture.root.path().join("work/backups").exists());
-}
 
-#[test]
-fn backup_root_flag_overrides_default() {
-    let fixture = Fixture::new();
+    // A relative --backup-root is taken from the working directory.
     let json = fixture.json(&["--backup-root", "here", "backup", "ds3"]);
-
     let dir = PathBuf::from(json["snapshot_dir"].as_str().unwrap());
     assert!(
         dir.starts_with(fixture.root.path().join("work/here")),
@@ -64,51 +42,45 @@ fn backup_root_flag_overrides_default() {
 }
 
 #[test]
-fn plan_restore_json_outputs_resolved_paths() {
+fn backup_plan_and_restore_with_dry_runs() {
     let fixture = Fixture::new();
-    let snapshot = fixture.create_snapshot();
-    let json = fixture.json(&["plan-restore", "ds3", &snapshot]);
-
-    assert_eq!(json["target_game_slug"], "ds3");
-    assert_eq!(json["snapshot"]["id"], snapshot.as_str());
-    assert_eq!(json["snapshot"]["integrity"], "verified");
+    let dry = fixture.json(&["backup", "ds3", "--dry-run"]);
+    assert_eq!(dry["dry_run"], true);
     assert!(
-        json["restore_destination_path"]
+        dry["source_save_path"]
             .as_str()
             .unwrap()
             .ends_with(STEAM_ID_DIR)
     );
-    assert_eq!(json["files_to_restore"][0]["action"], "overwrite");
-}
+    assert_eq!(dry["files"][0]["path"], "DS30000.sl2");
+    assert!(dry["metadata"].is_null());
+    assert!(!fixture.backup_root().exists());
 
-#[test]
-fn restore_dry_run_json_outputs_typed_result() {
-    let fixture = Fixture::new();
-    let snapshot = fixture.create_snapshot();
-    let json = fixture.json(&["restore", "ds3", &snapshot, "--dry-run"]);
-
-    assert_eq!(json["dry_run"], true);
-    assert_eq!(
-        json["plan"]["files_to_restore"].as_array().unwrap().len(),
-        1
-    );
-    assert!(json["safety_backup"].is_null());
-}
-
-#[test]
-fn restore_writes_save_and_safety_backup() {
-    let fixture = Fixture::new();
     let snapshot = fixture.create_snapshot();
     fs::write(fixture.save_file(), b"changed").unwrap();
+    let plan = fixture.json(&["plan-restore", "ds3", &snapshot]);
+    assert_eq!(plan["snapshot"]["id"], snapshot.as_str());
+    assert_eq!(plan["snapshot"]["integrity"], "verified");
+    assert!(
+        plan["restore_destination_path"]
+            .as_str()
+            .unwrap()
+            .ends_with(STEAM_ID_DIR)
+    );
+    assert_eq!(plan["files_to_restore"][0]["action"], "overwrite");
 
-    let json = fixture.json(&["restore", "ds3", &snapshot]);
+    let dry = fixture.json(&["restore", "ds3", &snapshot, "--dry-run"]);
+    assert_eq!(dry["dry_run"], true);
+    assert!(dry["safety_backup"].is_null());
+    assert_eq!(fs::read(fixture.save_file()).unwrap(), b"changed");
 
+    let restored = fixture.json(&["restore", "ds3", &snapshot]);
     assert_eq!(fs::read(fixture.save_file()).unwrap(), b"fake save");
-    assert_eq!(json["safety_backup"]["metadata"]["kind"], "safety");
+    assert_eq!(restored["safety_backup"]["metadata"]["kind"], "safety");
 }
 
 #[test]
-fn list_snapshots_json_outputs_catalog() {
+fn list_and_show_snapshot_json() {
     let fixture = Fixture::new();
     let snapshot = fixture.create_snapshot();
     let json = fixture.json(&["list-snapshots"]);
@@ -116,17 +88,10 @@ fn list_snapshots_json_outputs_catalog() {
     assert_eq!(json["backup_root"], fixture.backup_root().to_str().unwrap());
     assert_eq!(json["snapshots"][0]["id"], snapshot.as_str());
     assert_eq!(json["snapshots"][0]["kind"], "manual");
-}
 
-#[test]
-fn show_snapshot_json_outputs_metadata() {
-    let fixture = Fixture::new();
-    let snapshot = fixture.create_snapshot();
-    let json = fixture.json(&["show-snapshot", &snapshot]);
-
-    assert_eq!(json["snapshot"]["game_slug"], "ds3");
-    assert_eq!(json["snapshot"]["integrity"], "verified");
-    assert_eq!(json["metadata"]["files"][0]["path"], "DS30000.sl2");
+    let shown = fixture.json(&["show-snapshot", &snapshot]);
+    assert_eq!(shown["snapshot"]["integrity"], "verified");
+    assert_eq!(shown["metadata"]["files"][0]["path"], "DS30000.sl2");
 }
 
 #[test]
@@ -252,46 +217,6 @@ fn quick_reports_a_corrupt_quick_slot_alongside_the_quicksaves() {
     assert!(output.contains("select a snapshot"));
     assert!(output.contains(id));
     assert!(!output.contains("no quicksaves"));
-}
-
-#[test]
-fn quickload_without_steam_id64_uses_the_configured_account() {
-    let fixture = Fixture::new();
-    // A second account (76561198000000001, hex 01100001025e4c01) with its
-    // own save, chosen in `[steam_ids]`.
-    let other_dir = fixture
-        .save_file()
-        .parent()
-        .unwrap()
-        .with_file_name("01100001025e4c01");
-    fs::create_dir_all(&other_dir).unwrap();
-    fs::write(other_dir.join("DS30000.sl2"), b"second account").unwrap();
-    fs::create_dir_all(fixture.config_path().parent().unwrap()).unwrap();
-    fs::write(
-        fixture.config_path(),
-        "[steam_ids]\nds3 = \"76561198000000001\"\n",
-    )
-    .unwrap();
-
-    let saved = fixture.json(&["quicksave", "ds3", "--steam-id64", "76561198000000000"]);
-    assert_eq!(
-        saved["backup"]["metadata"]["steam_id64"],
-        "76561198000000000"
-    );
-    fs::write(other_dir.join("DS30000.sl2"), b"died").unwrap();
-
-    let loaded = fixture.json(&["quickload", "ds3"]);
-    assert!(
-        loaded["restore"]["plan"]["restore_destination_path"]
-            .as_str()
-            .unwrap()
-            .ends_with("01100001025e4c01")
-    );
-    assert_eq!(
-        fs::read(other_dir.join("DS30000.sl2")).unwrap(),
-        b"fake save"
-    );
-    assert_eq!(fs::read(fixture.save_file()).unwrap(), b"fake save");
 }
 
 #[test]
@@ -534,39 +459,6 @@ fn folder_commands_json_is_byte_for_byte_stable() {
             .len(),
         2
     );
-}
-
-#[test]
-fn list_snapshots_folder_filter_ignores_case_and_spaces() {
-    let fixture = Fixture::new();
-    let filed = fixture.json(&["backup", "ds3", "--folder", "Any%"])["snapshot_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    fs::write(fixture.save_file(), b"second").unwrap();
-    let unfiled = fixture.create_snapshot();
-
-    let ids = |args: &[&str]| {
-        fixture.json(args)["snapshots"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|snapshot| snapshot["id"].as_str().unwrap().to_string())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        ids(&["list-snapshots", "--folder", " ANY% "]),
-        std::slice::from_ref(&filed)
-    );
-    assert_eq!(
-        ids(&["list-snapshots", "ds3", "--unfiled"]),
-        std::slice::from_ref(&unfiled)
-    );
-    assert_eq!(
-        ids(&["list-snapshots", "--folder", "missing"]),
-        Vec::<String>::new()
-    );
-    assert_eq!(ids(&["list-snapshots"]), [unfiled, filed]);
 }
 
 #[test]

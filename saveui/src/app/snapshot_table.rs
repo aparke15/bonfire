@@ -346,72 +346,56 @@ pub(super) fn compare_natural_ci(mut a: &str, mut b: &str) -> Ordering {
 pub(super) fn compare_rows(sort: Sort, folder_order: &[FolderInfo], a: &Row, b: &Row) -> Ordering {
     let orient = |ord: Ordering| if sort.descending { ord.reverse() } else { ord };
     let primary = match sort.column {
-        Column::Label => match (clean_label(a.snapshot), clean_label(b.snapshot)) {
-            (Some(al), Some(bl)) => orient(compare_natural_ci(al, bl)),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => Ordering::Equal,
-        },
+        Column::Label => missing_last(clean_label(a.snapshot), clean_label(b.snapshot), |a, b| {
+            orient(compare_natural_ci(a, b))
+        }),
         Column::Kind => orient(kind_rank(a.snapshot.kind).cmp(&kind_rank(b.snapshot.kind))),
-        Column::Folder => match (a.snapshot.folder.as_deref(), b.snapshot.folder.as_deref()) {
-            (Some(af), Some(bf)) => {
+        Column::Folder => missing_last(
+            a.snapshot.folder.as_deref(),
+            b.snapshot.folder.as_deref(),
+            |af, bf| {
                 let pos = |name: &str| {
                     folder_order
                         .iter()
                         .position(|folder| same_folder_name(&folder.name, name))
                 };
-                let ord = match (pos(af), pos(bf)) {
-                    (Some(ia), Some(ib)) => ia.cmp(&ib),
-                    (Some(_), None) => Ordering::Less,
-                    (None, Some(_)) => Ordering::Greater,
+                // Folders the user hasn't ordered go after those they have.
+                orient(match (pos(af), pos(bf)) {
                     (None, None) => compare_natural_ci(af, bf),
-                };
-                orient(ord)
-            }
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => Ordering::Equal,
-        },
-        Column::Location => match (clean_location(a.snapshot), clean_location(b.snapshot)) {
-            (Some(al), Some(bl)) => orient(compare_natural_ci(al, bl)),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => Ordering::Equal,
-        },
-        Column::When => match (a.time, b.time) {
-            (Some(at), Some(bt)) => orient(at.cmp(&bt)),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => Ordering::Equal,
-        },
+                    (ia, ib) => missing_last(ia, ib, |ia, ib| ia.cmp(&ib)),
+                })
+            },
+        ),
+        Column::Location => missing_last(
+            clean_location(a.snapshot),
+            clean_location(b.snapshot),
+            |a, b| orient(compare_natural_ci(a, b)),
+        ),
+        Column::When => missing_last(a.time, b.time, |a, b| orient(a.cmp(&b))),
         Column::Attempts => orient(a.snapshot.attempts.cmp(&b.snapshot.attempts)),
-        Column::Size => match (a.snapshot.archive_size, b.snapshot.archive_size) {
-            (Some(asize), Some(bsize)) => orient(asize.cmp(&bsize)),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => Ordering::Equal,
-        },
-        Column::Deleted => match (a.deleted_at, b.deleted_at) {
-            (Some(at), Some(bt)) => orient(at.cmp(&bt)),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => Ordering::Equal,
-        },
-        Column::Expires => match (a.expires_at, b.expires_at) {
-            (Some(at), Some(bt)) => orient(at.cmp(&bt)),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => Ordering::Equal,
-        },
+        Column::Size => missing_last(a.snapshot.archive_size, b.snapshot.archive_size, |a, b| {
+            orient(a.cmp(&b))
+        }),
+        Column::Deleted => missing_last(a.deleted_at, b.deleted_at, |a, b| orient(a.cmp(&b))),
+        Column::Expires => missing_last(a.expires_at, b.expires_at, |a, b| orient(a.cmp(&b))),
     };
     // Ties: most recently deleted (in Trash), then newest created (unknown
     // last), then by ID, so rows never shuffle.
     primary
-        .then_with(|| a.deleted_at.is_none().cmp(&b.deleted_at.is_none()))
-        .then_with(|| b.deleted_at.cmp(&a.deleted_at))
-        .then_with(|| a.time.is_none().cmp(&b.time.is_none()))
-        .then_with(|| b.time.cmp(&a.time))
+        .then_with(|| missing_last(a.deleted_at, b.deleted_at, |a, b| b.cmp(&a)))
+        .then_with(|| missing_last(a.time, b.time, |a, b| b.cmp(&a)))
         .then_with(|| b.snapshot.id.cmp(&a.snapshot.id))
+}
+
+/// Orders two values that may be missing: present ones by `cmp`, and missing
+/// ones after them whichever way `cmp` sorts.
+fn missing_last<T>(a: Option<T>, b: Option<T>, cmp: impl FnOnce(T, T) -> Ordering) -> Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) => cmp(a, b),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
 }
 
 /// What the marker gutter shows for a row.
@@ -1842,7 +1826,7 @@ mod tests {
     }
 
     #[test]
-    fn a_separator_starts_each_new_day() {
+    fn a_separator_starts_each_new_day_only_when_sorted_by_time() {
         let tue = Some(date(2026, 12, 8));
         let mon = Some(date(2026, 12, 7));
         assert_eq!(
@@ -1857,19 +1841,10 @@ mod tests {
                 Line::Row(3),
             ]
         );
-    }
-
-    #[test]
-    fn no_separators_unless_sorted_by_time() {
-        let tue = Some(date(2026, 12, 8));
         assert_eq!(lines(&[tue, tue], false), [Line::Row(0), Line::Row(1)]);
         assert!(lines(&[], true).is_empty());
         assert!(Sort::default().separates_days());
-        let by_label = Sort {
-            column: Column::Label,
-            descending: false,
-        };
-        assert!(!by_label.separates_days());
+        assert!(!Sort::default_for(Column::Label).separates_days());
     }
 
     #[test]
@@ -1888,7 +1863,7 @@ mod tests {
     }
 
     #[test]
-    fn times_today_are_relative() {
+    fn times_today_are_relative_and_earlier_times_absolute() {
         let now = at(2026, 12, 12, 14, 32);
         assert_eq!(when_label(now, now, true), "just now");
         assert_eq!(when_label(at(2026, 12, 12, 14, 27), now, true), "5 min ago");
@@ -1899,6 +1874,13 @@ mod tests {
         assert_eq!(when_label(at(2026, 12, 12, 11, 0), now, true), "3 h ago");
         // A clock that's a little behind the snapshot's.
         assert_eq!(when_label(at(2026, 12, 12, 14, 40), now, true), "just now");
+
+        let now = at(2026, 12, 12, 0, 5);
+        let yesterday = at(2026, 12, 11, 23, 50);
+        // The separator already names the day.
+        assert_eq!(when_label(yesterday, now, true), "23:50");
+        assert_eq!(when_label(yesterday, now, false), "11 Dec 23:50");
+        assert_eq!(when_label(at(2025, 3, 2, 9, 0), now, false), "2 Mar 2025");
     }
 
     #[test]
@@ -1926,67 +1908,247 @@ mod tests {
     }
 
     #[test]
-    fn earlier_times_are_absolute() {
-        let now = at(2026, 12, 12, 0, 5);
-        let yesterday = at(2026, 12, 11, 23, 50);
-        // The separator already names the day.
-        assert_eq!(when_label(yesterday, now, true), "23:50");
-        assert_eq!(when_label(yesterday, now, false), "11 Dec 23:50");
-        assert_eq!(when_label(at(2025, 3, 2, 9, 0), now, false), "2 Mar 2025");
-    }
-
-    #[test]
-    fn sizes_are_short() {
+    fn sizes_are_short_and_attempts_blank_at_zero() {
         assert_eq!(size_label(None), "—");
         assert_eq!(size_label(Some(512)), "512 B");
         assert_eq!(size_label(Some(1536)), "1.5 KB");
         assert_eq!(size_label(Some(48 * 1024)), "48 KB");
         assert_eq!(size_label(Some(12 * 1024 * 1024 / 10)), "1.2 MB");
-    }
-
-    #[test]
-    fn attempts_cell_is_blank_at_zero_and_numeric_above() {
         assert_eq!(attempts_label(0), "");
-        assert_eq!(attempts_label(1), "1");
         assert_eq!(attempts_label(18), "18");
     }
 
     #[test]
-    fn rows_are_newest_first_by_metadata_or_id() {
-        let snapshots = [
-            // Older by its metadata than its ID says.
-            snapshot(
-                "20261212T100000.000Z",
-                Some("2026-12-01T10:00:00Z"),
-                Some(SnapshotKind::Manual),
-            ),
-            quick("20261210T100000.000Z"),
-            quick("20261210T100000.000Z-01"),
-            snapshot("not-a-timestamp", None, None),
-        ];
-        let ids: Vec<_> = rows(&snapshots, QuickSlotState::default(), Sort::default(), &[])
-            .iter()
-            .map(|row| row.snapshot.id.as_str())
-            .collect();
-        assert_eq!(
-            ids,
-            [
-                "ds3/20261210T100000.000Z-01",
-                "ds3/20261210T100000.000Z",
-                "ds3/20261212T100000.000Z",
-                "ds3/not-a-timestamp",
-            ]
-        );
-        let oldest_first = Sort {
-            descending: false,
-            ..Sort::default()
+    fn each_column_sorts_both_ways_with_missing_values_last_and_ties_newest_first() {
+        fn quick_with(id: &str, set: impl FnOnce(&mut SnapshotSummary)) -> SnapshotSummary {
+            let mut snapshot = quick(id);
+            set(&mut snapshot);
+            snapshot
+        }
+        let labelled = |id, label: &str| quick_with(id, |s| s.label = Some(label.into()));
+        let filed = |id, folder: &str| quick_with(id, |s| s.folder = Some(folder.into()));
+        let located = |id, at: &str| quick_with(id, |s| s.location = Some(at.into()));
+        let sized = |id, size| quick_with(id, |s| s.archive_size = Some(size));
+        let tried = |id, attempts| quick_with(id, |s| s.attempts = attempts);
+        let folder = |name: &str| FolderInfo {
+            name: name.into(),
+            snapshot_count: 1,
         };
-        let ids: Vec<_> = rows(&snapshots, QuickSlotState::default(), oldest_first, &[])
-            .iter()
-            .map(|row| row.snapshot.id.as_str())
-            .collect();
-        assert_eq!(ids[0], "ds3/20261212T100000.000Z");
-        assert_eq!(ids[3], "ds3/not-a-timestamp");
+
+        /// One column: its rows on the first click, and on the second.
+        struct Case {
+            column: Column,
+            descending_first: bool,
+            snapshots: Vec<SnapshotSummary>,
+            folders: Vec<FolderInfo>,
+            first: Vec<&'static str>,
+            second: Vec<&'static str>,
+        }
+        let cases = [
+            Case {
+                column: Column::When,
+                descending_first: true,
+                snapshots: vec![
+                    // Older by its metadata than its ID says.
+                    snapshot(
+                        "20261212T100000.000Z",
+                        Some("2026-12-01T10:00:00Z"),
+                        Some(SnapshotKind::Manual),
+                    ),
+                    quick("20261210T100000.000Z"),
+                    quick("20261210T100000.000Z-01"),
+                    snapshot("not-a-timestamp", None, None),
+                ],
+                folders: Vec::new(),
+                first: vec![
+                    "20261210T100000.000Z-01",
+                    "20261210T100000.000Z",
+                    "20261212T100000.000Z",
+                    "not-a-timestamp",
+                ],
+                second: vec![
+                    "20261212T100000.000Z",
+                    "20261210T100000.000Z-01",
+                    "20261210T100000.000Z",
+                    "not-a-timestamp",
+                ],
+            },
+            Case {
+                column: Column::Label,
+                descending_first: false,
+                snapshots: vec![
+                    labelled("20261210T100000.000Z", "Attempt 10"),
+                    labelled("20261210T090000.000Z", "attempt 2"),
+                    labelled("20261210T110000.000Z", "Attempt 2"),
+                    quick("20261212T120000.000Z"),
+                    labelled("20261211T120000.000Z", "   "),
+                ],
+                folders: Vec::new(),
+                first: vec![
+                    // Natural order, ignoring case; ties newest first.
+                    "20261210T110000.000Z",
+                    "20261210T090000.000Z",
+                    "20261210T100000.000Z",
+                    // Unlabelled (and blank) last, newest first.
+                    "20261212T120000.000Z",
+                    "20261211T120000.000Z",
+                ],
+                second: vec![
+                    "20261210T100000.000Z",
+                    "20261210T110000.000Z",
+                    "20261210T090000.000Z",
+                    "20261212T120000.000Z",
+                    "20261211T120000.000Z",
+                ],
+            },
+            Case {
+                column: Column::Kind,
+                descending_first: false,
+                snapshots: vec![
+                    snapshot("20261210T100000.000Z", None, None),
+                    snapshot("20261210T100001.000Z", None, Some(SnapshotKind::Safety)),
+                    snapshot("20261210T100002.000Z", None, Some(SnapshotKind::Auto)),
+                    snapshot("20261210T100003.000Z", None, Some(SnapshotKind::Quick)),
+                    snapshot("20261210T100004.000Z", None, Some(SnapshotKind::Manual)),
+                    snapshot("20261210T100004.000Z-01", None, Some(SnapshotKind::Manual)),
+                ],
+                folders: Vec::new(),
+                // Manual, quick, auto, safety, incomplete.
+                first: vec![
+                    "20261210T100004.000Z-01",
+                    "20261210T100004.000Z",
+                    "20261210T100003.000Z",
+                    "20261210T100002.000Z",
+                    "20261210T100001.000Z",
+                    "20261210T100000.000Z",
+                ],
+                second: vec![
+                    "20261210T100000.000Z",
+                    "20261210T100001.000Z",
+                    "20261210T100002.000Z",
+                    "20261210T100003.000Z",
+                    "20261210T100004.000Z-01",
+                    "20261210T100004.000Z",
+                ],
+            },
+            Case {
+                column: Column::Folder,
+                descending_first: false,
+                snapshots: vec![
+                    filed("20261210T100000.000Z", "any%"),
+                    filed("20261210T090000.000Z", "Bosses"),
+                    filed("20261210T110000.000Z", "Other"),
+                    filed("20261210T080000.000Z", "Archive"),
+                    quick("20261212T120000.000Z"),
+                ],
+                folders: vec![folder("Bosses"), folder("Any%")],
+                first: vec![
+                    "20261210T090000.000Z", // Bosses, the user's first folder
+                    "20261210T100000.000Z", // Any%, matched ignoring case
+                    "20261210T080000.000Z", // Archive and Other aren't in the
+                    "20261210T110000.000Z", // user's order: by name after it
+                    "20261212T120000.000Z", // Unfiled last
+                ],
+                second: vec![
+                    "20261210T110000.000Z",
+                    "20261210T080000.000Z",
+                    "20261210T100000.000Z",
+                    "20261210T090000.000Z",
+                    "20261212T120000.000Z",
+                ],
+            },
+            Case {
+                column: Column::Location,
+                descending_first: false,
+                snapshots: vec![
+                    located("20261210T100000.000Z", "stormhill"),
+                    located("20261210T090000.000Z", "Altus Plateau"),
+                    located("20261210T110000.000Z", "  Liurnia "),
+                    located("20261210T120000.000Z", "   "),
+                    quick("20261212T120000.000Z"),
+                ],
+                folders: Vec::new(),
+                first: vec![
+                    "20261210T090000.000Z", // Altus Plateau
+                    "20261210T110000.000Z", // Liurnia
+                    "20261210T100000.000Z", // stormhill
+                    "20261212T120000.000Z", // None, newest first
+                    "20261210T120000.000Z", // Blank counts as none
+                ],
+                second: vec![
+                    "20261210T100000.000Z",
+                    "20261210T110000.000Z",
+                    "20261210T090000.000Z",
+                    "20261212T120000.000Z",
+                    "20261210T120000.000Z",
+                ],
+            },
+            Case {
+                column: Column::Size,
+                descending_first: true,
+                snapshots: vec![
+                    sized("20261210T100000.000Z", 100),
+                    sized("20261210T090000.000Z", 5000),
+                    quick("20261212T120000.000Z"),
+                ],
+                folders: Vec::new(),
+                first: vec![
+                    "20261210T090000.000Z",
+                    "20261210T100000.000Z",
+                    "20261212T120000.000Z",
+                ],
+                second: vec![
+                    "20261210T100000.000Z",
+                    "20261210T090000.000Z",
+                    "20261212T120000.000Z",
+                ],
+            },
+            Case {
+                column: Column::Attempts,
+                descending_first: true,
+                snapshots: vec![
+                    tried("20261210T080000.000Z", 0),
+                    tried("20261210T100000.000Z", 2),
+                    tried("20261210T090000.000Z", 10),
+                    tried("20261212T120000.000Z", 0),
+                ],
+                folders: Vec::new(),
+                first: vec![
+                    "20261210T090000.000Z", // 10
+                    "20261210T100000.000Z", // 2
+                    "20261212T120000.000Z", // 0, newer
+                    "20261210T080000.000Z", // 0, older
+                ],
+                second: vec![
+                    "20261212T120000.000Z",
+                    "20261210T080000.000Z",
+                    "20261210T100000.000Z",
+                    "20261210T090000.000Z",
+                ],
+            },
+        ];
+        assert_eq!(Sort::default_for(Column::When), Sort::default());
+        for case in &cases {
+            // Clicking another column starts at that column's default direction,
+            // and clicking it again reverses it.
+            let first = Sort::trash_default().toggle(case.column);
+            assert_eq!(first, Sort::default_for(case.column));
+            assert_eq!(first.descending, case.descending_first, "{first:?}");
+            let second = first.toggle(case.column);
+            assert_eq!(second.descending, !first.descending);
+            for (sort, expected) in [(first, &case.first), (second, &case.second)] {
+                let ids: Vec<_> = rows(
+                    &case.snapshots,
+                    QuickSlotState::default(),
+                    sort,
+                    &case.folders,
+                )
+                .iter()
+                .map(|row| row.snapshot.id.trim_start_matches("ds3/"))
+                .collect();
+                assert_eq!(ids, *expected, "{sort:?}");
+            }
+        }
     }
 
     #[test]
@@ -2016,383 +2178,37 @@ mod tests {
     }
 
     #[test]
-    fn label_sort_uses_natural_order_unlabelled_last_and_breaks_ties() {
-        let mut a10 = quick("20261210T100000.000Z");
-        a10.label = Some("Attempt 10".into());
-        let mut a2_older = quick("20261210T090000.000Z");
-        a2_older.label = Some("attempt 2".into());
-        let mut a2_newer = quick("20261210T110000.000Z");
-        a2_newer.label = Some("Attempt 2".into());
-        let unlabelled = quick("20261212T120000.000Z");
-        let mut blank = quick("20261211T120000.000Z");
-        blank.label = Some("   ".into());
-
-        let snapshots = [a10, a2_older, a2_newer, unlabelled, blank];
-
-        let asc: Vec<_> = rows(
-            &snapshots,
-            QuickSlotState::default(),
-            Sort::default_for(Column::Label),
-            &[],
-        )
-        .iter()
-        .map(|row| row.snapshot.id.as_str())
-        .collect();
-        assert_eq!(
-            asc,
-            [
-                // Ties on "Attempt 2" break newest first.
-                "ds3/20261210T110000.000Z",
-                "ds3/20261210T090000.000Z",
-                "ds3/20261210T100000.000Z",
-                // Unlabelled (and blank) last, newest first.
-                "ds3/20261212T120000.000Z",
-                "ds3/20261211T120000.000Z",
-            ]
-        );
-
-        let desc: Vec<_> = rows(
-            &snapshots,
-            QuickSlotState::default(),
-            Sort::default_for(Column::Label).toggle(Column::Label),
-            &[],
-        )
-        .iter()
-        .map(|row| row.snapshot.id.as_str())
-        .collect();
-        assert_eq!(
-            desc,
-            [
-                "ds3/20261210T100000.000Z",
-                "ds3/20261210T110000.000Z",
-                "ds3/20261210T090000.000Z",
-                // Unlabelled still last when reversed.
-                "ds3/20261212T120000.000Z",
-                "ds3/20261211T120000.000Z",
-            ]
-        );
-    }
-
-    #[test]
-    fn kind_sort_follows_meaning_order_and_breaks_ties() {
-        let snapshots = [
-            snapshot("20261210T100000.000Z", None, None),
-            snapshot("20261210T100001.000Z", None, Some(SnapshotKind::Safety)),
-            snapshot("20261210T100002.000Z", None, Some(SnapshotKind::Auto)),
-            snapshot("20261210T100003.000Z", None, Some(SnapshotKind::Quick)),
-            snapshot("20261210T100004.000Z", None, Some(SnapshotKind::Manual)),
-            snapshot("20261210T100004.000Z-01", None, Some(SnapshotKind::Manual)),
-        ];
-
-        let asc: Vec<_> = rows(
-            &snapshots,
-            QuickSlotState::default(),
-            Sort::default_for(Column::Kind),
-            &[],
-        )
-        .iter()
-        .map(|row| row.snapshot.id.as_str())
-        .collect();
-        assert_eq!(
-            asc,
-            [
-                "ds3/20261210T100004.000Z-01",
-                "ds3/20261210T100004.000Z",
-                "ds3/20261210T100003.000Z",
-                "ds3/20261210T100002.000Z",
-                "ds3/20261210T100001.000Z",
-                "ds3/20261210T100000.000Z",
-            ]
-        );
-
-        let desc: Vec<_> = rows(
-            &snapshots,
-            QuickSlotState::default(),
-            Sort::default_for(Column::Kind).toggle(Column::Kind),
-            &[],
-        )
-        .iter()
-        .map(|row| row.snapshot.id.as_str())
-        .collect();
-        assert_eq!(
-            desc,
-            [
-                "ds3/20261210T100000.000Z",
-                "ds3/20261210T100001.000Z",
-                "ds3/20261210T100002.000Z",
-                "ds3/20261210T100003.000Z",
-                "ds3/20261210T100004.000Z-01",
-                "ds3/20261210T100004.000Z",
-            ]
-        );
-    }
-
-    #[test]
-    fn folder_sort_follows_user_folder_order_with_unfiled_last() {
-        let folders = [
-            FolderInfo {
-                name: "Bosses".into(),
-                snapshot_count: 1,
-            },
-            FolderInfo {
-                name: "Any%".into(),
-                snapshot_count: 1,
-            },
-        ];
-        let mut any = quick("20261210T100000.000Z");
-        any.folder = Some("any%".into());
-        let mut bosses = quick("20261210T090000.000Z");
-        bosses.folder = Some("Bosses".into());
-        let mut extra = quick("20261210T110000.000Z");
-        extra.folder = Some("Other".into());
-        let unfiled = quick("20261212T120000.000Z");
-
-        let snapshots = [any, bosses, extra, unfiled];
-
-        let asc: Vec<_> = rows(
-            &snapshots,
-            QuickSlotState::default(),
-            Sort::default_for(Column::Folder),
-            &folders,
-        )
-        .iter()
-        .map(|row| row.snapshot.id.as_str())
-        .collect();
-        assert_eq!(
-            asc,
-            [
-                "ds3/20261210T090000.000Z", // Bosses (index 0)
-                "ds3/20261210T100000.000Z", // Any% (index 1)
-                "ds3/20261210T110000.000Z", // Other (unlisted)
-                "ds3/20261212T120000.000Z", // Unfiled last
-            ]
-        );
-
-        let desc: Vec<_> = rows(
-            &snapshots,
-            QuickSlotState::default(),
-            Sort::default_for(Column::Folder).toggle(Column::Folder),
-            &folders,
-        )
-        .iter()
-        .map(|row| row.snapshot.id.as_str())
-        .collect();
-        assert_eq!(
-            desc,
-            [
-                "ds3/20261210T110000.000Z", // Other
-                "ds3/20261210T100000.000Z", // Any%
-                "ds3/20261210T090000.000Z", // Bosses
-                "ds3/20261212T120000.000Z", // Unfiled still last
-            ]
-        );
-    }
-
-    #[test]
-    fn location_sort_ignores_case_and_puts_none_last_both_ways() {
-        let mut stormhill = quick("20261210T100000.000Z");
-        stormhill.location = Some("stormhill".into());
-        let mut altus = quick("20261210T090000.000Z");
-        altus.location = Some("Altus Plateau".into());
-        let mut liurnia = quick("20261210T110000.000Z");
-        liurnia.location = Some("  Liurnia ".into());
-        let mut blank = quick("20261210T120000.000Z");
-        blank.location = Some("   ".into());
-        let none = quick("20261212T120000.000Z");
-        let snapshots = [stormhill, altus, liurnia, blank, none];
-        let order = |sort: Sort| -> Vec<String> {
-            rows(&snapshots, QuickSlotState::default(), sort, &[])
-                .iter()
-                .map(|row| row.snapshot.id.clone())
-                .collect()
-        };
-
-        let asc = Sort::default_for(Column::Location);
-        assert!(!asc.descending, "text columns sort A to Z first");
-        assert_eq!(
-            order(asc),
-            [
-                "ds3/20261210T090000.000Z", // Altus Plateau
-                "ds3/20261210T110000.000Z", // Liurnia
-                "ds3/20261210T100000.000Z", // stormhill
-                "ds3/20261212T120000.000Z", // none, newest first
-                "ds3/20261210T120000.000Z", // blank counts as none
-            ]
-        );
-        assert_eq!(
-            order(asc.toggle(Column::Location)),
-            [
-                "ds3/20261210T100000.000Z",
-                "ds3/20261210T110000.000Z",
-                "ds3/20261210T090000.000Z",
-                "ds3/20261212T120000.000Z",
-                "ds3/20261210T120000.000Z",
-            ]
-        );
-        assert_eq!(
-            Sort::from_config("location.desc"),
-            asc.toggle(Column::Location)
-        );
-        assert_eq!(asc.as_config(), "location.asc");
-    }
-
-    #[test]
-    fn size_sort_defaults_largest_first_with_unknown_last() {
-        let mut small = quick("20261210T100000.000Z");
-        small.archive_size = Some(100);
-        let mut big = quick("20261210T090000.000Z");
-        big.archive_size = Some(5000);
-        let unknown = quick("20261212T120000.000Z");
-        let snapshots = [small, big, unknown];
-
-        let desc: Vec<_> = rows(
-            &snapshots,
-            QuickSlotState::default(),
-            Sort::default_for(Column::Size),
-            &[],
-        )
-        .iter()
-        .map(|row| row.snapshot.id.as_str())
-        .collect();
-        assert_eq!(
-            desc,
-            [
-                "ds3/20261210T090000.000Z",
-                "ds3/20261210T100000.000Z",
-                "ds3/20261212T120000.000Z",
-            ]
-        );
-
-        let asc: Vec<_> = rows(
-            &snapshots,
-            QuickSlotState::default(),
-            Sort::default_for(Column::Size).toggle(Column::Size),
-            &[],
-        )
-        .iter()
-        .map(|row| row.snapshot.id.as_str())
-        .collect();
-        assert_eq!(
-            asc,
-            [
-                "ds3/20261210T100000.000Z",
-                "ds3/20261210T090000.000Z",
-                "ds3/20261212T120000.000Z",
-            ]
-        );
-    }
-
-    #[test]
-    fn attempts_sort_defaults_largest_first_and_breaks_ties() {
-        let mut zero_newer = quick("20261212T120000.000Z");
-        zero_newer.attempts = 0;
-        let mut zero_older = quick("20261210T080000.000Z");
-        zero_older.attempts = 0;
-        let mut two = quick("20261210T100000.000Z");
-        two.attempts = 2;
-        let mut ten = quick("20261210T090000.000Z");
-        ten.attempts = 10;
-        let snapshots = [zero_older, two, ten, zero_newer];
-
-        let desc: Vec<_> = rows(
-            &snapshots,
-            QuickSlotState::default(),
-            Sort::default_for(Column::Attempts),
-            &[],
-        )
-        .iter()
-        .map(|row| row.snapshot.id.as_str())
-        .collect();
-        assert_eq!(
-            desc,
-            [
-                "ds3/20261210T090000.000Z", // 10
-                "ds3/20261210T100000.000Z", // 2
-                "ds3/20261212T120000.000Z", // 0 (newer)
-                "ds3/20261210T080000.000Z", // 0 (older)
-            ]
-        );
-
-        let asc: Vec<_> = rows(
-            &snapshots,
-            QuickSlotState::default(),
-            Sort::default_for(Column::Attempts).toggle(Column::Attempts),
-            &[],
-        )
-        .iter()
-        .map(|row| row.snapshot.id.as_str())
-        .collect();
-        assert_eq!(
-            asc,
-            [
-                "ds3/20261212T120000.000Z", // 0 (newer)
-                "ds3/20261210T080000.000Z", // 0 (older)
-                "ds3/20261210T100000.000Z", // 2
-                "ds3/20261210T090000.000Z", // 10
-            ]
-        );
-    }
-
-    #[test]
-    fn sort_config_round_trips_and_unknown_values_fall_back_to_when_desc() {
-        for column in [
-            Column::Label,
-            Column::Kind,
-            Column::Folder,
-            Column::Location,
-            Column::When,
-            Column::Attempts,
-            Column::Size,
+    fn sorts_save_by_name_and_unknown_or_trash_values_fall_back_to_when_desc() {
+        // These names are in users' config files: they must not change.
+        for (column, name) in [
+            (Column::Label, "label"),
+            (Column::Kind, "kind"),
+            (Column::Folder, "folder"),
+            (Column::Location, "location"),
+            (Column::When, "when"),
+            (Column::Attempts, "attempts"),
+            (Column::Size, "size"),
         ] {
-            for descending in [false, true] {
+            for (descending, direction) in [(false, "asc"), (true, "desc")] {
                 let sort = Sort { column, descending };
-                assert_eq!(Sort::from_config(sort.as_config()), sort);
+                let saved = format!("{name}.{direction}");
+                assert_eq!(sort.as_config(), saved);
+                assert_eq!(Sort::from_config(&saved), sort);
             }
         }
-        for unknown in ["", "when", "deleted.asc", "label.up", "nope"] {
+        for unknown in [
+            "",
+            "when",
+            "label.up",
+            "nope",
+            "deleted.desc",
+            "expires.asc",
+        ] {
             assert_eq!(Sort::from_config(unknown), Sort::default(), "{unknown}");
         }
-    }
-
-    #[test]
-    fn sort_toggle_uses_column_default_on_first_click_and_reverses_on_second() {
-        let initial = Sort::default(); // when.desc
-        assert_eq!(
-            initial.toggle(Column::When),
-            Sort {
-                column: Column::When,
-                descending: false,
-            }
-        );
-        let by_label = initial.toggle(Column::Label);
-        assert_eq!(
-            by_label,
-            Sort {
-                column: Column::Label,
-                descending: false,
-            }
-        );
-        assert_eq!(
-            by_label.toggle(Column::Label),
-            Sort {
-                column: Column::Label,
-                descending: true,
-            }
-        );
-        assert_eq!(
-            by_label.toggle(Column::Attempts),
-            Sort {
-                column: Column::Attempts,
-                descending: true,
-            }
-        );
-        assert_eq!(
-            by_label.toggle(Column::Size),
-            Sort {
-                column: Column::Size,
-                descending: true,
-            }
-        );
+        // Trash sorts are never saved.
+        assert_eq!(Sort::trash_default().as_config(), "when.desc");
+        assert_eq!(Sort::default_for(Column::Expires).as_config(), "when.desc");
     }
 
     #[test]
@@ -3052,24 +2868,14 @@ mod tests {
     }
 
     #[test]
-    fn trash_sort_defaults_to_deleted_newest_first_and_is_never_read_from_config() {
+    fn trash_rows_sort_by_deleted_and_expires_with_unknown_and_never_last() {
         let default = Sort::trash_default();
         assert_eq!(default.column, Column::Deleted);
         assert!(default.descending);
         assert!(default.separates_days());
+        assert!(!Sort::default_for(Column::Expires).descending);
+        assert!(!Sort::default_for(Column::Expires).separates_days());
 
-        let by_expires = Sort::default_for(Column::Expires);
-        assert_eq!(by_expires.column, Column::Expires);
-        assert!(!by_expires.descending);
-        assert!(!by_expires.separates_days());
-
-        for raw in ["deleted.desc", "deleted.asc", "expires.asc", "expires.desc"] {
-            assert_eq!(Sort::from_config(raw), Sort::default(), "{raw}");
-        }
-    }
-
-    #[test]
-    fn trash_rows_sort_by_deleted_and_expires_with_unknown_and_never_last() {
         let entries = [
             trash_entry(
                 "20261201T100000.000Z",

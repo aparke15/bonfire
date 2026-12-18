@@ -442,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_backups_and_safety_snapshots_skip_an_identical_snapshot() {
+    fn only_auto_backups_and_safety_snapshots_skip_an_identical_snapshot() {
         let fixture = Fixture::ds3();
         let manual = created_id(take_kind(&fixture, SnapshotKind::Manual));
         for kind in [SnapshotKind::Auto, SnapshotKind::Safety] {
@@ -451,21 +451,10 @@ mod tests {
                 Taken::Created { .. } => panic!("{kind:?} wrote a duplicate"),
             }
         }
-        assert_eq!(live_ids(&fixture), [manual]);
-    }
-
-    #[test]
-    fn quicksaves_and_manual_snapshots_are_always_written() {
-        let fixture = Fixture::ds3();
-        for kind in [
-            SnapshotKind::Manual,
-            SnapshotKind::Manual,
-            SnapshotKind::Quick,
-            SnapshotKind::Quick,
-        ] {
+        for kind in [SnapshotKind::Manual, SnapshotKind::Quick] {
             created_id(take_kind(&fixture, kind));
         }
-        assert_eq!(live_ids(&fixture).len(), 4);
+        assert_eq!(live_ids(&fixture).len(), 3);
     }
 
     #[test]

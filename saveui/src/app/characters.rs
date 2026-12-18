@@ -178,11 +178,13 @@ impl SaveUiApp {
                 .unwrap_or_else(|| "a character".into())
         });
         ui.label(format!("Copy {name} into slot {to} of your save."));
-        if source.steam_id64 != live.steam_id64 {
+        // Some games' saves don't record the account (Dark Souls Remastered).
+        if let (Some(theirs), Some(yours)) = (&source.steam_id64, &live.steam_id64)
+            && theirs != yours
+        {
             ui.label(
                 RichText::new(format!(
-                    "This character belongs to another Steam account ({}); it will be moved to yours ({}).",
-                    source.steam_id64, live.steam_id64
+                    "This character belongs to another Steam account ({theirs}); it will be moved to yours ({yours})."
                 ))
                 .color(colors.warn),
             );

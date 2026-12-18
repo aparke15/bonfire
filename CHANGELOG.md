@@ -14,8 +14,10 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 - Detected locations for Dark Souls II and Scholar of the First Sin: a new snapshot gets the area the character you're playing is in, such as "Majula" or "Aldia's Keep", named with the game's own text. A location you type always wins.
 - Game manifests have a `locations` key that turns on detected locations, separately from `characters`, which turns on moving characters.
 - Moving characters for Sekiro: the **Characters** tab, a snapshot's **Copy a character from this…**, and `savectl characters sekiro` / `copy-character sekiro` copy a character from the live save or any snapshot into a slot of the live save, as for Elden Ring. A character from another Steam account's save gets the live save's account ID. Sekiro's characters have no names or levels, so they're listed by place and play time. Only `S0000.sl2` is changed, not the game's `.bak`.
+- Moving characters for Dark Souls Remastered, in the same places (`savectl characters ds1r`). Characters are listed by name and level. The save doesn't record the Steam account, so a character from another account's save is copied as it is. Only `DRAKS0005.sl2` is changed.
 
 ### Changed
+- `savectl characters --json` gives `steam_id64` as `null` for a save that doesn't record the account (Dark Souls Remastered's), and the plain output leaves the account out.
 - Moving characters refuses a save whose menu block (the load menu's summaries) fails its checksum, whether copying from it or into it: the game rejects such a save, and copying into it would have given it a matching checksum. Listing its characters says it's damaged.
 - The Characters tab lists Elden Ring characters as "Name, level 120", as `savectl characters` does.
 - Detected locations count a character created since the last snapshot as the one played, so a new character gets its starting area. When more than one character changed, as after restoring an older save, there's no location rather than a guess. The last snapshot compared with is now the latest one of the same Steam account, skipping other accounts' snapshots.

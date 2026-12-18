@@ -63,6 +63,8 @@ pub enum CharacterFormat {
     EldenRing,
     /// Sekiro's `S0000.sl2`.
     Sekiro,
+    /// Dark Souls Remastered's `DRAKS0005.sl2`.
+    Ds1r,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

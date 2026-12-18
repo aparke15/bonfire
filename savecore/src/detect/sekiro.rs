@@ -24,7 +24,7 @@
 mod places;
 
 use super::summary::{InUse, Layout, Menu};
-use crate::characters::layout::{SaveLayout, u32_at};
+use crate::characters::layout::{Container, Plain, SaveLayout, u32_at};
 
 /// The main save file. The game's backup (`S0000.sl2.bak`) is another copy.
 pub const MAIN_FILES: [&str; 1] = ["S0000.sl2"];
@@ -41,9 +41,11 @@ const LAYOUT: Layout = Layout {
 pub(crate) const SAVE: SaveLayout = SaveLayout {
     what: "a Sekiro save",
     extensions: &[".sl2"],
-    slot_len: 0x10_0000,
-    menu_len: 0x6_0000,
-    steam_id: 0x24,
+    container: Container::Plain(Plain {
+        slot_len: 0x10_0000,
+        menu_len: 0x6_0000,
+    }),
+    steam_id: Some(0x24),
     summaries: LAYOUT,
     names: false,
     level: None,
@@ -65,7 +67,7 @@ pub fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String
 /// The summaries in `bytes`, when it's a Sekiro save whose menu block
 /// matches its MD5.
 fn read_menu(bytes: &[u8]) -> Option<Menu> {
-    LAYOUT.read(SAVE.checked_menu(bytes)?)
+    LAYOUT.read(&SAVE.menu(bytes)?)
 }
 
 #[cfg(test)]
@@ -245,7 +247,7 @@ mod tests {
     fn reads_the_slots_for_moving_characters() {
         let bytes = save(&[character(0, 3_725, 1100), character(3, 60_000, 2000)]);
         let info = SAVE.read(&bytes).unwrap();
-        assert_eq!(info.steam_id64, ME);
+        assert_eq!(info.steam_id64, Some(ME));
         let slots: Vec<_> = info
             .slots
             .iter()
@@ -321,7 +323,7 @@ mod tests {
         let id_at = |at: usize| u64::from_le_bytes(data[at..at + 8].try_into().unwrap());
         assert_eq!((id_at(fake::ID_IN_SLOT), id_at(0xF_3E84)), (ME, ME));
         let info = SAVE.read(&target).unwrap();
-        assert_eq!(info.steam_id64, ME);
+        assert_eq!(info.steam_id64, Some(ME));
         assert!(info.slots[0].checksum_ok);
 
         // Without the ID in its data, a character can't be moved safely.

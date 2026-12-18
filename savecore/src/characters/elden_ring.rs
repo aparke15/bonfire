@@ -17,21 +17,22 @@
 //!   [`places`]).
 //! - More entries after that (the game's regulation), left alone.
 //!
-//! Moving a character is [`layout`]'s, with [`LAYOUT`].
+//! Moving a character is [`layout`]'s, with [`LAYOUT`] and [`SAVE`].
 //!
 //! Offsets match the community's documentation of the format and
 //! established save tools.
 
 mod places;
 
-use super::layout::{self, SaveLayout, md5, u32_at};
+use super::layout::{self, Container, Plain, SaveLayout, md5, u32_at};
 use crate::detect::summary::{self, InUse, PlayTime};
-use std::fmt;
+use std::{fmt, ops::Range};
 
 pub const SLOT_COUNT: usize = summary::SLOT_COUNT;
 /// The main save files, vanilla's before Seamless Co-op's. Other files with
 /// the same name in subfolders (`practicing/ER0000.sl2`) are other saves.
 pub const MAIN_FILES: [&str; 2] = ["ER0000.sl2", "ER0000.co2"];
+const STEAM_ID_OFFSET: usize = 0x4;
 const ACTIVE_OFFSET: usize = 0x1954;
 const PROFILES_OFFSET: usize = 0x195E;
 const LEVEL_OFFSET: usize = 0x22;
@@ -39,13 +40,17 @@ const SECONDS_PLAYED_OFFSET: usize = 0x26;
 const MAP_ID_OFFSET: usize = 0x2E;
 const PLACE_ID_OFFSET: usize = 0x32;
 
+/// The slots' and the menu block's entries.
+pub(crate) const SAVE: Plain = Plain {
+    slot_len: 0x28_0000,
+    menu_len: 0x6_0000,
+};
 /// Where the save keeps its characters (see the module docs).
 pub(crate) const LAYOUT: SaveLayout = SaveLayout {
     what: "an Elden Ring save",
     extensions: &[".sl2", ".co2"],
-    slot_len: 0x28_0000,
-    menu_len: 0x6_0000,
-    steam_id: 0x4,
+    container: Container::Plain(SAVE),
+    steam_id: Some(STEAM_ID_OFFSET),
     summaries: summary::Layout {
         in_use: InUse::Flags(ACTIVE_OFFSET),
         first: PROFILES_OFFSET,
@@ -58,7 +63,7 @@ pub(crate) const LAYOUT: SaveLayout = SaveLayout {
     place: summary_place,
 };
 /// The smallest file that holds every part above.
-pub const MIN_LEN: usize = LAYOUT.min_len();
+pub const MIN_LEN: usize = SAVE.min_len();
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Slot {
@@ -112,19 +117,27 @@ pub struct SaveInfo {
 }
 
 fn check(bytes: &[u8]) -> anyhow::Result<()> {
-    LAYOUT.check(bytes)
+    SAVE.check(bytes, LAYOUT.what)
 }
 
-fn slot_data(index: usize) -> std::ops::Range<usize> {
-    LAYOUT.slot_data(index)
+fn slot_data(index: usize) -> Range<usize> {
+    SAVE.slot_data(index)
 }
 
-fn general_data() -> std::ops::Range<usize> {
-    LAYOUT.menu_data()
+fn general_data() -> Range<usize> {
+    SAVE.menu_data()
 }
 
-fn profile(index: usize) -> std::ops::Range<usize> {
-    LAYOUT.summary(index)
+/// Slot `index`'s profile summary, in the file.
+const fn profile(index: usize) -> Range<usize> {
+    let (menu, summary) = (SAVE.menu_data().start, LAYOUT.summary(index));
+    menu + summary.start..menu + summary.end
+}
+
+/// The account's SteamID64, in the file.
+const fn steam_id_range() -> Range<usize> {
+    let start = SAVE.menu_data().start + STEAM_ID_OFFSET;
+    start..start + 8
 }
 
 /// The place a summary says the character is (see [`place_name`]).
@@ -168,9 +181,9 @@ fn read_unhashed(bytes: &[u8]) -> anyhow::Result<SaveInfo> {
         })
         .collect();
     Ok(SaveInfo {
-        steam_id64: LAYOUT.steam_id64(bytes)?,
+        steam_id64: u64::from_le_bytes(bytes[steam_id_range()].try_into().expect("8 bytes")),
         slots,
-        general_checksum_ok: md5(&bytes[general_data()]) == bytes[LAYOUT.menu_md5()],
+        general_checksum_ok: md5(&bytes[general_data()]) == bytes[SAVE.menu_md5()],
     })
 }
 
@@ -266,7 +279,7 @@ pub(crate) mod fake {
     pub fn save(steam_id64: u64, characters: &[Character<'_>]) -> Vec<u8> {
         let mut bytes = vec![0u8; MIN_LEN + 0x100];
         bytes[..4].copy_from_slice(b"BND4");
-        bytes[LAYOUT.steam_id_range()].copy_from_slice(&steam_id64.to_le_bytes());
+        bytes[steam_id_range()].copy_from_slice(&steam_id64.to_le_bytes());
         for character in characters {
             let data = slot_data(character.slot);
             bytes[data.clone()].fill(character.fill);
@@ -285,10 +298,10 @@ pub(crate) mod fake {
         }
         for index in 0..SLOT_COUNT {
             let digest = md5(&bytes[slot_data(index)]);
-            bytes[LAYOUT.slot_md5(index)].copy_from_slice(&digest);
+            bytes[SAVE.slot_md5(index)].copy_from_slice(&digest);
         }
         let digest = md5(&bytes[general_data()]);
-        bytes[LAYOUT.menu_md5()].copy_from_slice(&digest);
+        bytes[SAVE.menu_md5()].copy_from_slice(&digest);
         bytes
     }
 
@@ -326,7 +339,7 @@ pub(crate) mod fake {
             assert_eq!(played.slots[index].name, source.slots[index].name);
             bytes[slot_data(index)].copy_from_slice(&locations[slot_data(index)]);
             let digest = md5(&bytes[slot_data(index)]);
-            bytes[LAYOUT.slot_md5(index)].copy_from_slice(&digest);
+            bytes[SAVE.slot_md5(index)].copy_from_slice(&digest);
         }
         bytes
     }
@@ -355,11 +368,11 @@ mod tests {
     #[test]
     fn layout_matches_the_known_offsets() {
         // Cross-checked against established tools' absolute offsets.
-        assert_eq!(LAYOUT.slot_md5(0).start, 0x300);
+        assert_eq!(SAVE.slot_md5(0).start, 0x300);
         assert_eq!(slot_data(0), 0x310..0x28_0310);
         assert_eq!(slot_data(9).start, 0x16_803A0);
-        assert_eq!(LAYOUT.menu_md5().start, 0x19_003A0);
-        assert_eq!(LAYOUT.steam_id_range().start, 26_215_348);
+        assert_eq!(SAVE.menu_md5().start, 0x19_003A0);
+        assert_eq!(steam_id_range().start, 26_215_348);
         assert_eq!(profile(0).start, 0x19_01D0E);
         assert_eq!(profile(1).start, 0x19_01F5A);
         assert_eq!(general_data().start + ACTIVE_OFFSET, 0x19_01D04);
@@ -561,7 +574,7 @@ mod tests {
         let at = profile(index).start + offset;
         bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
         let digest = md5(&bytes[general_data()]);
-        bytes[LAYOUT.menu_md5()].copy_from_slice(&digest);
+        bytes[SAVE.menu_md5()].copy_from_slice(&digest);
     }
 
     #[test]

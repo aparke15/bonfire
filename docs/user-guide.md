@@ -87,7 +87,7 @@ Right-click a snapshot (which also selects it), click the **⋯** at the end of 
 - **Move to**: **Unfiled**, any folder (the current one is ticked), or **New folder…**, which creates a folder and moves the snapshot into it.
 - **Set location…** (**L**): sets where in the game the snapshot was made; see [Locations](#locations).
 - **Reset attempts**: sets a snapshot's quickload attempt count back to 0, with an 8-second **Undo** toast (**Ctrl+Z**). Disabled when the count is already 0.
-- **Copy a character from this…** (Elden Ring and Sekiro): opens **Characters** with this snapshot to copy from.
+- **Copy a character from this…** (Elden Ring, Sekiro and Dark Souls Remastered): opens **Characters** with this snapshot to copy from.
 - **Copy snapshot ID**, for `savectl`.
 - **Show in file manager**: opens the snapshot's folder on disk.
 - **Delete**: moves it straight to the Trash without asking to confirm, with an 8-second **Undo** toast (**Ctrl+Z**).
@@ -200,24 +200,24 @@ When the Trash is empty, the view shows how long deleted snapshots are kept and 
 
 Deleting the quick slot makes quickload fall back to the newest remaining quicksave, and the toast names what quickload now restores (or says no quick slot is left). Choosing **Undo** restores the snapshot from the Trash and makes it the quick slot again. A snapshot that was the quick slot when you deleted it shows a dimmed quick-slot marker in the Trash during that session.
 
-## Moving characters (Elden Ring and Sekiro)
+## Moving characters (Elden Ring, Sekiro and Dark Souls Remastered)
 
-Elden Ring and Sekiro each keep up to 10 characters in one save. The **Characters** tab (next to **Snapshots**) copies a character from your save, or from any snapshot, into a slot of your save:
+Elden Ring, Sekiro and Dark Souls Remastered each keep up to 10 characters in one save. The **Characters** tab (next to **Snapshots**) copies a character from your save, or from any snapshot, into a slot of your save:
 
 1. Close the game.
 2. Under **Copy from**, pick **Your save (live)** or a snapshot (or choose **Copy a character from this…** in a snapshot's menu), then the character. If the snapshot has Seamless Co-op saves too, pick the file.
 3. Under **Into your save**, pick a slot. An empty slot is simplest; to overwrite a character, tick **Replace**.
 4. Choose **Copy character**.
 
-Sekiro's characters have no names or levels, so they're listed by where they are and how long they've been played, such as "Ashina Outskirts, 3 h 05 min played". Only `S0000.sl2` is changed; the game's `.bak` copy is left as it was.
+Sekiro's characters have no names or levels, so they're listed by where they are and how long they've been played, such as "Ashina Outskirts, 3 h 05 min played". Only `S0000.sl2` is changed; the game's `.bak` copy is left as it was. Dark Souls Remastered's characters are listed by name and level, as Elden Ring's are, and only `DRAKS0005.sl2` is changed.
 
 Your save is kept as a safety snapshot first, so a copy can be undone by restoring that snapshot. Uses:
 
 - Duplicate a character to practice with, leaving the original alone.
 - Bring back a character from an old backup without losing the others.
-- Import a friend's character, or one from another Steam account: the app gives the copy your account's ID, which the game requires. Only import characters you trust; a character with impossible items can get flagged online.
+- Import a friend's character, or one from another Steam account: the app gives the copy your account's ID, which the game requires. Dark Souls Remastered's save doesn't record the account, so there the character is copied as it is. Only import characters you trust; a character with impossible items can get flagged online.
 
-From the command line: `savectl characters elden-ring` lists the slots, and `savectl copy-character elden-ring --from-slot 1 --to-slot 2` copies (add `--from-snapshot <id>` to copy from a snapshot, `--replace` to overwrite). For Sekiro, use `sekiro` instead of `elden-ring`.
+From the command line: `savectl characters elden-ring` lists the slots, and `savectl copy-character elden-ring --from-slot 1 --to-slot 2` copies (add `--from-snapshot <id>` to copy from a snapshot, `--replace` to overwrite). For Sekiro or Dark Souls Remastered, use `sekiro` or `ds1r` instead of `elden-ring`.
 
 ## Hotkeys
 

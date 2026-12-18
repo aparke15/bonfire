@@ -1,24 +1,27 @@
-//! Saves laid out as Elden Ring's and Sekiro's are, as far as moving
-//! characters needs them. The file is a BND4 container whose entries are
-//! each a 16-byte MD5 of their data followed by the data, unencrypted:
+//! Moving characters between saves of FromSoftware's games, which keep them
+//! alike. A save is a BND4 container of fixed-size entries: the 10 character
+//! slots, then the menu block, then more entries, left alone. The menu
+//! block's data holds the in-use flags and load-menu summaries of the slots
+//! (see [`summary::Layout`]), and in some games the account's SteamID64.
+//! Every entry has an MD5, and the game rejects a file whose MD5s don't
+//! match.
 //!
-//! - 10 character slots from `0x300`, all the same size.
-//! - The menu block right after them. Its data holds the account's
-//!   SteamID64, and the in-use flags and load-menu summaries of the slots
-//!   (see [`summary::Layout`]).
-//! - More entries after that, left alone.
+//! The entries are stored plain at fixed offsets ([`Plain`]: Elden Ring,
+//! Sekiro) or encrypted ([`Encrypted`]: the Dark Souls games).
 //!
-//! The game rejects a file whose MD5s don't match. A slot's data also
-//! records the owner's SteamID64, at a place that depends on the character;
-//! a character moved to another account's save gets the new ID, or the game
-//! won't load it.
+//! A game that records the account in the menu block also records it in
+//! each slot's data, at a place that depends on the character: a character
+//! moved to another account's save gets the new ID, or the game won't load
+//! it. Dark Souls Remastered records no account in the save.
 
-use crate::detect::summary::{self, InUse, SLOT_COUNT};
-use anyhow::{Context as _, bail, ensure};
+use crate::detect::{
+    sl2,
+    summary::{self, InUse, SLOT_COUNT},
+};
+use anyhow::{Context as _, anyhow, bail, ensure};
 use md5::{Digest, Md5};
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
-const SLOTS_START: usize = 0x300;
 const MD5_LEN: usize = 0x10;
 /// A name's most UTF-16 code units; a shorter one ends with a 0.
 const NAME_UNITS: usize = 16;
@@ -30,12 +33,11 @@ pub(crate) struct SaveLayout {
     pub what: &'static str,
     /// How the names of the files that hold characters end, in lowercase.
     pub extensions: &'static [&'static str],
-    /// The size of each slot's data, after its MD5.
-    pub slot_len: usize,
-    /// The size of the menu block's data, after its MD5.
-    pub menu_len: usize,
-    /// In the menu block's data: the account's SteamID64.
-    pub steam_id: usize,
+    /// How the entries are stored.
+    pub container: Container,
+    /// In the menu block's data: the account's SteamID64, in games that
+    /// record it there and in each slot's data.
+    pub steam_id: Option<usize>,
     /// In the menu block's data: the in-use flags and the summaries.
     pub summaries: summary::Layout,
     /// Whether a summary starts with the character's name.
@@ -45,6 +47,36 @@ pub(crate) struct SaveLayout {
     pub level: Option<usize>,
     /// The name of the place a summary says the character is, if known.
     pub place: fn(&[u8]) -> Option<&'static str>,
+}
+
+/// How a save stores its entries.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Container {
+    Plain(Plain),
+    Encrypted(Encrypted),
+}
+
+/// Elden Ring's and Sekiro's entries: at fixed offsets, each an MD5 of its
+/// data followed by the data, unencrypted. The slots start at `0x300`, and
+/// the menu block follows them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Plain {
+    /// The size of each slot's data, after its MD5.
+    pub slot_len: usize,
+    /// The size of the menu block's data, after its MD5.
+    pub menu_len: usize,
+}
+
+/// The Dark Souls games' entries: an encrypted `.sl2` container (see
+/// [`sl2`]). The menu block's offsets count from its length field.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Encrypted {
+    /// The game's save key.
+    pub key: [u8; 16],
+    /// The menu block's entry.
+    pub menu: usize,
+    /// Slot `i`'s entries: `i` plus each of these.
+    pub slot_entries: &'static [usize],
 }
 
 /// A character slot, as the load menu shows it.
@@ -74,10 +106,9 @@ impl Slot {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SaveInfo {
-    pub steam_id64: u64,
+    /// `None` in games that don't record the account (see [`SaveLayout`]).
+    pub steam_id64: Option<u64>,
     pub slots: Vec<Slot>,
-    /// The menu block's data matches its MD5.
-    pub menu_checksum_ok: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,10 +124,13 @@ pub(crate) struct CopyReport {
     pub steam_id_occurrences: usize,
 }
 
-impl SaveLayout {
+/// Bytes to write into a save, at a range of it.
+type Write = (Range<usize>, Vec<u8>);
+
+impl Plain {
     /// Slot `index`'s MD5, in the file.
     pub const fn slot_md5(&self, index: usize) -> Range<usize> {
-        let start = SLOTS_START + index * (MD5_LEN + self.slot_len);
+        let start = 0x300 + index * (MD5_LEN + self.slot_len);
         start..start + MD5_LEN
     }
 
@@ -117,95 +151,103 @@ impl SaveLayout {
         start..start + self.menu_len
     }
 
-    /// Slot `index`'s summary, in the file.
-    pub const fn summary(&self, index: usize) -> Range<usize> {
-        let start = self.menu_data().start + self.summaries.first + index * self.summaries.len;
-        start..start + self.summaries.len
-    }
-
-    /// The account's SteamID64, in the file.
-    pub const fn steam_id_range(&self) -> Range<usize> {
-        let start = self.menu_data().start + self.steam_id;
-        start..start + 8
-    }
-
     /// The smallest file that holds the slots and the menu block.
     pub const fn min_len(&self) -> usize {
         self.menu_data().end
     }
 
-    pub fn check(&self, bytes: &[u8]) -> anyhow::Result<()> {
-        ensure!(
-            bytes.starts_with(b"BND4"),
-            "not {} (no BND4 header)",
-            self.what
-        );
+    /// Whether `bytes` could be `what`, a save laid out this way: a BND4
+    /// container that holds the slots and the menu block.
+    pub fn check(&self, bytes: &[u8], what: &str) -> anyhow::Result<()> {
+        ensure!(bytes.starts_with(b"BND4"), "not {what} (no BND4 header)");
         ensure!(
             bytes.len() >= self.min_len(),
-            "not {} ({} bytes, expected at least {})",
-            self.what,
+            "not {what} ({} bytes, expected at least {})",
             bytes.len(),
             self.min_len()
         );
         Ok(())
     }
+}
 
-    /// The menu block's data, when `bytes` is a save of this layout whose
-    /// menu block matches its MD5.
-    pub fn checked_menu<'a>(&self, bytes: &'a [u8]) -> Option<&'a [u8]> {
-        self.check(bytes).ok()?;
-        self.menu_checksum_ok(bytes)
-            .then(|| &bytes[self.menu_data()])
+impl Encrypted {
+    /// Slot `index`'s entries.
+    fn entries(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
+        self.slot_entries.iter().map(move |first| first + index)
+    }
+}
+
+impl SaveLayout {
+    /// Slot `index`'s summary, in the menu block's data.
+    pub const fn summary(&self, index: usize) -> Range<usize> {
+        let start = self.summaries.first + index * self.summaries.len;
+        start..start + self.summaries.len
     }
 
-    fn menu_checksum_ok(&self, bytes: &[u8]) -> bool {
-        md5(&bytes[self.menu_data()]) == bytes[self.menu_md5()]
+    /// The menu block's data, when `bytes` is this game's save and the
+    /// block matches its MD5.
+    pub fn menu<'a>(&self, bytes: &'a [u8]) -> Option<Cow<'a, [u8]>> {
+        self.checked_menu(bytes, "its").ok()
     }
 
-    /// Whether slot `index`'s data in `bytes` matches its MD5.
-    pub fn slot_checksum_ok(&self, bytes: &[u8], index: usize) -> bool {
-        md5(&bytes[self.slot_data(index)]) == bytes[self.slot_md5(index)]
-    }
-
-    pub fn steam_id64(&self, bytes: &[u8]) -> anyhow::Result<u64> {
-        self.check(bytes)?;
-        Ok(u64::from_le_bytes(
-            bytes[self.steam_id_range()].try_into().expect("8 bytes"),
-        ))
-    }
-
-    /// Reads the account and the 10 slots. A save whose menu block fails its
-    /// MD5 is refused: its summaries can't be trusted, and the game rejects
-    /// it.
-    pub fn read(&self, bytes: &[u8]) -> anyhow::Result<SaveInfo> {
-        let mut info = self.read_unhashed(bytes)?;
-        ensure!(
-            info.menu_checksum_ok,
-            "its menu block fails its checksum: the save is damaged, or isn't {}",
-            self.what
-        );
-        for slot in &mut info.slots {
-            slot.checksum_ok = self.slot_checksum_ok(bytes, slot.index);
+    /// The menu block's data, or why it can't be read: the file isn't this
+    /// game's save, or the block fails its MD5. `whose` names the save in
+    /// the second error: "the source save's".
+    fn checked_menu<'a>(&self, bytes: &'a [u8], whose: &str) -> anyhow::Result<Cow<'a, [u8]>> {
+        let damaged = || {
+            anyhow!(
+                "{whose} menu block fails its checksum: the save is damaged, or isn't {}",
+                self.what
+            )
+        };
+        match &self.container {
+            Container::Plain(plain) => {
+                plain.check(bytes, self.what)?;
+                let data = &bytes[plain.menu_data()];
+                ensure!(md5(data) == bytes[plain.menu_md5()], damaged());
+                Ok(Cow::Borrowed(data))
+            }
+            Container::Encrypted(encrypted) => {
+                let entry =
+                    sl2::entry(bytes, encrypted.menu).ok_or_else(|| self.not_this_save())?;
+                ensure!(sl2::md5_ok(entry), damaged());
+                // Another game's key doesn't decrypt to the games' layout.
+                let data =
+                    sl2::decrypt(entry, &encrypted.key).ok_or_else(|| self.not_this_save())?;
+                Ok(Cow::Owned(data))
+            }
         }
-        Ok(info)
     }
 
-    /// [`Self::read`] without hashing the slots' data, so every
-    /// `checksum_ok` is false: see [`Self::slot_checksum_ok`].
-    fn read_unhashed(&self, bytes: &[u8]) -> anyhow::Result<SaveInfo> {
-        let steam_id64 = self.steam_id64(bytes)?;
-        let menu = self
+    fn not_this_save(&self) -> anyhow::Error {
+        anyhow!("not {}", self.what)
+    }
+
+    /// The menu block's data and the slots it describes, without checking
+    /// the slots' data: every `checksum_ok` is false.
+    fn parse<'a>(&self, bytes: &'a [u8], whose: &str) -> anyhow::Result<(Cow<'a, [u8]>, SaveInfo)> {
+        let menu = self.checked_menu(bytes, whose)?;
+        let steam_id64 = match self.steam_id {
+            Some(at) => {
+                let id = menu.get(at..at + 8).ok_or_else(|| self.not_this_save())?;
+                Some(u64::from_le_bytes(id.try_into().expect("8 bytes")))
+            }
+            None => None,
+        };
+        let summaries = self
             .summaries
-            .read(&bytes[self.menu_data()])
+            .read(&menu)
             .context("the menu block is too small for its summaries")?;
-        let slots = menu
+        let slots = summaries
             .slots
             .iter()
             .enumerate()
             .map(|(index, summary)| {
-                let bytes = &bytes[self.summary(index)];
+                let bytes = menu
+                    .get(self.summary(index))
+                    .context("the menu block is too small for its summaries")?;
                 let active = summary.play_time.in_use;
-                Slot {
+                Ok(Slot {
                     index,
                     active,
                     name: self.names.then(|| name(bytes)).flatten(),
@@ -213,21 +255,41 @@ impl SaveLayout {
                     seconds_played: summary.play_time.seconds_played,
                     place: active.then(|| (self.place)(bytes)).flatten(),
                     checksum_ok: false,
-                }
+                })
             })
-            .collect();
-        Ok(SaveInfo {
-            steam_id64,
-            slots,
-            menu_checksum_ok: self.menu_checksum_ok(bytes),
-        })
+            .collect::<anyhow::Result<_>>()?;
+        Ok((menu, SaveInfo { steam_id64, slots }))
+    }
+
+    /// Whether slot `index`'s data in `bytes` matches its MD5.
+    pub fn slot_checksum_ok(&self, bytes: &[u8], index: usize) -> bool {
+        match &self.container {
+            Container::Plain(plain) => bytes
+                .get(plain.slot_data(index))
+                .is_some_and(|data| md5(data) == bytes[plain.slot_md5(index)]),
+            Container::Encrypted(encrypted) => encrypted
+                .entries(index)
+                .all(|entry| sl2::entry(bytes, entry).is_some_and(sl2::md5_ok)),
+        }
+    }
+
+    /// Reads the account and the 10 slots. A save whose menu block fails its
+    /// MD5 is refused: its summaries can't be trusted, and the game rejects
+    /// it.
+    pub fn read(&self, bytes: &[u8]) -> anyhow::Result<SaveInfo> {
+        let (_, mut info) = self.parse(bytes, "its")?;
+        for slot in &mut info.slots {
+            slot.checksum_ok = self.slot_checksum_ok(bytes, slot.index);
+        }
+        Ok(info)
     }
 
     /// Copies the character in `source`'s slot `from` into `target`'s slot
-    /// `to`: the slot's data, its summary and its in-use flag. The SteamID64
-    /// inside the copied data becomes `target`'s, and the checksums are
-    /// recomputed. `source` and `target` may be the same save (read before
-    /// writing). Nothing is written on an error.
+    /// `to`: the slot's data, its summary and its in-use flag. In games that
+    /// record the account, the SteamID64 inside the copied data becomes
+    /// `target`'s. The checksums are recomputed, and an encrypted menu block
+    /// is encrypted again with its own IV. `source` and `target` may be the
+    /// same save (read before writing). Nothing is written on an error.
     pub fn copy_character(
         &self,
         source: &[u8],
@@ -237,8 +299,11 @@ impl SaveLayout {
     ) -> anyhow::Result<CopyReport> {
         check_index(from)?;
         check_index(to)?;
-        let source_info = self.read_unhashed(source)?;
-        let target_info = self.read_unhashed(target)?;
+        // The summary comes from one menu block, and the other is written
+        // back with a new MD5: neither may be damaged.
+        let (source_menu, source_info) = self.parse(source, "the source save's")?;
+        let (target_menu, target_info) = self.parse(target, "your save's")?;
+        let mut menu = target_menu.into_owned();
         let slot = &source_info.slots[from];
         if !slot.active {
             bail!("slot {} of the source save is empty", from + 1);
@@ -249,41 +314,32 @@ impl SaveLayout {
                 from + 1
             );
         }
-        // The summary comes from one menu block, and the other is written
-        // back with a new MD5: neither may be damaged.
-        if !source_info.menu_checksum_ok {
-            bail!("the source save's menu block fails its checksum (the save is damaged)");
-        }
-        if !target_info.menu_checksum_ok {
-            bail!("your save's menu block fails its checksum (the save is damaged)");
-        }
         let replaced = target_info.slots[to]
             .active
             .then(|| target_info.slots[to].who());
-
-        let mut data = source[self.slot_data(from)].to_vec();
-        let (old_id, new_id) = (source_info.steam_id64, target_info.steam_id64);
-        let steam_id_changed =
-            (old_id != new_id && old_id != 0 && new_id != 0).then_some((old_id, new_id));
-        let steam_id_occurrences = match steam_id_changed {
-            Some((old, new)) => replace_all(&mut data, &old.to_le_bytes(), &new.to_le_bytes()),
-            None => 0,
+        let steam_id_changed = match (source_info.steam_id64, target_info.steam_id64) {
+            (Some(old), Some(new)) if old != new && old != 0 && new != 0 => Some((old, new)),
+            _ => None,
         };
+
+        // Everything to write is worked out first, so that an error writes
+        // nothing.
+        let (mut writes, steam_id_occurrences) =
+            self.slot_writes(source, from, target, to, steam_id_changed)?;
         if steam_id_changed.is_some() && steam_id_occurrences == 0 {
             bail!(
                 "couldn't find the source account's ID in the character's data, so it can't be moved to another account safely"
             );
         }
-
-        target[self.slot_data(to)].copy_from_slice(&data);
-        target[self.slot_md5(to)].copy_from_slice(&md5(&data));
-        target[self.summary(to)].copy_from_slice(&source[self.summary(from)]);
+        menu[self.summary(to)].copy_from_slice(&source_menu[self.summary(from)]);
         // Where a slot with a place is in use, the summary brings that along.
         if let InUse::Flags(flags) = self.summaries.in_use {
-            target[self.menu_data().start + flags + to] = 1;
+            menu[flags + to] = 1;
         }
-        let digest = md5(&target[self.menu_data()]);
-        target[self.menu_md5()].copy_from_slice(&digest);
+        writes.push(self.menu_write(target, &menu)?);
+        for (range, bytes) in writes {
+            target[range].copy_from_slice(&bytes);
+        }
 
         Ok(CopyReport {
             replaced,
@@ -291,6 +347,82 @@ impl SaveLayout {
             steam_id_changed,
             steam_id_occurrences,
         })
+    }
+
+    /// What puts slot `from` of `source` into slot `to` of `target`, with
+    /// `steam_id_changed`'s ID rewritten in its data, and how many times the
+    /// ID was found.
+    fn slot_writes(
+        &self,
+        source: &[u8],
+        from: usize,
+        target: &[u8],
+        to: usize,
+        steam_id_changed: Option<(u64, u64)>,
+    ) -> anyhow::Result<(Vec<Write>, usize)> {
+        match &self.container {
+            Container::Plain(plain) => {
+                let mut data = source[plain.slot_data(from)].to_vec();
+                let occurrences = match steam_id_changed {
+                    Some((old, new)) => {
+                        replace_all(&mut data, &old.to_le_bytes(), &new.to_le_bytes())
+                    }
+                    None => 0,
+                };
+                let md5 = md5(&data).to_vec();
+                Ok((
+                    vec![(plain.slot_md5(to), md5), (plain.slot_data(to), data)],
+                    occurrences,
+                ))
+            }
+            Container::Encrypted(encrypted) => {
+                if steam_id_changed.is_some() {
+                    bail!(
+                        "moving characters between accounts isn't supported for {} yet",
+                        self.what
+                    );
+                }
+                // Nothing in the data changes, so the entries move whole,
+                // still encrypted, with their own MD5s.
+                let writes = encrypted
+                    .entries(from)
+                    .zip(encrypted.entries(to))
+                    .map(|(from_entry, to_entry)| {
+                        let entry =
+                            sl2::entry(source, from_entry).ok_or_else(|| self.not_this_save())?;
+                        let range = sl2::entry_range(target, to_entry)
+                            .ok_or_else(|| self.not_this_save())?;
+                        ensure!(
+                            entry.len() == range.len(),
+                            "slot {} of the source save isn't the size of your save's slots",
+                            from + 1
+                        );
+                        Ok((range, entry.to_vec()))
+                    })
+                    .collect::<anyhow::Result<_>>()?;
+                Ok((writes, 0))
+            }
+        }
+    }
+
+    /// What puts `menu`, `target`'s menu block's data changed, back into
+    /// `target` with a new MD5.
+    fn menu_write(&self, target: &[u8], menu: &[u8]) -> anyhow::Result<Write> {
+        match &self.container {
+            Container::Plain(plain) => Ok((
+                plain.menu_md5().start..plain.menu_data().end,
+                [&md5(menu)[..], menu].concat(),
+            )),
+            Container::Encrypted(encrypted) => {
+                let range =
+                    sl2::entry_range(target, encrypted.menu).ok_or_else(|| self.not_this_save())?;
+                let iv = sl2::iv(&target[range.clone()]).ok_or_else(|| self.not_this_save())?;
+                let entry = sl2::seal(menu, &encrypted.key, &iv);
+                // The data keeps its length, so the entry keeps its size.
+                ensure!(entry.len() == range.len(), "the menu block changed size");
+                Ok((range, entry))
+            }
+        }
     }
 }
 

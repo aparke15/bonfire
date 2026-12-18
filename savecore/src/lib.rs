@@ -59,6 +59,8 @@ pub struct GameManifest {
 pub enum CharacterFormat {
     /// [`characters::elden_ring`].
     EldenRing,
+    /// Sekiro's `S0000.sl2`.
+    Sekiro,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

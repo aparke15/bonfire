@@ -5,7 +5,7 @@
 mod ds1r;
 mod ds2;
 mod ds3;
-mod sekiro;
+pub(crate) mod sekiro;
 mod sl2;
 pub(crate) mod summary;
 

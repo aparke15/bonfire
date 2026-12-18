@@ -96,12 +96,7 @@ impl SaveUiApp {
                         if !slot.active {
                             continue;
                         }
-                        let mut text = format!(
-                            "{}. {}  (level {})",
-                            slot.slot,
-                            slot.name.as_deref().unwrap_or("(unnamed)"),
-                            slot.level
-                        );
+                        let mut text = format!("{}. {}", slot.slot, slot.label());
                         if !slot.checksum_ok {
                             text.push_str("  damaged");
                         }
@@ -132,12 +127,7 @@ impl SaveUiApp {
                     ui.label(RichText::new(&result.file).weak());
                     for slot in &result.slots {
                         let text = if slot.active {
-                            format!(
-                                "{}. {}  (level {})",
-                                slot.slot,
-                                slot.name.as_deref().unwrap_or("(unnamed)"),
-                                slot.level
-                            )
+                            format!("{}. {}", slot.slot, slot.label())
                         } else {
                             format!("{}. empty", slot.slot)
                         };
@@ -180,7 +170,7 @@ impl SaveUiApp {
         let name = source.slots[from - 1]
             .name
             .clone()
-            .unwrap_or_else(|| "the character".into());
+            .unwrap_or_else(|| format!("the character in slot {from}"));
         let occupant = live.slots[to - 1].active.then(|| {
             live.slots[to - 1]
                 .name

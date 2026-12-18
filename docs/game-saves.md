@@ -74,6 +74,7 @@ Under Proton every Windows path maps into the game's prefix: `%AppData%` is `{st
 - Sources: PCGamingWiki *Sekiro: Shadows Die Twice* (path, file, Steam Cloud on); Steam discussions with a 17-digit folder (`76561198050354046`); er-save-manager profile (`steam64_dec`, `sekiro.exe`).
 - Confidence: high.
 - Locations: `"locations": "sekiro"` in the manifest turns on detected locations: a new snapshot gets the area the character being played is in. The layout (the `USER_DATA010` profile block with the SteamID, in-use flags and load-menu summaries, like Elden Ring's) is described in [`savecore/src/detect/sekiro.rs`](../savecore/src/detect/sekiro.rs), and the names come from the game's own text through `scripts/place-names.py`. Read from real saves ([research](research/other-games-save-location.md)); covered by tests on synthetic saves.
+- Characters: `"characters": "sekiro"` in the manifest turns on moving characters, as for Elden Ring ([`savecore/src/characters/layout.rs`](../savecore/src/characters/layout.rs)), in `S0000.sl2` only. A slot's data records the owner's SteamID64, which a copy to another account rewrites. Read from real saves ([research](research/other-games-character-transfer.md)); covered by tests on synthetic saves, not yet tried in the game.
 
 ### Elden Ring (`elden-ring`)
 
@@ -86,7 +87,7 @@ Under Proton every Windows path maps into the game's prefix: `%AppData%` is `{st
 - Confidence: confirmed on a real install (Proton).
 - Not covered: saves from other mods such as Convergence (`.cnv`, `.cnvco2`); add them with an override file if needed.
 - Locations: `"locations": "elden_ring"` in the manifest turns on detected locations (see [`savecore/src/characters/elden_ring.rs`](../savecore/src/characters/elden_ring.rs)).
-- Characters: `"characters": "elden_ring"` in the manifest turns on moving characters. The file layout (10 slots with MD5s, the `USER_DATA010` profile block with the SteamID, in-use flags and load-menu summaries) is described in [`savecore/src/characters/elden_ring.rs`](../savecore/src/characters/elden_ring.rs). Offsets match established save tools; covered by tests on synthetic saves, and tried by hand on Windows.
+- Characters: `"characters": "elden_ring"` in the manifest turns on moving characters. The file layout (10 slots with MD5s, the `USER_DATA010` profile block with the SteamID, in-use flags and load-menu summaries) is described in [`savecore/src/characters/elden_ring.rs`](../savecore/src/characters/elden_ring.rs), and moving a character in [`savecore/src/characters/layout.rs`](../savecore/src/characters/layout.rs). Offsets match established save tools; covered by tests on synthetic saves, and tried by hand on Windows.
 
 ### Armored Core VI: Fires of Rubicon (`ac6`)
 

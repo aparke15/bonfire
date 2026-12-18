@@ -154,7 +154,8 @@ enum Cmd {
         #[arg(long)]
         location: Option<String>,
     },
-    /// List the character slots of the live save or a snapshot (Elden Ring).
+    /// List the character slots of the live save or a snapshot (Elden Ring,
+    /// Sekiro).
     Characters {
         game_slug: String,
         /// Read this snapshot instead of the live save.
@@ -603,10 +604,10 @@ fn run(cli: Cli) -> Result<()> {
                 println!("other files: {}", result.files.join(", "));
             }
             for slot in &result.slots {
-                let what = match (&slot.name, slot.active) {
-                    (Some(name), true) => format!("{name}, level {}", slot.level),
-                    (None, true) => format!("(unnamed), level {}", slot.level),
-                    (_, false) => "empty".to_string(),
+                let what = if slot.active {
+                    slot.label()
+                } else {
+                    "empty".to_string()
                 };
                 let damaged = if slot.active && !slot.checksum_ok {
                     "  (fails its checksum)"

@@ -1,7 +1,9 @@
 //! The Elden Ring PC save format (`ER0000.sl2`; Seamless Co-op's
-//! `ER0000.co2` is the same), as far as moving characters needs it.
+//! `ER0000.co2` is the same), as far as moving characters and detecting
+//! locations need it.
 //!
-//! The file is a BND4 container with fixed-size entries:
+//! The file is a BND4 container with fixed-size entries, laid out as
+//! [`layout`] describes:
 //!
 //! - 10 character slots from `0x300`, each a 16-byte MD5 of its data
 //!   followed by `0x280000` bytes of data.
@@ -15,41 +17,48 @@
 //!   [`places`]).
 //! - More entries after that (the game's regulation), left alone.
 //!
-//! The game rejects a file whose MD5s don't match. A slot's data also
-//! records the owner's SteamID64; a character moved to another account's
-//! save gets the new ID, or the game won't load it.
+//! Moving a character is [`layout`]'s, with [`LAYOUT`].
 //!
 //! Offsets match the community's documentation of the format and
 //! established save tools.
 
 mod places;
 
-use crate::detect::summary::{self, PlayTime};
-use anyhow::{bail, ensure};
-use md5::{Digest, Md5};
+use super::layout::{self, SaveLayout, md5, u32_at};
+use crate::detect::summary::{self, InUse, PlayTime};
 use std::fmt;
 
-pub const SLOT_COUNT: usize = 10;
+pub const SLOT_COUNT: usize = summary::SLOT_COUNT;
 /// The main save files, vanilla's before Seamless Co-op's. Other files with
 /// the same name in subfolders (`practicing/ER0000.sl2`) are other saves.
 pub const MAIN_FILES: [&str; 2] = ["ER0000.sl2", "ER0000.co2"];
-const SLOTS_START: usize = 0x300;
-const MD5_LEN: usize = 0x10;
-const SLOT_DATA_LEN: usize = 0x28_0000;
-const SLOT_STRIDE: usize = MD5_LEN + SLOT_DATA_LEN;
-const GENERAL_START: usize = SLOTS_START + SLOT_COUNT * SLOT_STRIDE;
-const GENERAL_DATA_LEN: usize = 0x6_0000;
-const STEAM_ID_OFFSET: usize = 0x4;
 const ACTIVE_OFFSET: usize = 0x1954;
 const PROFILES_OFFSET: usize = 0x195E;
-const PROFILE_LEN: usize = 0x24C;
-const NAME_UNITS: usize = 16;
 const LEVEL_OFFSET: usize = 0x22;
 const SECONDS_PLAYED_OFFSET: usize = 0x26;
 const MAP_ID_OFFSET: usize = 0x2E;
 const PLACE_ID_OFFSET: usize = 0x32;
+
+/// Where the save keeps its characters (see the module docs).
+pub(crate) const LAYOUT: SaveLayout = SaveLayout {
+    what: "an Elden Ring save",
+    extensions: &[".sl2", ".co2"],
+    slot_len: 0x28_0000,
+    menu_len: 0x6_0000,
+    steam_id: 0x4,
+    summaries: summary::Layout {
+        in_use: InUse::Flags(ACTIVE_OFFSET),
+        first: PROFILES_OFFSET,
+        len: 0x24C,
+        seconds_played: SECONDS_PLAYED_OFFSET,
+        place_id: PLACE_ID_OFFSET,
+    },
+    names: true,
+    level: Some(LEVEL_OFFSET),
+    place: summary_place,
+};
 /// The smallest file that holds every part above.
-pub const MIN_LEN: usize = GENERAL_START + MD5_LEN + GENERAL_DATA_LEN;
+pub const MIN_LEN: usize = LAYOUT.min_len();
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Slot {
@@ -102,84 +111,30 @@ pub struct SaveInfo {
     pub general_checksum_ok: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CopyReport {
-    /// The character that was in the destination slot, if the slot was in use.
-    pub replaced: Option<String>,
-    pub name: Option<String>,
-    /// SteamID64 rewritten from → to, when the files belong to different
-    /// accounts.
-    pub steam_id_changed: Option<(u64, u64)>,
-    /// How many times the source account's ID was found and replaced in the
-    /// slot's data.
-    pub steam_id_occurrences: usize,
-}
-
 fn check(bytes: &[u8]) -> anyhow::Result<()> {
-    ensure!(
-        bytes.starts_with(b"BND4"),
-        "not an Elden Ring save (no BND4 header)"
-    );
-    ensure!(
-        bytes.len() >= MIN_LEN,
-        "not an Elden Ring save ({} bytes, expected at least {MIN_LEN})",
-        bytes.len()
-    );
-    Ok(())
+    LAYOUT.check(bytes)
 }
 
 fn slot_data(index: usize) -> std::ops::Range<usize> {
-    let start = SLOTS_START + index * SLOT_STRIDE + MD5_LEN;
-    start..start + SLOT_DATA_LEN
-}
-
-fn slot_md5(index: usize) -> std::ops::Range<usize> {
-    let start = SLOTS_START + index * SLOT_STRIDE;
-    start..start + MD5_LEN
+    LAYOUT.slot_data(index)
 }
 
 fn general_data() -> std::ops::Range<usize> {
-    let start = GENERAL_START + MD5_LEN;
-    start..start + GENERAL_DATA_LEN
-}
-
-fn general_md5() -> std::ops::Range<usize> {
-    GENERAL_START..GENERAL_START + MD5_LEN
+    LAYOUT.menu_data()
 }
 
 fn profile(index: usize) -> std::ops::Range<usize> {
-    let start = GENERAL_START + MD5_LEN + PROFILES_OFFSET + index * PROFILE_LEN;
-    start..start + PROFILE_LEN
+    LAYOUT.summary(index)
 }
 
-fn active_flag(index: usize) -> usize {
-    GENERAL_START + MD5_LEN + ACTIVE_OFFSET + index
-}
-
-fn steam_id_range() -> std::ops::Range<usize> {
-    let start = GENERAL_START + MD5_LEN + STEAM_ID_OFFSET;
-    start..start + 8
-}
-
-fn md5(bytes: &[u8]) -> [u8; MD5_LEN] {
-    Md5::digest(bytes).into()
-}
-
-fn check_index(index: usize) -> anyhow::Result<()> {
-    if index >= SLOT_COUNT {
-        bail!(
-            "slot {} doesn't exist (slots are 1 to {SLOT_COUNT})",
-            index + 1
-        );
-    }
-    Ok(())
-}
-
-pub fn steam_id64(bytes: &[u8]) -> anyhow::Result<u64> {
-    check(bytes)?;
-    Ok(u64::from_le_bytes(
-        bytes[steam_id_range()].try_into().expect("8 bytes"),
-    ))
+/// The place a summary says the character is (see [`place_name`]).
+fn summary_place(summary: &[u8]) -> Option<&'static str> {
+    let map_id = MapId(
+        summary[MAP_ID_OFFSET..MAP_ID_OFFSET + 4]
+            .try_into()
+            .expect("4 bytes"),
+    );
+    places::name(u32_at(summary, PLACE_ID_OFFSET), map_id)
 }
 
 /// Reads the account and the 10 slots.
@@ -195,26 +150,15 @@ pub fn read(bytes: &[u8]) -> anyhow::Result<SaveInfo> {
 /// `checksum_ok` is false: see [`slot_checksum_ok`].
 fn read_unhashed(bytes: &[u8]) -> anyhow::Result<SaveInfo> {
     check(bytes)?;
+    let menu = general_data().start;
     let slots = (0..SLOT_COUNT)
         .map(|index| {
             let summary = &bytes[profile(index)];
-            let units = summary[..NAME_UNITS * 2]
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| u16::from_le_bytes(*pair))
-                .take_while(|unit| *unit != 0)
-                .collect::<Vec<_>>();
-            let name = String::from_utf16(&units)
-                .ok()
-                .filter(|name| !name.trim().is_empty());
-            let u32_at = |offset: usize| {
-                u32::from_le_bytes(summary[offset..offset + 4].try_into().expect("4 bytes"))
-            };
+            let u32_at = |offset: usize| u32_at(summary, offset);
             Slot {
                 index,
-                active: bytes[active_flag(index)] != 0,
-                name,
+                active: bytes[menu + ACTIVE_OFFSET + index] != 0,
+                name: layout::name(summary),
                 level: u32_at(LEVEL_OFFSET),
                 seconds_played: u32_at(SECONDS_PLAYED_OFFSET),
                 map_id: MapId(u32_at(MAP_ID_OFFSET).to_le_bytes()),
@@ -224,15 +168,15 @@ fn read_unhashed(bytes: &[u8]) -> anyhow::Result<SaveInfo> {
         })
         .collect();
     Ok(SaveInfo {
-        steam_id64: steam_id64(bytes)?,
+        steam_id64: LAYOUT.steam_id64(bytes)?,
         slots,
-        general_checksum_ok: md5(&bytes[general_data()]) == bytes[general_md5()],
+        general_checksum_ok: md5(&bytes[general_data()]) == bytes[LAYOUT.menu_md5()],
     })
 }
 
 /// Whether slot `index`'s data in `bytes` matches its MD5.
 fn slot_checksum_ok(bytes: &[u8], index: usize) -> bool {
-    md5(&bytes[slot_data(index)]) == bytes[slot_md5(index)]
+    LAYOUT.slot_checksum_ok(bytes, index)
 }
 
 /// The slot of the character being played: of the in-use slots, the one
@@ -301,73 +245,6 @@ fn slot_location(bytes: &[u8], info: &SaveInfo, index: usize) -> Option<String> 
     }
 }
 
-/// Copies the character in `source`'s slot `from` into `target`'s slot
-/// `to`: the slot's data, its load-menu summary and its in-use flag. The
-/// SteamID64 inside the copied data becomes `target`'s, and the checksums
-/// are recomputed. `source` and `target` may be the same save (read before
-/// writing).
-pub fn copy_character(
-    source: &[u8],
-    from: usize,
-    target: &mut [u8],
-    to: usize,
-) -> anyhow::Result<CopyReport> {
-    check_index(from)?;
-    check_index(to)?;
-    let source_info = read(source)?;
-    let target_info = read(target)?;
-    let slot = &source_info.slots[from];
-    if !slot.active {
-        bail!("slot {} of the source save is empty", from + 1);
-    }
-    if !slot.checksum_ok {
-        bail!(
-            "slot {} of the source save fails its checksum (the save is damaged)",
-            from + 1
-        );
-    }
-    let replaced = target_info.slots[to]
-        .active
-        .then(|| target_info.slots[to].name.clone().unwrap_or_default());
-
-    let mut data = source[slot_data(from)].to_vec();
-    let summary = source[profile(from)].to_vec();
-    let (old_id, new_id) = (source_info.steam_id64, target_info.steam_id64);
-    let mut occurrences = 0;
-    let steam_id_changed =
-        (old_id != new_id && old_id != 0 && new_id != 0).then_some((old_id, new_id));
-    if steam_id_changed.is_some() {
-        let (old, new) = (old_id.to_le_bytes(), new_id.to_le_bytes());
-        let mut at = 0;
-        while let Some(found) = data[at..].windows(8).position(|window| window == old) {
-            let start = at + found;
-            data[start..start + 8].copy_from_slice(&new);
-            occurrences += 1;
-            at = start + 8;
-        }
-        if occurrences == 0 {
-            bail!(
-                "couldn't find the source account's ID in the character's data, so it can't be moved to another account safely"
-            );
-        }
-    }
-
-    target[slot_data(to)].copy_from_slice(&data);
-    let digest = md5(&target[slot_data(to)]);
-    target[slot_md5(to)].copy_from_slice(&digest);
-    target[profile(to)].copy_from_slice(&summary);
-    target[active_flag(to)] = 1;
-    let digest = md5(&target[general_data()]);
-    target[general_md5()].copy_from_slice(&digest);
-
-    Ok(CopyReport {
-        replaced,
-        name: slot.name.clone(),
-        steam_id_changed,
-        steam_id_occurrences: occurrences,
-    })
-}
-
 pub mod grace;
 
 /// Builds saves for tests: the right size and layout, valid checksums.
@@ -389,7 +266,7 @@ pub(crate) mod fake {
     pub fn save(steam_id64: u64, characters: &[Character<'_>]) -> Vec<u8> {
         let mut bytes = vec![0u8; MIN_LEN + 0x100];
         bytes[..4].copy_from_slice(b"BND4");
-        bytes[steam_id_range()].copy_from_slice(&steam_id64.to_le_bytes());
+        bytes[LAYOUT.steam_id_range()].copy_from_slice(&steam_id64.to_le_bytes());
         for character in characters {
             let data = slot_data(character.slot);
             bytes[data.clone()].fill(character.fill);
@@ -404,14 +281,14 @@ pub(crate) mod fake {
             bytes[level..level + 4].copy_from_slice(&character.level.to_le_bytes());
             // Something past the name and level, to check the whole summary moves.
             bytes[summary.end - 1] = character.fill;
-            bytes[active_flag(character.slot)] = 1;
+            bytes[general_data().start + ACTIVE_OFFSET + character.slot] = 1;
         }
         for index in 0..SLOT_COUNT {
             let digest = md5(&bytes[slot_data(index)]);
-            bytes[slot_md5(index)].copy_from_slice(&digest);
+            bytes[LAYOUT.slot_md5(index)].copy_from_slice(&digest);
         }
         let digest = md5(&bytes[general_data()]);
-        bytes[general_md5()].copy_from_slice(&digest);
+        bytes[LAYOUT.menu_md5()].copy_from_slice(&digest);
         bytes
     }
 
@@ -449,7 +326,7 @@ pub(crate) mod fake {
             assert_eq!(played.slots[index].name, source.slots[index].name);
             bytes[slot_data(index)].copy_from_slice(&locations[slot_data(index)]);
             let digest = md5(&bytes[slot_data(index)]);
-            bytes[slot_md5(index)].copy_from_slice(&digest);
+            bytes[LAYOUT.slot_md5(index)].copy_from_slice(&digest);
         }
         bytes
     }
@@ -478,14 +355,14 @@ mod tests {
     #[test]
     fn layout_matches_the_known_offsets() {
         // Cross-checked against established tools' absolute offsets.
-        assert_eq!(slot_md5(0).start, 0x300);
+        assert_eq!(LAYOUT.slot_md5(0).start, 0x300);
         assert_eq!(slot_data(0), 0x310..0x28_0310);
         assert_eq!(slot_data(9).start, 0x16_803A0);
-        assert_eq!(GENERAL_START, 0x19_003A0);
-        assert_eq!(steam_id_range().start, 26_215_348);
+        assert_eq!(LAYOUT.menu_md5().start, 0x19_003A0);
+        assert_eq!(LAYOUT.steam_id_range().start, 26_215_348);
         assert_eq!(profile(0).start, 0x19_01D0E);
         assert_eq!(profile(1).start, 0x19_01F5A);
-        assert_eq!(active_flag(0), 0x19_01D04);
+        assert_eq!(general_data().start + ACTIVE_OFFSET, 0x19_01D04);
         assert_eq!(profile(0).start + LEVEL_OFFSET, 0x19_01D0E + 34);
         assert_eq!(general_data().end - 1, 0x19_603AF);
     }
@@ -550,7 +427,7 @@ mod tests {
                 fill: 3,
             }],
         );
-        let report = copy_character(&source, 2, &mut target, 5).unwrap();
+        let report = LAYOUT.copy_character(&source, 2, &mut target, 5).unwrap();
         assert_eq!(report.name.as_deref(), Some("Runner"));
         assert_eq!(report.replaced, None);
         assert_eq!(report.steam_id_changed, None);
@@ -588,7 +465,7 @@ mod tests {
                 fill: 3,
             }],
         );
-        let report = copy_character(&source, 0, &mut target, 0).unwrap();
+        let report = LAYOUT.copy_character(&source, 0, &mut target, 0).unwrap();
         assert_eq!(report.replaced.as_deref(), Some("Main"));
         assert_eq!(report.steam_id_changed, Some((FRIEND, ME)));
         assert_eq!(report.steam_id_occurrences, 1);
@@ -611,7 +488,7 @@ mod tests {
             }],
         );
         let mut target = original.clone();
-        copy_character(&original, 0, &mut target, 1).unwrap();
+        LAYOUT.copy_character(&original, 0, &mut target, 1).unwrap();
         let info = read(&target).unwrap();
         assert_eq!(info.slots[1].name.as_deref(), Some("Main"));
         assert!(info.slots[1].checksum_ok && info.general_checksum_ok);
@@ -630,15 +507,18 @@ mod tests {
         );
         let mut target = save(ME, &[]);
         assert!(
-            copy_character(&source, 1, &mut target, 0)
+            LAYOUT
+                .copy_character(&source, 1, &mut target, 0)
                 .unwrap_err()
                 .to_string()
                 .contains("empty")
         );
-        assert!(copy_character(&source, 0, &mut target, 10).is_err());
+        assert!(LAYOUT.copy_character(&source, 0, &mut target, 10).is_err());
         let mut damaged = source.clone();
         damaged[slot_data(0).start + 5] ^= 0xFF;
-        let error = copy_character(&damaged, 0, &mut target, 0).unwrap_err();
+        let error = LAYOUT
+            .copy_character(&damaged, 0, &mut target, 0)
+            .unwrap_err();
         assert!(error.to_string().contains("checksum"), "{error}");
         // Nothing was written.
         assert_eq!(target, save(ME, &[]));
@@ -681,7 +561,7 @@ mod tests {
         let at = profile(index).start + offset;
         bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
         let digest = md5(&bytes[general_data()]);
-        bytes[general_md5()].copy_from_slice(&digest);
+        bytes[LAYOUT.menu_md5()].copy_from_slice(&digest);
     }
 
     #[test]

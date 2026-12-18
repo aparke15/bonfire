@@ -48,6 +48,8 @@ Important core modules:
 - `savecore::lock`: the backup-root lock that serializes writers
 - `savecore::stable`: reading save files the game may be writing (retry until two reads agree)
 - `savecore::watch`: the auto-backup service (file watcher plus process watcher, events on a channel)
+- `savecore::memory`: reading and writing a running game's memory (`ReadProcessMemory` on Windows, `/proc/<pid>/mem` on Linux)
+- `savecore::quitout`: instant quitout, with byte patterns per game, the in-game check and the wait for the title screen (see [ADR 0005](docs/adr/0005-instant-quitout-writes-game-memory.md))
 - backup, restore, quick slots and retention are private modules behind `savecore::api`
 
 ## Current Commands
@@ -112,6 +114,13 @@ cargo run -p savectl -- quickload elden-ring
 cargo run -p savectl -- quick elden-ring               # list quicksaves, * marks the current one
 cargo run -p savectl -- quick elden-ring --older       # step back one quicksave (also --newer, --newest)
 cargo run -p savectl -- quick elden-ring --select elden-ring/<timestamp>   # quickload any snapshot
+```
+
+Quit straight to the title screen, or quit out before a quickload. This works in Dark Souls Remastered, both releases of Dark Souls II, Dark Souls III, Sekiro and Elden Ring. Only a loaded character is quit, and a game running with Easy Anti-Cheat is refused. The [user guide](docs/user-guide.md#instant-quitout) explains what Linux needs.
+
+```sh
+cargo run -p savectl -- quitout elden-ring             # reports whether a character was loaded
+cargo run -p savectl -- quickload elden-ring --quit-out   # in game: quit out, wait for the save, then load
 ```
 
 Label a snapshot, or clear its label:
@@ -307,7 +316,7 @@ Save locations for every [supported game](#supported-games) are in the manifest 
 - **Activity** at the bottom: quicksaves, quickloads, auto-backups and errors from the background, including those triggered by hotkeys while the window was closed.
 - **Settings**: backup folder, Steam folder, retention, hotkeys, notifications, close to tray, start in the tray, start on login. They are saved into `config.toml` (the app's own options go in an `[app]` section); comments in the file are kept.
 
-**Hotkeys** default to F5 (quicksave) and F9 (quickload) and act on the supported game that is running; when none or several are, on the game marked "hotkey target". They are registered two ways at once (a press that arrives through both counts once):
+**Hotkeys** default to F5 (quicksave) and F9 (quickload). Instant quitout gets a key only when you set `quitout_key`, and `quickload_quits_out = true` makes quickload quit out first; both are in **Settings → Practice & hotkeys**. Hotkeys act on the supported game that is running; when none or several are, on the game marked "hotkey target". They are registered two ways at once (a press that arrives through both counts once):
 
 - `RegisterHotKey` on Windows, an X11 key grab on Linux. On Wayland desktops this grab goes through XWayland, which still works while a Proton game (an XWayland window) has focus. While the app runs, those keys are taken from other X11 and XWayland windows too.
 - On Wayland, also the desktop's GlobalShortcuts portal where it exists (KDE, GNOME, Hyprland). Some desktops ask you to confirm the keys; Hyprland ignores the suggested keys, so bind them in `hyprland.conf` (for example `bind = , F5, global, io.github.aparke15.SoftSoulsSaver:quicksave`). Changing keys in the app applies to the portal after a restart.

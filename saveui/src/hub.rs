@@ -45,6 +45,8 @@ pub const KEYS_HIDDEN_HELP: &str = "Hotkeys can't reach Bonfire while the game h
 pub enum QuickAction {
     Quicksave,
     Quickload,
+    /// Instant quitout: the game quits to its title screen.
+    Quitout,
 }
 
 impl QuickAction {
@@ -52,6 +54,7 @@ impl QuickAction {
         match self {
             Self::Quicksave => "Quicksave",
             Self::Quickload => "Quickload",
+            Self::Quitout => "Quitout",
         }
     }
 }
@@ -430,7 +433,10 @@ impl Worker {
         self.hub.update(|state| {
             state.busy = false;
             state.snapshots_changed += 1;
-            if let Ok(result) = &outcome {
+            // A quitout changes no snapshot for the window to show.
+            if let Ok(result) = &outcome
+                && action != QuickAction::Quitout
+            {
                 let seq = state.last_quick.as_ref().map_or(0, |event| event.seq) + 1;
                 state.last_quick = Some(QuickEvent {
                     seq,
@@ -483,13 +489,21 @@ impl Worker {
                 })
             }
             QuickAction::Quickload => {
+                let request = QuickRequest {
+                    quit_out_first: settings.quickload_quits_out,
+                    ..request
+                };
                 let result = api::quickload(&ctx, &request)?;
                 let running = result
                     .restore
                     .plan
                     .warnings
                     .contains(&RestorePlanWarning::RestoringWhileRunning);
-                let mut message = format!("{name}: loaded {}", result.snapshot_id);
+                let mut message = if result.quit_out {
+                    format!("{name}: quit out and loaded {}", result.snapshot_id)
+                } else {
+                    format!("{name}: loaded {}", result.snapshot_id)
+                };
                 if running {
                     message.push_str(". Load your character from the title screen now");
                 }
@@ -497,6 +511,19 @@ impl Worker {
                     game,
                     message,
                     quickload_attempts: Some((result.snapshot_id, result.attempts)),
+                })
+            }
+            QuickAction::Quitout => {
+                // Pressed with nothing to quit: say so with the error sound.
+                if !api::quitout(&ctx, &game)?.quit_out {
+                    anyhow::bail!(
+                        "{name} has no character loaded (title screen or loading); nothing to quit"
+                    );
+                }
+                Ok(QuickOutcome {
+                    game,
+                    message: format!("{name}: quit out to the title screen"),
+                    quickload_attempts: None,
                 })
             }
         }
@@ -837,6 +864,10 @@ mod tests {
     mod with_fixture {
         use super::*;
         use savecore::{
+            quitout::{
+                QuitoutPolicy,
+                fake::{FakeGame, FakeMemory},
+            },
             stable::StableReadPolicy,
             test_support::{Fixture, SharedProcesses},
         };
@@ -963,6 +994,79 @@ mod tests {
                 outcome.message
             );
             assert_eq!(quicksaves(&setup), 1);
+        }
+
+        /// A hub whose DS3 fixture runs the fake game for instant quitout.
+        fn quitout_setup(game: FakeGame) -> (Arc<Fixture>, FakeMemory, Hub) {
+            let fixture = Arc::new(Fixture::ds3());
+            let memory = FakeMemory::new(game);
+            let loader: ContextLoader = {
+                let (fixture, memory) = (fixture.clone(), memory.clone());
+                Box::new(move || {
+                    Ok(fixture
+                        .ctx_with(SharedProcesses::running(DS3_EXE))
+                        .with_memory_provider(memory.clone())
+                        .with_quitout_policy(QuitoutPolicy {
+                            poll: Duration::from_millis(5),
+                            quiet: Duration::from_millis(10),
+                            save_grace: Duration::from_millis(20),
+                            ..QuitoutPolicy::default()
+                        }))
+                })
+            };
+            let (hub, _inbox) = Hub::new(AppSettings::default(), loader);
+            (fixture, memory, hub)
+        }
+
+        #[test]
+        fn quitout_reports_what_it_did() {
+            let (_fixture, memory, hub) = quitout_setup(FakeGame::ds3(true));
+            let outcome = Worker::new(hub)
+                .run_quick(QuickAction::Quitout, None)
+                .unwrap();
+            assert_eq!(
+                outcome.message,
+                "Dark Souls III: quit out to the title screen"
+            );
+            assert_eq!(memory.game().writes.len(), 1);
+
+            // At the title screen there's nothing to quit: an error, for the
+            // error sound.
+            let (_fixture, memory, hub) = quitout_setup(FakeGame::ds3(false));
+            let error = Worker::new(hub)
+                .run_quick(QuickAction::Quitout, None)
+                .unwrap_err();
+            assert!(error.to_string().contains("no character loaded"), "{error}");
+            assert!(memory.game().writes.is_empty());
+        }
+
+        #[test]
+        fn quickload_quits_out_first_when_set() {
+            let mut game = FakeGame::ds3(true);
+            game.unload_on_write = Some(FakeGame::ds3_player());
+            let (fixture, memory, hub) = quitout_setup(game);
+            api::quicksave(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
+            let worker = Worker::new(hub.clone());
+
+            // Off by default.
+            let outcome = worker.run_quick(QuickAction::Quickload, None).unwrap();
+            assert!(
+                outcome.message.starts_with("Dark Souls III: loaded"),
+                "{}",
+                outcome.message
+            );
+            assert!(memory.game().writes.is_empty());
+
+            hub.settings.lock().unwrap().quickload_quits_out = true;
+            let outcome = worker.run_quick(QuickAction::Quickload, None).unwrap();
+            assert!(
+                outcome
+                    .message
+                    .starts_with("Dark Souls III: quit out and loaded"),
+                "{}",
+                outcome.message
+            );
+            assert_eq!(memory.game().writes.len(), 1);
         }
 
         /// One press reaches the hub through two listeners. The second copy

@@ -89,6 +89,11 @@ pub struct AppSettings {
     pub hotkeys_enabled: bool,
     pub quicksave_key: String,
     pub quickload_key: String,
+    /// The instant quitout key; empty leaves it unbound (the default).
+    pub quitout_key: String,
+    /// Quickload quits the game to the title screen first (instant
+    /// quitout) when a character is loaded.
+    pub quickload_quits_out: bool,
     /// Desktop notification after each quicksave / quickload.
     pub notifications: bool,
     /// A short sound after each quicksave / quickload, for feedback while a
@@ -133,6 +138,8 @@ impl Default for AppSettings {
             hotkeys_enabled: true,
             quicksave_key: DEFAULT_QUICKSAVE_KEY.into(),
             quickload_key: DEFAULT_QUICKLOAD_KEY.into(),
+            quitout_key: String::new(),
+            quickload_quits_out: false,
             notifications: true,
             sounds: true,
             close_to_tray: true,
@@ -170,6 +177,8 @@ pub fn app_settings(doc: &ConfigDocument) -> AppSettings {
         hotkeys_enabled: bool_or("hotkeys_enabled", defaults.hotkeys_enabled),
         quicksave_key: string_or("quicksave_key", &defaults.quicksave_key),
         quickload_key: string_or("quickload_key", &defaults.quickload_key),
+        quitout_key: string_or("quitout_key", &defaults.quitout_key),
+        quickload_quits_out: bool_or("quickload_quits_out", defaults.quickload_quits_out),
         notifications: bool_or("notifications", defaults.notifications),
         sounds: bool_or("sounds", defaults.sounds),
         close_to_tray: bool_or("close_to_tray", defaults.close_to_tray),
@@ -404,12 +413,21 @@ pub fn set_app_settings(doc: &mut ConfigDocument, settings: &AppSettings) -> any
     if quicksave == quickload {
         bail!("quicksave and quickload need different keys");
     }
+    let quitout = settings.quitout_key.trim();
+    if !quitout.is_empty() {
+        let quitout = parse_hotkey(quitout)?;
+        if quitout == quicksave || quitout == quickload {
+            bail!("quitout needs a key of its own, not the quicksave or quickload one");
+        }
+    }
 
     set_theme(doc, &settings.theme);
     let app = doc.table_mut("app");
     set_value(app, "hotkeys_enabled", settings.hotkeys_enabled);
     set_value(app, "quicksave_key", settings.quicksave_key.trim());
     set_value(app, "quickload_key", settings.quickload_key.trim());
+    set_value(app, "quitout_key", settings.quitout_key.trim());
+    set_value(app, "quickload_quits_out", settings.quickload_quits_out);
     set_value(app, "notifications", settings.notifications);
     set_value(app, "sounds", settings.sounds);
     set_value(app, "close_to_tray", settings.close_to_tray);
@@ -542,6 +560,32 @@ mod tests {
             app_settings(&ConfigDocument::load(&path).unwrap()),
             settings
         );
+    }
+
+    #[test]
+    fn quitout_key_is_optional_but_its_own() {
+        let (_dir, path) = temp_config("");
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        let mut settings = app_settings(&doc);
+        assert_eq!(settings.quitout_key, "");
+        assert!(!settings.quickload_quits_out);
+
+        // Unbound is fine and stays unbound.
+        set_app_settings(&mut doc, &settings).unwrap();
+        assert_eq!(app_settings(&doc).quitout_key, "");
+
+        settings.quitout_key = " Ctrl+F8 ".into();
+        settings.quickload_quits_out = true;
+        set_app_settings(&mut doc, &settings).unwrap();
+        let read = app_settings(&doc);
+        assert_eq!(read.quitout_key, "Ctrl+F8");
+        assert!(read.quickload_quits_out);
+
+        settings.quitout_key = "F9".into();
+        let error = set_app_settings(&mut doc, &settings).unwrap_err();
+        assert!(error.to_string().contains("quitout needs a key of its own"));
+        settings.quitout_key = "Ctrl+Nope".into();
+        assert!(set_app_settings(&mut doc, &settings).is_err());
     }
 
     #[test]

@@ -16,14 +16,19 @@ use eframe::egui;
 use savecore::types::{DetectGame, QuickSelection, SnapshotSummary};
 
 impl SaveUiApp {
-    /// The configured quicksave/quickload keys. The window never takes them:
-    /// the global hotkeys own them.
+    /// The configured quicksave, quickload and quitout keys. The window
+    /// never takes them: the global hotkeys own them.
     fn reserved_keys(&self) -> Vec<String> {
         let settings = self.deps.hub.settings.lock().unwrap();
-        vec![
-            settings.quicksave_key.clone(),
-            settings.quickload_key.clone(),
+        [
+            &settings.quicksave_key,
+            &settings.quickload_key,
+            &settings.quitout_key,
         ]
+        .into_iter()
+        .filter(|key| !key.trim().is_empty())
+        .cloned()
+        .collect()
     }
 
     /// No dialog, popup, text field or label editor has the keyboard.

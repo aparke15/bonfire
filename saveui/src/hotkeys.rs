@@ -1,4 +1,4 @@
-//! Global hotkeys for quicksave / quickload.
+//! Global hotkeys for quicksave, quickload and (when bound) instant quitout.
 //!
 //! - `global-hotkey`: `RegisterHotKey` on Windows, an X11 key grab on Linux.
 //!   On a Wayland desktop that grab goes through XWayland, which still fires
@@ -28,6 +28,8 @@ use std::{
 pub struct Hotkeys {
     manager: Option<GlobalHotKeyManager>,
     registered: Vec<HotKey>,
+    /// The actions with a key in the settings.
+    bound: Vec<QuickAction>,
     actions: Arc<Mutex<HashMap<u32, QuickAction>>>,
     status: String,
     #[cfg(target_os = "linux")]
@@ -58,6 +60,7 @@ impl Hotkeys {
         Self {
             manager,
             registered: Vec::new(),
+            bound: Vec::new(),
             actions,
             status,
             #[cfg(target_os = "linux")]
@@ -72,6 +75,7 @@ impl Hotkeys {
             let _ = manager.unregister_all(&self.registered);
         }
         self.registered.clear();
+        self.bound.clear();
         self.actions.lock().unwrap().clear();
         if !settings.hotkeys_enabled {
             #[cfg(windows)]
@@ -80,13 +84,11 @@ impl Hotkeys {
             return;
         }
 
-        let bindings = [
-            (QuickAction::Quicksave, settings.quicksave_key.as_str()),
-            (QuickAction::Quickload, settings.quickload_key.as_str()),
-        ];
+        let bindings = bindings(settings);
+        self.bound = bindings.iter().map(|(action, _)| *action).collect();
         let mut problems = Vec::new();
         if let Some(manager) = &self.manager {
-            for (action, key) in bindings {
+            for &(action, key) in &bindings {
                 match key.parse::<HotKey>() {
                     Ok(hotkey) => match manager.register(hotkey) {
                         Ok(()) => {
@@ -109,7 +111,11 @@ impl Hotkeys {
                 }
             }
             self.status = if problems.is_empty() {
-                format!("{} quicksave, {} quickload", bindings[0].1, bindings[1].1)
+                bindings
+                    .iter()
+                    .map(|(action, key)| format!("{key} {}", action.label().to_lowercase()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             } else {
                 format!("some hotkeys failed: {}", problems.join("; "))
             };
@@ -121,29 +127,28 @@ impl Hotkeys {
             // it after a restart (some desktops let the user rebind there).
             self.portal = Some(portal::Portal::start(
                 bindings
-                    .map(|(action, key)| (action, portal::trigger(key)))
-                    .to_vec(),
+                    .iter()
+                    .map(|(action, key)| (*action, portal::trigger(key)))
+                    .collect(),
                 self.hub.clone(),
             ));
         }
     }
 
-    /// Whether both actions have a registered shortcut on this desktop.
+    /// Whether every bound action has a registered shortcut on this desktop.
     pub fn fully_registered(&self) -> bool {
         let actions = self.actions.lock().unwrap();
-        [QuickAction::Quicksave, QuickAction::Quickload]
-            .into_iter()
-            .all(|action| {
-                #[cfg(target_os = "linux")]
-                if self
-                    .portal
-                    .as_ref()
-                    .is_some_and(|portal| portal.is_bound(action))
-                {
-                    return true;
-                }
-                actions.values().any(|registered| *registered == action)
-            })
+        self.bound.iter().copied().all(|action| {
+            #[cfg(target_os = "linux")]
+            if self
+                .portal
+                .as_ref()
+                .is_some_and(|portal| portal.is_bound(action))
+            {
+                return true;
+            }
+            actions.values().any(|registered| *registered == action)
+        })
     }
 
     /// Everything known, including the desktop shortcut portal's answer.
@@ -154,6 +159,20 @@ impl Hotkeys {
         }
         self.status.clone()
     }
+}
+
+/// The actions to bind and their keys: quicksave and quickload always,
+/// quitout when it has a key.
+fn bindings(settings: &AppSettings) -> Vec<(QuickAction, &str)> {
+    let mut bindings = vec![
+        (QuickAction::Quicksave, settings.quicksave_key.as_str()),
+        (QuickAction::Quickload, settings.quickload_key.as_str()),
+    ];
+    let quitout = settings.quitout_key.trim();
+    if !quitout.is_empty() {
+        bindings.push((QuickAction::Quitout, quitout));
+    }
+    bindings
 }
 
 #[cfg(target_os = "linux")]
@@ -280,6 +299,7 @@ mod portal {
         match action {
             QuickAction::Quicksave => "quicksave",
             QuickAction::Quickload => "quickload",
+            QuickAction::Quitout => "quitout",
         }
     }
 
@@ -287,6 +307,7 @@ mod portal {
         match id {
             "quicksave" => Some(QuickAction::Quicksave),
             "quickload" => Some(QuickAction::Quickload),
+            "quitout" => Some(QuickAction::Quitout),
             _ => None,
         }
     }

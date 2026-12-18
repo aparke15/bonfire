@@ -4,8 +4,8 @@
 use crate::{
     characters,
     context::Context,
-    folders, locations, process, quick, resolve, restore, retention,
-    snapshot::{self, SnapshotKind},
+    folders, locations, process, quick, quitout, resolve, restore, retention,
+    snapshot::{self, LoadedSnapshot, SnapshotKind},
     store::{Location, SnapshotId, SnapshotStore, StoredSnapshot},
     take::{self, Details, Source, Taken},
     trash,
@@ -139,19 +139,24 @@ pub fn quicksave(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quicks
 /// the plan carries [`RestorePlanWarning::RestoringWhileRunning`] as a note.
 /// Restores into the Steam account the request names, else the configured
 /// one, else the one the quicksave came from.
+///
+/// With [`QuickRequest::quit_out_first`], a supported game with a character
+/// loaded is first quit to the title screen (see [`quitout`]), and the
+/// restore waits for the save the game writes on the way. Nothing is
+/// restored when that fails, since the game would overwrite it.
 pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<QuickloadResult> {
     let request = &with_configured_quick_account(ctx, request);
-    ctx.game(&request.game_slug)?;
+    let game = ctx.game(&request.game_slug)?;
+    let quit_out = if request.quit_out_first {
+        // Leave the game only when there's something to load.
+        quick_slot(&ctx.snapshots(), &request.game_slug)?;
+        quitout::quit_and_wait(ctx, game)
+            .context("couldn't quit to the title screen first, so nothing was loaded")?
+    } else {
+        false
+    };
     let store = ctx.lock_backup_root()?;
-    let snapshot_id = quick::current(&store, &request.game_slug)?.with_context(|| {
-        format!(
-            "no quicksave for {} yet; quicksave first",
-            request.game_slug
-        )
-    })?;
-    let loaded = store.load(&snapshot_id).with_context(|| {
-        format!("the current quicksave {snapshot_id} can't be used; quicksave or select another")
-    })?;
+    let (snapshot_id, loaded) = quick_slot(&store, &request.game_slug)?;
     let mut restore = restore::restore(
         ctx,
         Some(&store),
@@ -175,7 +180,33 @@ pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quickl
     Ok(QuickloadResult {
         snapshot_id: snapshot_id.to_string(),
         attempts,
+        quit_out,
         restore,
+    })
+}
+
+/// The snapshot quickload restores, loaded.
+fn quick_slot(
+    store: &SnapshotStore<'_>,
+    game_slug: &str,
+) -> anyhow::Result<(SnapshotId, LoadedSnapshot)> {
+    let snapshot_id = quick::current(store, game_slug)?
+        .with_context(|| format!("no quicksave for {game_slug} yet; quicksave first"))?;
+    let loaded = store.load(&snapshot_id).with_context(|| {
+        format!("the current quicksave {snapshot_id} can't be used; quicksave or select another")
+    })?;
+    Ok((snapshot_id, loaded))
+}
+
+/// Quits the running game to its title screen at once (instant quitout),
+/// when a character is loaded; otherwise changes nothing. Fails for a game
+/// [`quitout::is_supported`] doesn't cover, one that isn't running, and one
+/// whose memory can't be opened (see [`crate::memory`]).
+pub fn quitout(ctx: &Context, game_slug: &str) -> anyhow::Result<QuitoutResult> {
+    let game = ctx.game(game_slug)?;
+    Ok(QuitoutResult {
+        game_slug: game_slug.to_string(),
+        quit_out: quitout::quit(ctx, game)?,
     })
 }
 
@@ -1055,8 +1086,8 @@ mod tests {
         quicksave(
             ctx,
             &QuickRequest {
-                game_slug: "ds3".into(),
                 steam_id64: steam_id64.map(str::to_string),
+                ..QuickRequest::new("ds3")
             },
         )
         .unwrap()
@@ -1093,8 +1124,8 @@ mod tests {
 
         fs::write(fixture.save_file(), b"died").unwrap();
         let request = QuickRequest {
-            game_slug: "ds3".into(),
             steam_id64: Some(STEAM_ID.into()),
+            ..QuickRequest::new("ds3")
         };
         quickload(&ctx, &request).unwrap();
         assert_eq!(fs::read(fixture.save_file()).unwrap(), b"fake save");
@@ -1457,6 +1488,115 @@ mod tests {
         assert!(err.to_string().contains("quicksave first"), "{err}");
     }
 
+    /// Dark Souls III running, with the fake memory and quick timings.
+    fn quitout_ctx(fixture: &Fixture, memory: &quitout::fake::FakeMemory) -> Context {
+        fixture
+            .ctx_running("DarkSoulsIII.exe")
+            .with_memory_provider(memory.clone())
+            .with_quitout_policy(quitout::QuitoutPolicy {
+                poll: std::time::Duration::from_millis(5),
+                quiet: std::time::Duration::from_millis(10),
+                save_grace: std::time::Duration::from_millis(20),
+                ..quitout::QuitoutPolicy::default()
+            })
+    }
+
+    fn quit_out_first() -> QuickRequest {
+        QuickRequest {
+            quit_out_first: true,
+            ..QuickRequest::new("ds3")
+        }
+    }
+
+    #[test]
+    fn quickload_can_quit_out_first() {
+        use quitout::fake::{FakeGame, FakeMemory};
+        let fixture = Fixture::ds3();
+        let saved = quicksave_with(&fixture, b"before the boss");
+        fs::write(fixture.save_file(), b"died to the boss").unwrap();
+        let mut game = FakeGame::ds3(true);
+        game.unload_on_write = Some(FakeGame::ds3_player());
+        let memory = FakeMemory::new(game);
+
+        let result = quickload(&quitout_ctx(&fixture, &memory), &quit_out_first()).unwrap();
+
+        assert!(result.quit_out);
+        assert_eq!(result.snapshot_id, saved);
+        assert_eq!(memory.game().writes, [(FakeGame::ds3_flag(), vec![1])]);
+        assert_eq!(fs::read(fixture.save_file()).unwrap(), b"before the boss");
+        assert_eq!(result.attempts, 1);
+    }
+
+    #[test]
+    fn quickload_at_the_title_screen_loads_without_quitting_out() {
+        use quitout::fake::{FakeGame, FakeMemory};
+        let fixture = Fixture::ds3();
+        quicksave_with(&fixture, b"before the boss");
+        fs::write(fixture.save_file(), b"died to the boss").unwrap();
+        let memory = FakeMemory::new(FakeGame::ds3(false));
+
+        let result = quickload(&quitout_ctx(&fixture, &memory), &quit_out_first()).unwrap();
+
+        assert!(!result.quit_out);
+        assert!(memory.game().writes.is_empty());
+        assert_eq!(fs::read(fixture.save_file()).unwrap(), b"before the boss");
+    }
+
+    #[test]
+    fn quickload_loads_nothing_when_it_cannot_quit_out() {
+        use quitout::fake::{FakeGame, FakeMemory};
+        let fixture = Fixture::ds3();
+        quicksave_with(&fixture, b"before the boss");
+        fs::write(fixture.save_file(), b"died to the boss").unwrap();
+        let mut game = FakeGame::ds3(true);
+        game.refuse = Some("Linux didn't let Bonfire open the game's memory".into());
+        let memory = FakeMemory::new(game);
+
+        let error = quickload(&quitout_ctx(&fixture, &memory), &quit_out_first()).unwrap_err();
+
+        let error = format!("{error:#}");
+        assert!(
+            error.contains("couldn't quit to the title screen first"),
+            "{error}"
+        );
+        assert!(error.contains("didn't let Bonfire"), "{error}");
+        assert_eq!(fs::read(fixture.save_file()).unwrap(), b"died to the boss");
+    }
+
+    #[test]
+    fn quickload_without_a_quicksave_never_quits_out() {
+        use quitout::fake::{FakeGame, FakeMemory};
+        let fixture = Fixture::ds3();
+        let memory = FakeMemory::new(FakeGame::ds3(true));
+
+        let error = quickload(&quitout_ctx(&fixture, &memory), &quit_out_first()).unwrap_err();
+
+        assert!(error.to_string().contains("quicksave first"), "{error}");
+        assert!(memory.game().writes.is_empty());
+    }
+
+    #[test]
+    fn quitout_reports_whether_a_character_was_loaded() {
+        use quitout::fake::{FakeGame, FakeMemory};
+        let fixture = Fixture::ds3();
+        let memory = FakeMemory::new(FakeGame::ds3(true));
+        let ctx = quitout_ctx(&fixture, &memory);
+
+        assert!(quitout(&ctx, "ds3").unwrap().quit_out);
+
+        let memory = FakeMemory::new(FakeGame::ds3(false));
+        let ctx = quitout_ctx(&fixture, &memory);
+        let result = quitout(&ctx, "ds3").unwrap();
+        assert_eq!(
+            result,
+            QuitoutResult {
+                game_slug: "ds3".into(),
+                quit_out: false,
+            }
+        );
+        assert!(quitout(&ctx, "nope").is_err());
+    }
+
     #[test]
     fn quickload_uses_the_quicksave_s_steam_account() {
         let fixture = Fixture::ds3();
@@ -1465,8 +1605,8 @@ mod tests {
         quicksave(
             &fixture.ctx(),
             &QuickRequest {
-                game_slug: "ds3".into(),
                 steam_id64: Some(STEAM_ID.into()),
+                ..QuickRequest::new("ds3")
             },
         )
         .unwrap();

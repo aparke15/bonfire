@@ -597,10 +597,38 @@ pub struct CharacterSlot {
     pub slot: usize,
     /// The load menu lists this slot.
     pub active: bool,
+    /// `None` in games whose characters have no names (Sekiro).
     pub name: Option<String>,
-    pub level: u32,
+    /// `None` in games whose load menu shows no level (Sekiro).
+    pub level: Option<u32>,
+    pub seconds_played: u32,
+    /// Where the character is, when Bonfire knows the game's place names.
+    pub place: Option<String>,
     /// The slot's data matches its checksum.
     pub checksum_ok: bool,
+}
+
+impl CharacterSlot {
+    /// The character as lists show it: its name and level, or, in games
+    /// whose characters have neither (Sekiro), where it is and how long
+    /// it's been played.
+    pub fn label(&self) -> String {
+        match (&self.name, self.level) {
+            (name, Some(level)) => {
+                let name = name.as_deref().unwrap_or("(unnamed)");
+                format!("{name}, level {level}")
+            }
+            (Some(name), None) => name.clone(),
+            (None, None) => {
+                let (hours, minutes) = (self.seconds_played / 3600, self.seconds_played / 60 % 60);
+                let played = format!("{hours} h {minutes:02} min played");
+                match &self.place {
+                    Some(place) => format!("{place}, {played}"),
+                    None => played,
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

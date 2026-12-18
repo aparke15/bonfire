@@ -4,10 +4,12 @@
 //! snapshot taken first.
 
 pub mod elden_ring;
+pub(crate) mod layout;
 
 use crate::{
     CharacterFormat, archive,
     context::{Context, Game},
+    detect::{self, summary::SLOT_COUNT},
     process, restore,
     snapshot::SnapshotKind,
     store::LockedSnapshotStore,
@@ -15,6 +17,7 @@ use crate::{
     types::*,
 };
 use anyhow::{Context as _, bail};
+use layout::SaveLayout;
 
 /// Starts the notes of the safety snapshot a character copy takes.
 const SAFETY_NOTE_PREFIX: &str = "before copying a character into slot ";
@@ -28,20 +31,29 @@ fn format(game: &Game<'_>) -> anyhow::Result<CharacterFormat> {
     })
 }
 
+/// Where `format`'s saves keep their characters.
+fn layout(format: CharacterFormat) -> &'static SaveLayout {
+    match format {
+        CharacterFormat::EldenRing => &elden_ring::LAYOUT,
+        CharacterFormat::Sekiro => &detect::sekiro::SAVE,
+    }
+}
+
 /// The save files that hold characters, of `names`.
 fn character_files<'a>(
     format: CharacterFormat,
     names: impl Iterator<Item = &'a str>,
 ) -> Vec<String> {
-    match format {
-        CharacterFormat::EldenRing => names
-            .filter(|name| {
-                let lower = name.to_ascii_lowercase();
-                lower.ends_with(".sl2") || lower.ends_with(".co2")
-            })
-            .map(str::to_string)
-            .collect(),
-    }
+    let extensions = layout(format).extensions;
+    names
+        .filter(|name| {
+            let lower = name.to_ascii_lowercase();
+            extensions
+                .iter()
+                .any(|extension| lower.ends_with(extension))
+        })
+        .map(str::to_string)
+        .collect()
 }
 
 /// `wanted`, or the main save file (`.sl2` before `.co2`), among `files`.
@@ -72,23 +84,21 @@ fn list_or_none(files: &[String]) -> String {
 }
 
 fn read_slots(format: CharacterFormat, bytes: &[u8]) -> anyhow::Result<(u64, Vec<CharacterSlot>)> {
-    match format {
-        CharacterFormat::EldenRing => {
-            let info = elden_ring::read(bytes)?;
-            let slots = info
-                .slots
-                .into_iter()
-                .map(|slot| CharacterSlot {
-                    slot: slot.index + 1,
-                    active: slot.active,
-                    name: slot.name,
-                    level: slot.level,
-                    checksum_ok: slot.checksum_ok,
-                })
-                .collect();
-            Ok((info.steam_id64, slots))
-        }
-    }
+    let info = layout(format).read(bytes)?;
+    let slots = info
+        .slots
+        .into_iter()
+        .map(|slot| CharacterSlot {
+            slot: slot.index + 1,
+            active: slot.active,
+            name: slot.name,
+            level: slot.level,
+            seconds_played: slot.seconds_played,
+            place: slot.place.map(str::to_string),
+            checksum_ok: slot.checksum_ok,
+        })
+        .collect();
+    Ok((info.steam_id64, slots))
 }
 
 /// Reads the live save (see [`take::read_save`]).
@@ -219,11 +229,8 @@ pub(crate) fn copy(
     let format = format(&game)?;
     let slug = game.manifest.slug.clone();
     for slot in [request.from_slot, request.to_slot] {
-        if !(1..=elden_ring::SLOT_COUNT).contains(&slot) {
-            bail!(
-                "slot {slot} doesn't exist (slots are 1 to {})",
-                elden_ring::SLOT_COUNT
-            );
+        if !(1..=SLOT_COUNT).contains(&slot) {
+            bail!("slot {slot} doesn't exist (slots are 1 to {SLOT_COUNT})");
         }
     }
     if !process::activity_warnings(game.manifest, ctx.processes())?.is_empty() {
@@ -265,14 +272,12 @@ pub(crate) fn copy(
         );
     }
 
-    let report = match format {
-        CharacterFormat::EldenRing => elden_ring::copy_character(
-            &source,
-            request.from_slot - 1,
-            &mut target,
-            request.to_slot - 1,
-        )?,
-    };
+    let report = layout(format).copy_character(
+        &source,
+        request.from_slot - 1,
+        &mut target,
+        request.to_slot - 1,
+    )?;
 
     // Keep the live save as it is now, unless a snapshot already has it.
     let save_dir = live.dir().to_owned();
@@ -378,6 +383,7 @@ mod tests {
         assert_eq!(from_snapshot.file, "ER0000.sl2");
         assert_eq!(from_snapshot.steam_id64, ME.to_string());
         assert_eq!(names(&from_snapshot)[0].as_deref(), Some("Runner"));
+        assert_eq!(from_snapshot.slots[0].label(), "Runner, level 1");
 
         let request = CopyCharacterRequest {
             game_slug: "elden-ring".into(),
@@ -565,6 +571,89 @@ mod tests {
         let second = super::elden_ring::read(&second).unwrap();
         assert_eq!(second.slots[1].name.as_deref(), Some("Second"));
         assert_eq!(live(&fixture), first);
+    }
+
+    #[test]
+    fn lists_and_copies_within_a_seamless_co_op_save() {
+        let fixture = Fixture::elden_ring(&fake::save(ME, &[]));
+        let co_op = fixture.save_dir.join("ER0000.co2");
+        let partner = Character {
+            slot: 0,
+            name: "Partner",
+            level: 30,
+            fill: 5,
+        };
+        fs::write(&co_op, fake::save(ME, &[partner])).unwrap();
+        let ctx = fixture.ctx();
+        let listed = api::list_characters(
+            &ctx,
+            &CharactersRequest {
+                game_slug: "elden-ring".into(),
+                file: Some("ER0000.co2".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut files = listed.files.clone();
+        files.sort();
+        assert_eq!(files, ["ER0000.co2", "ER0000.sl2"]);
+        assert_eq!(names(&listed)[0].as_deref(), Some("Partner"));
+
+        let result = api::copy_character(
+            &ctx,
+            &CopyCharacterRequest {
+                game_slug: "elden-ring".into(),
+                from_file: Some("ER0000.co2".into()),
+                from_slot: 1,
+                to_slot: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(result.file, "ER0000.co2");
+        let info = super::elden_ring::read(&fs::read(&co_op).unwrap()).unwrap();
+        assert_eq!(info.slots[1].name.as_deref(), Some("Partner"));
+        assert_eq!(live(&fixture), fake::save(ME, &[]));
+    }
+
+    #[test]
+    fn moves_sekiro_characters_listed_by_place_and_play_time() {
+        use crate::detect::sekiro::fake::{self as sekiro, Character as Shinobi};
+        let fixture = Fixture::sekiro(&sekiro::save(&[Shinobi {
+            slot: 0,
+            seconds_played: 3 * 3600 + 5 * 60 + 59,
+            place_id: 1100,
+        }]));
+        // The game's backup copy, which Bonfire leaves alone.
+        let backup = fixture.save_dir.join("S0000.sl2.bak");
+        fs::write(&backup, sekiro::save(&[])).unwrap();
+        let ctx = fixture.ctx();
+        let list = CharactersRequest {
+            game_slug: "sekiro".into(),
+            ..Default::default()
+        };
+        let listed = api::list_characters(&ctx, &list).unwrap();
+        assert_eq!(listed.files, ["S0000.sl2"]);
+        assert_eq!(listed.steam_id64, sekiro::ME.to_string());
+        let first = &listed.slots[0];
+        assert_eq!((first.name.as_deref(), first.level), (None, None));
+        assert_eq!(first.label(), "Ashina Outskirts, 3 h 05 min played");
+
+        let request = CopyCharacterRequest {
+            game_slug: "sekiro".into(),
+            from_slot: 1,
+            to_slot: 3,
+            ..Default::default()
+        };
+        let error = api::copy_character(&fixture.ctx_running("sekiro.exe"), &request).unwrap_err();
+        assert!(format!("{error:#}").contains("close the game"), "{error:#}");
+        let result = api::copy_character(&ctx, &request).unwrap();
+        assert_eq!((result.file.as_str(), result.name), ("S0000.sl2", None));
+        assert!(result.safety_backup.is_some());
+        let now = api::list_characters(&ctx, &list).unwrap();
+        assert!(now.slots[2].active && now.slots[2].checksum_ok);
+        assert_eq!(now.slots[2].label(), "Ashina Outskirts, 3 h 05 min played");
+        assert_eq!(fs::read(&backup).unwrap(), sekiro::save(&[]));
     }
 
     #[test]

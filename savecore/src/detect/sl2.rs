@@ -14,8 +14,9 @@
 //! fixed offsets, and are read without this module.
 
 use aes::Aes128;
-use cbc::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::NoPadding};
+use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::NoPadding};
 use md5::{Digest, Md5};
+use std::ops::Range;
 
 const MD5_LEN: usize = 0x10;
 const IV_LEN: usize = 0x10;
@@ -24,6 +25,11 @@ const BLOCK_LEN: usize = 0x10;
 /// Entry `index` of the BND4 container `bytes`, or `None` when `bytes`
 /// isn't one or doesn't hold the entry.
 pub(crate) fn entry(bytes: &[u8], index: usize) -> Option<&[u8]> {
+    bytes.get(entry_range(bytes, index)?)
+}
+
+/// Where entry `index` is in `bytes` (see [`entry`]).
+pub(crate) fn entry_range(bytes: &[u8], index: usize) -> Option<Range<usize>> {
     if !bytes.starts_with(b"BND4") {
         return None;
     }
@@ -36,7 +42,20 @@ pub(crate) fn entry(bytes: &[u8], index: usize) -> Option<&[u8]> {
     let len = usize::try_from(u64::from_le_bytes(read(bytes, header.checked_add(0x08)?)?)).ok()?;
     let offset =
         usize::try_from(u32::from_le_bytes(read(bytes, header.checked_add(0x10)?)?)).ok()?;
-    bytes.get(offset..offset.checked_add(len)?)
+    let range = offset..offset.checked_add(len)?;
+    bytes.get(range.clone()).map(|_| range)
+}
+
+/// Whether `entry` matches its MD5.
+pub(crate) fn md5_ok(entry: &[u8]) -> bool {
+    entry
+        .split_at_checked(MD5_LEN)
+        .is_some_and(|(md5, rest)| Md5::digest(rest).as_slice() == md5)
+}
+
+/// The IV of `entry`, a whole one (see [`decrypt`]).
+pub(crate) fn iv(entry: &[u8]) -> Option<[u8; IV_LEN]> {
+    read(entry, MD5_LEN)
 }
 
 /// The data of `entry`, decrypted with `key`, from its length field on
@@ -44,11 +63,10 @@ pub(crate) fn entry(bytes: &[u8], index: usize) -> Option<&[u8]> {
 /// entry doesn't match its MD5, or doesn't decrypt to data of its own
 /// length followed by the games' padding, which is how a wrong key shows.
 pub(crate) fn decrypt(entry: &[u8], key: &[u8; 16]) -> Option<Vec<u8>> {
-    let (md5, rest) = entry.split_at_checked(MD5_LEN)?;
-    if Md5::digest(rest).as_slice() != md5 {
+    if !md5_ok(entry) {
         return None;
     }
-    let (iv, ciphertext) = rest.split_at_checked(IV_LEN)?;
+    let (iv, ciphertext) = entry[MD5_LEN..].split_at_checked(IV_LEN)?;
     if ciphertext.is_empty() || ciphertext.len() % BLOCK_LEN != 0 {
         return None;
     }
@@ -71,6 +89,22 @@ pub(crate) fn decrypt(entry: &[u8], key: &[u8; 16]) -> Option<Vec<u8>> {
     Some(data)
 }
 
+/// `data` (starting with its length field, as [`decrypt`] gives it)
+/// encrypted with `key` and `iv` as an entry: an MD5, the IV, then the
+/// ciphertext, padded as the games pad. Sealing what an entry decrypts to,
+/// with its own IV, gives the entry back.
+pub(crate) fn seal(data: &[u8], key: &[u8; 16], iv: &[u8; IV_LEN]) -> Vec<u8> {
+    let padding = (BLOCK_LEN - data.len() % BLOCK_LEN) % BLOCK_LEN;
+    let mut buffer = data.to_vec();
+    buffer.resize(data.len() + padding, padding as u8);
+    let len = buffer.len();
+    let ciphertext = cbc::Encryptor::<Aes128>::new(key.into(), iv.into())
+        .encrypt_padded::<NoPadding>(&mut buffer, len)
+        .expect("whole blocks");
+    let rest = [&iv[..], ciphertext].concat();
+    [Md5::digest(&rest).as_slice(), &rest].concat()
+}
+
 fn read<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
     bytes.get(at..at.checked_add(N)?)?.try_into().ok()
 }
@@ -78,21 +112,10 @@ fn read<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
 #[cfg(test)]
 pub(crate) mod fake {
     use super::*;
-    use cbc::cipher::BlockModeEncrypt;
 
-    /// `data` (starting with its length field) encrypted with `key` as an
-    /// entry: an MD5, an IV, then the ciphertext, padded as the games pad.
+    /// [`seal`] with a fixed IV.
     pub fn encrypt(data: &[u8], key: &[u8; 16]) -> Vec<u8> {
-        let iv = [0x5A; IV_LEN];
-        let padding = (BLOCK_LEN - data.len() % BLOCK_LEN) % BLOCK_LEN;
-        let mut buffer = data.to_vec();
-        buffer.resize(data.len() + padding, padding as u8);
-        let len = buffer.len();
-        let ciphertext = cbc::Encryptor::<Aes128>::new(key.into(), (&iv).into())
-            .encrypt_padded::<NoPadding>(&mut buffer, len)
-            .unwrap();
-        let rest = [&iv[..], ciphertext].concat();
-        [Md5::digest(&rest).as_slice(), &rest].concat()
+        seal(data, key, &[0x5A; IV_LEN])
     }
 
     /// A save of `entries` entries, all encrypted with `key`: entry `menu`
@@ -154,6 +177,31 @@ mod tests {
         let mut huge = bytes.clone();
         huge[0x20..0x28].copy_from_slice(&u64::MAX.to_le_bytes());
         assert_eq!(entry(&huge, 2), None);
+    }
+
+    #[test]
+    fn entry_ranges_are_where_the_entries_are() {
+        let bytes = fake::container(&[b"first", b"third"]);
+        let range = entry_range(&bytes, 1).unwrap();
+        assert_eq!(&bytes[range.clone()], b"third");
+        assert_eq!(range.end, bytes.len());
+        assert_eq!(entry_range(&bytes, 2), None);
+    }
+
+    #[test]
+    fn sealing_what_an_entry_decrypts_to_gives_the_entry_back() {
+        for len in [0, 11, 12, 0x1_B2BC, 0x6_0000] {
+            let entry = seal(&data(len), &KEY, &[7; IV_LEN]);
+            assert!(md5_ok(&entry));
+            let iv = iv(&entry).unwrap();
+            assert_eq!(iv, [7; IV_LEN]);
+            let decrypted = decrypt(&entry, &KEY).unwrap();
+            assert_eq!(seal(&decrypted, &KEY, &iv), entry);
+        }
+        let mut damaged = seal(&data(40), &KEY, &[7; IV_LEN]);
+        damaged[0x30] ^= 1;
+        assert!(!md5_ok(&damaged));
+        assert!(!md5_ok(&[0; 8]));
     }
 
     #[test]

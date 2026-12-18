@@ -2,11 +2,11 @@
 //! the games whose manifest names a [`LocationFormat`]. A new snapshot gets
 //! one unless the player typed a location (see `take`).
 
-mod ds1r;
+pub(crate) mod ds1r;
 mod ds2;
 mod ds3;
 pub(crate) mod sekiro;
-mod sl2;
+pub(crate) mod sl2;
 pub(crate) mod summary;
 
 use crate::{LocationFormat, characters::elden_ring};
@@ -363,6 +363,7 @@ mod tests {
                 slot,
                 seconds_played,
                 place_id,
+                ..Default::default()
             })
             .collect();
         ds1r::fake::save(&characters)

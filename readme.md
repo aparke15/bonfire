@@ -152,7 +152,7 @@ cargo run -p savectl -- location rename elden-ring "Altus Plateau" "Altus"   # i
 cargo run -p savectl -- list-snapshots elden-ring --location "Altus Plateau"
 ```
 
-Move characters between saves (Elden Ring and Sekiro; the game must be closed, and the live save is kept as a safety snapshot first):
+Move characters between saves (Elden Ring, Sekiro and Dark Souls Remastered; the game must be closed, and the live save is kept as a safety snapshot first):
 
 ```sh
 cargo run -p savectl -- characters elden-ring                                  # slots of the live save
@@ -161,7 +161,7 @@ cargo run -p savectl -- copy-character elden-ring --from-slot 1 --to-slot 3     
 cargo run -p savectl -- copy-character elden-ring --from-snapshot elden-ring/<timestamp> --from-slot 2 --to-slot 2 --replace
 ```
 
-A character from another Steam account's save gets the live save's account ID. Seamless Co-op files: `--file` / `--from-file` / `--to-file ER0000.co2`. For Sekiro, use `sekiro` instead of `elden-ring`. The format notes are in [`savecore/src/characters/layout.rs`](savecore/src/characters/layout.rs), [`elden_ring.rs`](savecore/src/characters/elden_ring.rs) and [`detect/sekiro.rs`](savecore/src/detect/sekiro.rs).
+A character from another Steam account's save gets the live save's account ID (Dark Souls Remastered's save records none, so its characters are copied as they are). Seamless Co-op files: `--file` / `--from-file` / `--to-file ER0000.co2`. For Sekiro or Dark Souls Remastered, use `sekiro` or `ds1r` instead of `elden-ring`. The format notes are in [`savecore/src/characters/layout.rs`](savecore/src/characters/layout.rs), [`elden_ring.rs`](savecore/src/characters/elden_ring.rs), [`detect/sekiro.rs`](savecore/src/detect/sekiro.rs) and [`detect/ds1r.rs`](savecore/src/detect/ds1r.rs).
 
 Delete a snapshot to the trash, and get it back (trash older than `[retention] trash_days` is emptied by retention):
 

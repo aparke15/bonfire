@@ -642,8 +642,9 @@ pub struct CharactersResult {
     pub files: Vec<String>,
     /// The file the slots are from.
     pub file: String,
-    /// The account the file belongs to.
-    pub steam_id64: String,
+    /// The account the file belongs to, in games whose saves record it
+    /// (not Dark Souls Remastered's).
+    pub steam_id64: Option<String>,
     pub slots: Vec<CharacterSlot>,
 }
 

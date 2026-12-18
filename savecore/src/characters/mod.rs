@@ -36,6 +36,7 @@ fn layout(format: CharacterFormat) -> &'static SaveLayout {
     match format {
         CharacterFormat::EldenRing => &elden_ring::LAYOUT,
         CharacterFormat::Sekiro => &detect::sekiro::SAVE,
+        CharacterFormat::Ds1r => &detect::ds1r::SAVE,
     }
 }
 
@@ -83,7 +84,11 @@ fn list_or_none(files: &[String]) -> String {
     }
 }
 
-fn read_slots(format: CharacterFormat, bytes: &[u8]) -> anyhow::Result<(u64, Vec<CharacterSlot>)> {
+/// The account `bytes` belongs to, when the game records it, and its slots.
+fn read_slots(
+    format: CharacterFormat,
+    bytes: &[u8],
+) -> anyhow::Result<(Option<u64>, Vec<CharacterSlot>)> {
     let info = layout(format).read(bytes)?;
     let slots = info
         .slots
@@ -214,7 +219,7 @@ pub(crate) fn list(ctx: &Context, request: &CharactersRequest) -> anyhow::Result
         location,
         files,
         file,
-        steam_id64: steam_id64.to_string(),
+        steam_id64: steam_id64.map(|id| id.to_string()),
         slots,
     })
 }
@@ -381,7 +386,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(from_snapshot.file, "ER0000.sl2");
-        assert_eq!(from_snapshot.steam_id64, ME.to_string());
+        assert_eq!(from_snapshot.steam_id64, Some(ME.to_string()));
         assert_eq!(names(&from_snapshot)[0].as_deref(), Some("Runner"));
         assert_eq!(from_snapshot.slots[0].label(), "Runner, level 1");
 
@@ -546,7 +551,7 @@ mod tests {
                 },
             )
             .unwrap();
-            assert_eq!(listed.steam_id64, account.to_string());
+            assert_eq!(listed.steam_id64, Some(account.to_string()));
             assert_eq!(names(&listed)[0].as_deref(), Some(name));
         }
 
@@ -634,7 +639,7 @@ mod tests {
         };
         let listed = api::list_characters(&ctx, &list).unwrap();
         assert_eq!(listed.files, ["S0000.sl2"]);
-        assert_eq!(listed.steam_id64, sekiro::ME.to_string());
+        assert_eq!(listed.steam_id64, Some(sekiro::ME.to_string()));
         let first = &listed.slots[0];
         assert_eq!((first.name.as_deref(), first.level), (None, None));
         assert_eq!(first.label(), "Ashina Outskirts, 3 h 05 min played");
@@ -654,6 +659,49 @@ mod tests {
         assert!(now.slots[2].active && now.slots[2].checksum_ok);
         assert_eq!(now.slots[2].label(), "Ashina Outskirts, 3 h 05 min played");
         assert_eq!(fs::read(&backup).unwrap(), sekiro::save(&[]));
+    }
+
+    #[test]
+    fn moves_dark_souls_remastered_characters_whose_saves_record_no_account() {
+        use crate::detect::ds1r::fake::{self as ds1r, Character as Undead};
+        let fixture = Fixture::ds1r(&ds1r::save(&[Undead {
+            slot: 0,
+            seconds_played: 3_725,
+            place_id: 1010,
+            name: "Knight",
+            level: 21,
+        }]));
+        // The game's backup copy, which Bonfire leaves alone.
+        let backup = fixture.save_dir.join("DRAKS0005.sl2.bak");
+        fs::write(&backup, ds1r::save(&[])).unwrap();
+        let ctx = fixture.ctx();
+        let list = CharactersRequest {
+            game_slug: "ds1r".into(),
+            ..Default::default()
+        };
+        let listed = api::list_characters(&ctx, &list).unwrap();
+        assert_eq!(listed.files, ["DRAKS0005.sl2"]);
+        assert_eq!(listed.steam_id64, None);
+        assert_eq!(listed.slots[0].label(), "Knight, level 21");
+        assert_eq!(listed.slots[0].place.as_deref(), Some("Undead Burg"));
+
+        let request = CopyCharacterRequest {
+            game_slug: "ds1r".into(),
+            from_slot: 1,
+            to_slot: 3,
+            ..Default::default()
+        };
+        let running = fixture.ctx_running("DarkSoulsRemastered.exe");
+        let error = api::copy_character(&running, &request).unwrap_err();
+        assert!(format!("{error:#}").contains("close the game"), "{error:#}");
+        let result = api::copy_character(&ctx, &request).unwrap();
+        assert_eq!(result.name.as_deref(), Some("Knight"));
+        assert_eq!(result.steam_id_changed, None);
+        assert!(result.safety_backup.is_some());
+        let now = api::list_characters(&ctx, &list).unwrap();
+        assert!(now.slots[2].active && now.slots[2].checksum_ok);
+        assert_eq!(now.slots[2].label(), "Knight, level 21");
+        assert_eq!(fs::read(&backup).unwrap(), ds1r::save(&[]));
     }
 
     #[test]

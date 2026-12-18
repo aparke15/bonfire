@@ -163,7 +163,7 @@ enum Cmd {
         location: Option<String>,
     },
     /// List the character slots of the live save or a snapshot (Elden Ring,
-    /// Sekiro).
+    /// Sekiro, Dark Souls Remastered).
     Characters {
         game_slug: String,
         /// Read this snapshot instead of the live save.
@@ -618,11 +618,15 @@ fn run(cli: Cli) -> Result<()> {
             if json {
                 return print_json(&result);
             }
+            let account = result
+                .steam_id64
+                .as_deref()
+                .map(|id| format!(" (account {id})"))
+                .unwrap_or_default();
             println!(
-                "{} in {} (account {})",
+                "{} in {}{account}",
                 result.file,
                 result.snapshot.as_deref().unwrap_or(&result.location),
-                result.steam_id64
             );
             if result.files.len() > 1 {
                 println!("other files: {}", result.files.join(", "));

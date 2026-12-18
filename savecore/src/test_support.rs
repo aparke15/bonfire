@@ -22,6 +22,9 @@ use std::{
 pub const STEAM_ID: &str = "76561198000000000";
 /// [`STEAM_ID`] as Dark Souls III spells its save folder (hex SteamID64).
 pub const STEAM_ID_HEX: &str = "01100001025e4c00";
+/// [`STEAM_ID`] as Dark Souls Remastered spells its save folder (the 32-bit
+/// account ID).
+const STEAM_ACCOUNT_ID: &str = "39734272";
 const DS3_PROTON_SAVE_SUBDIR: &str =
     "compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII";
 const DS3_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"374320\"\n  \"name\" \"DARK SOULS III\"\n  \"installdir\" \"DARK SOULS III\"\n}\n";
@@ -29,6 +32,10 @@ const DS3_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"374320\"\n  \"nam
 const ER_PROTON_SAVE_SUBDIR: &str =
     "compatdata/1245620/pfx/drive_c/users/steamuser/AppData/Roaming/EldenRing";
 const ER_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"1245620\"\n  \"name\" \"ELDEN RING\"\n  \"installdir\" \"ELDEN RING\"\n}\n";
+
+const DS1R_PROTON_SAVE_SUBDIR: &str =
+    "compatdata/570940/pfx/drive_c/users/steamuser/Documents/NBGI/DARK SOULS REMASTERED";
+const DS1R_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"570940\"\n  \"name\" \"DARK SOULS REMASTERED\"\n  \"installdir\" \"DARK SOULS REMASTERED\"\n}\n";
 
 const SEKIRO_PROTON_SAVE_SUBDIR: &str =
     "compatdata/814380/pfx/drive_c/users/steamuser/AppData/Roaming/Sekiro";
@@ -170,7 +177,7 @@ impl Fixture {
     /// [`STEAM_ID`].
     pub fn elden_ring(save: &[u8]) -> Self {
         Self::installed(
-            ("EldenRing", ER_PROTON_SAVE_SUBDIR),
+            ("AppData/Roaming/EldenRing", ER_PROTON_SAVE_SUBDIR, STEAM_ID),
             ("appmanifest_1245620.acf", ER_APP_MANIFEST),
             ("ER0000.sl2", save),
         )
@@ -180,17 +187,35 @@ impl Fixture {
     /// [`STEAM_ID`].
     pub fn sekiro(save: &[u8]) -> Self {
         Self::installed(
-            ("Sekiro", SEKIRO_PROTON_SAVE_SUBDIR),
+            (
+                "AppData/Roaming/Sekiro",
+                SEKIRO_PROTON_SAVE_SUBDIR,
+                STEAM_ID,
+            ),
             ("appmanifest_814380.acf", SEKIRO_APP_MANIFEST),
             ("S0000.sl2", save),
         )
     }
 
+    /// Dark Souls Remastered installed, with `save` as the live
+    /// `DRAKS0005.sl2` of [`STEAM_ID`].
+    pub fn ds1r(save: &[u8]) -> Self {
+        Self::installed(
+            (
+                "Documents/NBGI/DARK SOULS REMASTERED",
+                DS1R_PROTON_SAVE_SUBDIR,
+                STEAM_ACCOUNT_ID,
+            ),
+            ("appmanifest_570940.acf", DS1R_APP_MANIFEST),
+            ("DRAKS0005.sl2", save),
+        )
+    }
+
     /// A game installed in the main Steam library, with its save folder
-    /// (under `%AppData%` on Windows, or the Proton subdirectory) for
-    /// [`STEAM_ID`] holding one save file.
+    /// (under the home folder on Windows, or the Proton subdirectory) for
+    /// [`STEAM_ID`], named `account_dir`, holding one save file.
     fn installed(
-        (app_data_dir, proton_subdir): (&str, &str),
+        (home_subdir, proton_subdir, account_dir): (&str, &str, &str),
         (app_manifest_name, app_manifest): (&str, &str),
         (save_name, save): (&str, &[u8]),
     ) -> Self {
@@ -199,10 +224,10 @@ impl Fixture {
         let steamapps = steam_root.join("steamapps");
         fs::create_dir_all(&steamapps).unwrap();
         let save_parent = match Os::host() {
-            Os::Windows => app_data(&dir).join(app_data_dir),
+            Os::Windows => home(&dir).join(home_subdir),
             Os::Linux => steamapps.join(proton_subdir),
         };
-        let save_dir = save_parent.join(STEAM_ID);
+        let save_dir = save_parent.join(account_dir);
         fs::create_dir_all(&save_dir).unwrap();
         fs::write(
             steamapps.join("libraryfolders.vdf"),

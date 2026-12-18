@@ -2,6 +2,7 @@
 //! the games whose manifest names a [`LocationFormat`]. A new snapshot gets
 //! one unless the player typed a location (see `take`).
 
+mod ds1r;
 mod ds3;
 mod sekiro;
 mod sl2;
@@ -16,9 +17,9 @@ type Detect = fn(&[u8], Option<&[u8]>) -> Option<String>;
 /// Where the character being played is in a new snapshot's `files` (paths
 /// in the save directory, and contents), named for the snapshot's location.
 /// Only the game's main save file is read: Sekiro's `S0000.sl2`, Dark Souls
-/// III's `DS30000.sl2`, or Elden Ring's `ER0000.sl2` (Seamless Co-op's
-/// `.co2` when that's the one that changed), never `practicing/ER0000.sl2`
-/// or a backup. `previous` gives a file of the
+/// Remastered's `DRAKS0005.sl2`, Dark Souls III's `DS30000.sl2`, or Elden
+/// Ring's `ER0000.sl2` (Seamless Co-op's `.co2` when that's the one that
+/// changed), never `practicing/ER0000.sl2` or a backup. `previous` gives a file of the
 /// game's previous snapshot by its path, which tells which character was
 /// played. `None` on any doubt.
 pub(crate) fn location(
@@ -29,6 +30,7 @@ pub(crate) fn location(
     let (main_files, detect): (&[&str], Detect) = match format {
         LocationFormat::EldenRing => (&elden_ring::MAIN_FILES, elden_ring::detect_location),
         LocationFormat::Sekiro => (&sekiro::MAIN_FILES, sekiro::detect_location),
+        LocationFormat::Ds1r => (&ds1r::MAIN_FILES, ds1r::detect_location),
         LocationFormat::Ds3 => (&ds3::MAIN_FILES, ds3::detect_location),
     };
     let candidates: Vec<_> = main_files
@@ -51,7 +53,7 @@ pub(crate) fn location(
 
 #[cfg(test)]
 mod tests {
-    use super::{ds3, sekiro};
+    use super::{ds1r, ds3, sekiro};
     use crate::{
         api,
         characters::elden_ring::fake,
@@ -185,21 +187,18 @@ mod tests {
     }
 
     fn sekiro_save(slot_3_seconds: u32) -> Vec<u8> {
-        sekiro::fake::save(
-            STEAM_ID.parse().unwrap(),
-            &[
-                sekiro::fake::Character {
-                    slot: 0,
-                    seconds_played: 310_765,
-                    place_id: 1100,
-                },
-                sekiro::fake::Character {
-                    slot: 3,
-                    seconds_played: slot_3_seconds,
-                    place_id: 1120,
-                },
-            ],
-        )
+        sekiro::fake::save(&[
+            sekiro::fake::Character {
+                slot: 0,
+                seconds_played: 310_765,
+                place_id: 1100,
+            },
+            sekiro::fake::Character {
+                slot: 3,
+                seconds_played: slot_3_seconds,
+                place_id: 1120,
+            },
+        ])
     }
 
     #[test]
@@ -226,7 +225,7 @@ mod tests {
     #[test]
     fn only_sekiro_s_main_save_file_is_read() {
         // The main save has no characters; the game's backup does.
-        let fixture = Fixture::sekiro(&sekiro::fake::save(STEAM_ID.parse().unwrap(), &[]));
+        let fixture = Fixture::sekiro(&sekiro::fake::save(&[]));
         let backup = fixture.save_dir.join("S0000.sl2.bak");
         fs::write(&backup, sekiro_save(1)).unwrap();
         let metadata = back_up(&fixture, "sekiro", None);
@@ -246,7 +245,7 @@ mod tests {
                 place_id,
             })
             .collect();
-        ds3::fake::save(STEAM_ID.parse().unwrap(), &characters)
+        ds3::fake::save(&characters)
     }
 
     #[test]
@@ -296,6 +295,100 @@ mod tests {
         assert_eq!(
             back_up(&fixture, "ds3", None).location.as_deref(),
             Some("Firelink Shrine")
+        );
+    }
+
+    #[test]
+    fn another_account_s_snapshot_says_nothing_about_which_character_was_played() {
+        let fixture = Fixture::ds3();
+        fs::write(
+            fixture.save_file(),
+            ds3_save(&[(0, 1000, 5100), (4, 500, 4005)]),
+        )
+        .unwrap();
+        assert_eq!(
+            back_up(&fixture, "ds3", None).location.as_deref(),
+            Some("The Ringed City")
+        );
+        // Another account's save, where slot 4 has less play time: against
+        // the first account's snapshot, slot 4 would look played.
+        let other = "76561198000000777";
+        let dir = fixture.add_steam_account(other, b"not played");
+        fs::write(
+            dir.join("DS30000.sl2"),
+            ds3_save(&[(0, 1000, 5100), (4, 400, 4005)]),
+        )
+        .unwrap();
+        let theirs = api::backup_game(
+            &fixture.ctx(),
+            &BackupRequest {
+                game_slug: "ds3".into(),
+                steam_id64: Some(other.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .metadata
+        .unwrap();
+        assert_eq!(theirs.steam_id64.as_deref(), Some(other));
+        assert_eq!(theirs.location.as_deref(), Some("The Ringed City"));
+        // And the first account's next snapshot compares with its own.
+        fs::write(
+            fixture.save_file(),
+            ds3_save(&[(0, 1000, 5100), (4, 560, 4005)]),
+        )
+        .unwrap();
+        let mine = api::backup_game(
+            &fixture.ctx(),
+            &BackupRequest {
+                game_slug: "ds3".into(),
+                steam_id64: Some(STEAM_ID.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .metadata
+        .unwrap();
+        assert_eq!(mine.location.as_deref(), Some("Firelink Shrine"));
+    }
+
+    fn ds1r_save(characters: &[(usize, u32, u32)]) -> Vec<u8> {
+        let characters: Vec<_> = characters
+            .iter()
+            .map(|&(slot, seconds_played, place_id)| ds1r::fake::Character {
+                slot,
+                seconds_played,
+                place_id,
+            })
+            .collect();
+        ds1r::fake::save(&characters)
+    }
+
+    #[test]
+    fn new_ds1r_snapshots_get_the_played_character_s_place_from_the_main_save() {
+        let fixture = Fixture::ds1r(&ds1r_save(&[(0, 187_132, 1020), (1, 1_857, 1010)]));
+        let backup = fixture.save_dir.join("DRAKS0005.sl2.bak");
+        fs::write(&backup, ds1r_save(&[(0, 187_132, 1020), (1, 1_900, 1201)])).unwrap();
+        // No previous snapshot: the most played character.
+        assert_eq!(
+            located(&back_up(&fixture, "ds1r", None)),
+            (Some("Firelink Shrine"), Some(LocationSource::Detected))
+        );
+        // Only the backup changed since: still the main save.
+        fs::write(&backup, ds1r_save(&[(0, 187_132, 1020), (1, 1_950, 1201)])).unwrap();
+        assert_eq!(
+            back_up(&fixture, "ds1r", None).location.as_deref(),
+            Some("Firelink Shrine")
+        );
+        // Then slot 1 is played.
+        fs::write(
+            fixture.save_dir.join("DRAKS0005.sl2"),
+            ds1r_save(&[(0, 187_132, 1020), (1, 1_900, 1010)]),
+        )
+        .unwrap();
+        assert_eq!(
+            back_up(&fixture, "ds1r", None).location.as_deref(),
+            Some("Undead Burg")
         );
     }
 }

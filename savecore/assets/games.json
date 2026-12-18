@@ -22,6 +22,7 @@
       "DRAKS*.co2",
       "DRAKS*.co2.bak"
     ],
+    "locations": "ds1r",
     "notes": "The per-account folder is the 32-bit Steam account ID, not the SteamID64."
   },
   {

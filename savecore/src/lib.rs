@@ -68,6 +68,8 @@ pub enum LocationFormat {
     EldenRing,
     /// Sekiro's `S0000.sl2`.
     Sekiro,
+    /// Dark Souls Remastered's `DRAKS0005.sl2`.
+    Ds1r,
     /// Dark Souls III's `DS30000.sl2`.
     Ds3,
 }

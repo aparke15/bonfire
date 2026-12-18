@@ -6,6 +6,7 @@ game's own text (Elden Ring's has its own script, elden-ring-graces.py).
         --smithbox <a Smithbox checkout>
     python scripts/place-names.py ds3 --game "<Steam>/steamapps/common/DARK SOULS III/Game" \
         --smithbox <a Smithbox checkout>
+    python scripts/place-names.py ds1r --game "<Steam>/steamapps/common/DARK SOULS REMASTERED"
 
 Sekiro: writes savecore/src/detect/sekiro/places.rs from the English
 PlaceName text (地名.fmg in msg/engus/item.msgbnd.dcx, inside Data1.bdt),
@@ -16,8 +17,12 @@ PlaceName text of the base game and both DLCs (地名.fmg, 地名_dlc1.fmg and
 地名_dlc2.fmg in msg/engus/item_dlc2.msgbnd.dcx, inside Data1.bdt), and notes
 DarkSoulsIII.exe's file version in it.
 
-The archives are encrypted with keys the modding tools publish. This script
-doesn't carry them: it reads them from a checkout of Smithbox
+Dark Souls Remastered: writes savecore/src/detect/ds1r/places.rs from the
+English Place_name_.fmg in msg/ENGLISH/item.msgbnd.dcx, which is loose in the
+install, and notes DarkSoulsRemastered.exe's file version in it.
+
+DS3's and Sekiro's archives are encrypted with keys the modding tools
+publish. This script doesn't carry them: it reads them from a checkout of Smithbox
 (https://github.com/vawser/Smithbox, GPL-3.0), from `ArchiveKeys.cs`. Sekiro's
 files are compressed with Oodle, using the game's own oo2core_6_win64.dll,
 and the file versions come from Windows, so this runs on Windows only.
@@ -153,6 +158,22 @@ def utf16z(data, at):
     return data[at:end].decode("utf-16-le")
 
 
+def bnd3(data):
+    """{name: data} for the files in a BND3 binder (DS1R's: 0x18-byte file
+    headers with IDs, Shift JIS names and uncompressed sizes). A name that
+    appears twice must have the same data both times."""
+    assert data[:4] == b"BND3", data[:16]
+    assert data[0x0C] == 0x74 and data[0x0D] == 0, f"unexpected BND3 format {data[0x0C]:#x}"
+    files = {}
+    for i in range(struct.unpack_from("<i", data, 0x10)[0]):
+        _, size, offset, _, name_at, _ = struct.unpack_from("<B3xiIiIi", data, 0x20 + i * 0x18)
+        name = data[name_at:data.index(b"\0", name_at)].decode("shift_jis").rsplit("\\", 1)[-1]
+        file = data[offset:offset + size]
+        if files.setdefault(name, file) != file:
+            sys.exit(f"the binder has two different {name}")
+    return files
+
+
 def bnd4(data):
     """{name: data} for the files in a BND4 binder."""
     assert data[:4] == b"BND4", data[:16]
@@ -169,15 +190,23 @@ def bnd4(data):
 
 
 def fmg(data):
-    """{text ID: text} of an FMG (version 2, 64-bit offsets)."""
-    assert data[2] == 2, data[:4]
+    """{text ID: text} of an FMG: version 1 (DS1R, 32-bit offsets) or 2
+    (DS3 and Sekiro, 64-bit offsets)."""
+    version = data[2]
+    assert version in (1, 2) and data[8] == 1, f"expected a UTF-16 FMG of version 1 or 2: {data[:12]}"
     group_count = struct.unpack_from("<i", data, 0x0C)[0]
-    offsets = struct.unpack_from("<q", data, 0x18)[0]
+    if version == 1:
+        offsets = struct.unpack_from("<i", data, 0x14)[0]
+        groups, group_format, offset_format = 0x1C, "<iii", "<i"
+    else:
+        offsets = struct.unpack_from("<q", data, 0x18)[0]
+        groups, group_format, offset_format = 0x28, "<iiii", "<q"
+    group_size, offset_size = struct.calcsize(group_format), struct.calcsize(offset_format)
     texts = {}
     for group in range(group_count):
-        index, first, last, _ = struct.unpack_from("<iiii", data, 0x28 + group * 16)
+        index, first, last = struct.unpack_from(group_format, data, groups + group * group_size)[:3]
         for k, text_id in enumerate(range(first, last + 1)):
-            at = struct.unpack_from("<q", data, offsets + (index + k) * 8)[0]
+            at = struct.unpack_from(offset_format, data, offsets + (index + k) * offset_size)[0]
             if at > 0:
                 texts[text_id] = utf16z(data, at)
     return texts
@@ -198,16 +227,29 @@ def write_table(out, template, names, **notes):
 
 
 def sekiro(args):
+    key = archive_key(needs_smithbox(args), "SekiroKeys", "Data1")
     version = file_version(args.game / "sekiro.exe")
-    key = archive_key(args.smithbox, "SekiroKeys", "Data1")
     binder = bnd4(archive_file(args.game, "Data1", key, "/msg/engus/item.msgbnd.dcx"))
     names = {place_id: name for place_id, name in fmg(binder["地名.fmg"]).items() if name.strip()}
     write_table(ROOT / "savecore/src/detect/sekiro/places.rs", SEKIRO_TEMPLATE, names, version=version)
 
 
+def needs_smithbox(args):
+    if args.smithbox is None:
+        sys.exit(f"{args.name}'s text is in an encrypted archive: pass --smithbox")
+    return args.smithbox
+
+
+def ds1r(args):
+    version = file_version(args.game / "DarkSoulsRemastered.exe")
+    binder = bnd3(dcx((args.game / "msg/ENGLISH/item.msgbnd.dcx").read_bytes(), None))
+    names = {place_id: name for place_id, name in fmg(binder["Place_name_.fmg"]).items() if name.strip()}
+    write_table(ROOT / "savecore/src/detect/ds1r/places.rs", DS1R_TEMPLATE, names, version=version)
+
+
 def ds3(args):
+    key = archive_key(needs_smithbox(args), "DarkSouls3Keys", "Data1")
     version = file_version(args.game / "DarkSoulsIII.exe")
-    key = archive_key(args.smithbox, "DarkSouls3Keys", "Data1")
     binder = bnd4(archive_file(args.game, "Data1", key, "/msg/engus/item_dlc2.msgbnd.dcx"))
     names = {}
     for text in ("地名.fmg", "地名_dlc1.fmg", "地名_dlc2.fmg"):
@@ -241,6 +283,27 @@ $rows
 }
 """
 
+DS1R_TEMPLATE = """\
+//! Dark Souls Remastered place names by place ID (the u32 at `+0x34` of a
+//! profile summary), from the game's own text: every name in its English
+//! Place_name_.fmg. Generated by `scripts/place-names.py ds1r`; rerun it
+//! rather than editing.
+//!
+//! They name areas, such as 1020 "Firelink Shrine" and 1201 "Darkroot
+//! Basin", not bonfires. An ID the text doesn't name (a mod, or a game
+//! update) gives no name. Nothing here is copied from another save tool.
+//!
+//! Source: DarkSoulsRemastered.exe $version, $count places.
+
+/// The name of place `id`.
+pub fn name(id: u32) -> Option<&'static str> {
+    Some(match id {
+$rows
+        _ => return None,
+    })
+}
+"""
+
 DS3_TEMPLATE = """\
 //! Dark Souls III place names by place ID (the u32 at `+0x32` of a profile
 //! summary), from the game's own text: every name in its English PlaceName
@@ -263,14 +326,14 @@ $rows
 }
 """
 
-GAMES = {"ds3": ds3, "sekiro": sekiro}
+GAMES = {"ds1r": ds1r, "ds3": ds3, "sekiro": sekiro}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("name", choices=sorted(GAMES), help="the game whose table to write")
     parser.add_argument("--game", required=True, type=pathlib.Path, help="the game's install folder")
-    parser.add_argument("--smithbox", required=True, type=pathlib.Path, help="a Smithbox checkout, for the keys")
+    parser.add_argument("--smithbox", type=pathlib.Path, help="a Smithbox checkout, for DS3's and Sekiro's archive keys")
     args = parser.parse_args()
     GAMES[args.name](args)
 

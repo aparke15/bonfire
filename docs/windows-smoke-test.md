@@ -80,6 +80,16 @@ Perform restore only if you intentionally want to test writes:
 
 Expected: restore completes and creates a safety backup first if an existing save directory is replaced.
 
+Instant quitout, in Dark Souls Remastered, Dark Souls II, Scholar of the First Sin, Dark Souls III, Sekiro or Elden Ring (Elden Ring started without Easy Anti-Cheat):
+
+```powershell
+.\savectl.exe quitout ds3                 # at the title screen
+.\savectl.exe quitout ds3                 # with a character loaded
+.\savectl.exe quickload ds3 --quit-out    # with a character loaded and a quicksave
+```
+
+Expected: at the title screen nothing happens and the command says no character is loaded. In game, the game returns to the title screen at once. With `--quit-out`, the game returns to the title screen, the command waits for its save, and then loads. Continuing then puts you at the quicksave. Elden Ring started with Easy Anti-Cheat is refused with a message that names it.
+
 ## UI Smoke Test
 
 Run:
@@ -95,6 +105,7 @@ Expected:
 - Backup creates a new snapshot.
 - Plan restore shows destination, file count, warnings, and blocking conditions.
 - Restore is disabled until the restore confirmation checkbox is checked and the plan has no blocking warnings.
+- With a quitout key set under **Settings → Practice & hotkeys**, pressing it in game goes to the title screen, with a sound and an Activity line. At the title screen it plays the error sound. With **Quickload quits out first** on, the quickload key in game quits out and then loads.
 
 ## Useful Overrides
 

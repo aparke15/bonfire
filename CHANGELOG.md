@@ -5,6 +5,9 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 ## [Unreleased]
 
 ### Added
+- Instant quitout: a hotkey sends the game straight to the title screen. Bonfire sets the game's own quit request in its memory, and only while a character is loaded. It works in Dark Souls Remastered, Dark Souls II, Scholar of the First Sin, Dark Souls III, Sekiro and Elden Ring, on Windows and on Linux through Proton. The key is set under **Settings → Practice & hotkeys** and is unbound by default. A game running with Easy Anti-Cheat is refused. On Linux, where `kernel.yama.ptrace_scope` usually refuses access, the error says how to allow it.
+- **Quickload quits out first** (off by default): in game, quickload quits to the title screen, waits until the game has finished writing its save, then loads. If the quitout fails, nothing is loaded.
+- `savectl quitout <game>` and `savectl quickload <game> --quit-out`. In `--json` output, `quickload` has a `quit_out` field.
 - Detected locations for Sekiro: a new snapshot gets the area the character you're playing is in, such as "Ashina Outskirts" or "Senpou Temple, Mt. Kongo", named with the game's own text. The character is the one whose play time changed since the previous snapshot, as in Elden Ring. A location you type always wins.
 - Detected locations for Dark Souls III: a new snapshot gets the area the character you're playing is in, such as "Firelink Shrine" or "The Ringed City", named with the game's own text, including both DLCs. The character is chosen as in Elden Ring and Sekiro, and a Seamless Co-op save is read when it's the one that changed. A location you type always wins.
 - Detected locations for Dark Souls Remastered: a new snapshot gets the area the character you're playing is in, such as "Firelink Shrine" or "Darkroot Basin", named with the game's own text. A location you type always wins.

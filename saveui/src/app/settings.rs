@@ -55,6 +55,7 @@ impl SettingsSection {
 enum HotkeySlot {
     Quicksave,
     Quickload,
+    Quitout,
 }
 
 /// Where to navigate once the user confirms closing a dirty Settings form.
@@ -77,6 +78,8 @@ struct SettingsSnapshot {
     hotkeys_enabled: bool,
     quicksave_key: String,
     quickload_key: String,
+    quitout_key: String,
+    quickload_quits_out: bool,
     notifications: bool,
     sounds: bool,
     close_to_tray: bool,
@@ -128,6 +131,8 @@ impl SettingsForm {
                 hotkeys_enabled: false,
                 quicksave_key: String::new(),
                 quickload_key: String::new(),
+                quitout_key: String::new(),
+                quickload_quits_out: false,
                 notifications: false,
                 sounds: false,
                 close_to_tray: false,
@@ -153,6 +158,8 @@ impl SettingsForm {
             hotkeys_enabled: self.app.hotkeys_enabled,
             quicksave_key: self.app.quicksave_key.trim().to_string(),
             quickload_key: self.app.quickload_key.trim().to_string(),
+            quitout_key: self.app.quitout_key.trim().to_string(),
+            quickload_quits_out: self.app.quickload_quits_out,
             notifications: self.app.notifications,
             sounds: self.app.sounds,
             close_to_tray: self.app.close_to_tray,
@@ -186,6 +193,8 @@ impl SettingsForm {
         self.app.hotkeys_enabled = self.baseline.hotkeys_enabled;
         self.app.quicksave_key = self.baseline.quicksave_key.clone();
         self.app.quickload_key = self.baseline.quickload_key.clone();
+        self.app.quitout_key = self.baseline.quitout_key.clone();
+        self.app.quickload_quits_out = self.baseline.quickload_quits_out;
         self.app.notifications = self.baseline.notifications;
         self.app.sounds = self.baseline.sounds;
         self.app.close_to_tray = self.baseline.close_to_tray;
@@ -208,20 +217,34 @@ impl SettingsForm {
         }
         self.app.quicksave_key = self.app.quicksave_key.trim().to_string();
         self.app.quickload_key = self.app.quickload_key.trim().to_string();
+        self.app.quitout_key = self.app.quitout_key.trim().to_string();
         self.baseline = self.snapshot();
         self.recording = None;
         self.confirm_close = None;
         self.error = None;
     }
 
-    fn hotkeys_match(&self) -> bool {
-        hotkeys_equal(&self.app.quicksave_key, &self.app.quickload_key)
+    /// The first two actions sharing a key, such as "Quicksave and
+    /// quickload". An unbound quitout clashes with nothing.
+    fn key_clash(&self) -> Option<String> {
+        let keys = [
+            ("Quicksave", self.app.quicksave_key.as_str()),
+            ("Quickload", self.app.quickload_key.as_str()),
+            ("Quitout", self.app.quitout_key.as_str()),
+        ];
+        keys.iter().enumerate().find_map(|(index, (first, a))| {
+            keys[index + 1..]
+                .iter()
+                .find(|(_, b)| !a.trim().is_empty() && !b.trim().is_empty() && hotkeys_equal(a, b))
+                .map(|(second, _)| format!("{first} and {}", second.to_lowercase()))
+        })
     }
 
     fn hotkey_mut(&mut self, slot: HotkeySlot) -> &mut String {
         match slot {
             HotkeySlot::Quicksave => &mut self.app.quicksave_key,
             HotkeySlot::Quickload => &mut self.app.quickload_key,
+            HotkeySlot::Quitout => &mut self.app.quitout_key,
         }
     }
 
@@ -229,6 +252,7 @@ impl SettingsForm {
         match slot {
             HotkeySlot::Quicksave => &self.app.quicksave_key,
             HotkeySlot::Quickload => &self.app.quickload_key,
+            HotkeySlot::Quitout => &self.app.quitout_key,
         }
     }
 }
@@ -710,9 +734,9 @@ impl SaveUiApp {
         let mut save_clicked = false;
         let mut revert_clicked = false;
         if is_dirty && !building {
-            let (error, hotkeys_match) = {
+            let (error, key_clash) = {
                 let form = self.settings_form.as_ref().expect("loaded above");
-                (form.error.clone(), form.hotkeys_match())
+                (form.error.clone(), form.key_clash())
             };
             egui::Panel::bottom("settings_unsaved_bar")
                 .frame(
@@ -736,15 +760,19 @@ impl SaveUiApp {
                     }
                     ui.horizontal(|ui| {
                         ui.strong("Unsaved changes");
-                        if hotkeys_match {
-                            ui.colored_label(colors.warn, "· quicksave and quickload keys match");
+                        if let Some(clash) = &key_clash {
+                            ui.colored_label(
+                                colors.warn,
+                                format!("· {} keys match", clash.to_lowercase()),
+                            );
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let save = ui
-                                .add_enabled(!hotkeys_match, egui::Button::new("Save"))
-                                .on_disabled_hover_text(
-                                    "Quicksave and quickload need different keys.",
-                                );
+                                .add_enabled(key_clash.is_none(), egui::Button::new("Save"))
+                                .on_disabled_hover_text(format!(
+                                    "{} need different keys.",
+                                    key_clash.as_deref().unwrap_or_default()
+                                ));
                             save_clicked = save.clicked();
                             revert_clicked = ui
                                 .button("Revert")
@@ -904,6 +932,7 @@ impl SaveUiApp {
                 for (label, slot) in [
                     ("Quicksave", HotkeySlot::Quicksave),
                     ("Quickload", HotkeySlot::Quickload),
+                    ("Quitout", HotkeySlot::Quitout),
                 ] {
                     ui.label(label);
                     let recording = form.recording == Some(slot);
@@ -935,6 +964,18 @@ impl SaveUiApp {
                     if response.clicked() {
                         form.recording = if recording { None } else { Some(slot) };
                     }
+                    // Only quitout may be left without a key.
+                    if slot == HotkeySlot::Quitout && !recording && !form.hotkey(slot).is_empty() {
+                        let clear = ui
+                            .small_button("Clear")
+                            .on_hover_text("Leave instant quitout without a key");
+                        if clear.hovered() {
+                            any_recorder_hovered = true;
+                        }
+                        if clear.clicked() {
+                            form.hotkey_mut(slot).clear();
+                        }
+                    }
                     ui.end_row();
                 }
             });
@@ -955,11 +996,11 @@ impl SaveUiApp {
             );
         }
 
-        if form.hotkeys_match() {
+        if let Some(clash) = form.key_clash() {
             ui.add_space(6.0);
             ui.colored_label(
                 colors.warn,
-                "Quicksave and quickload use the same key. Pick different keys before saving.",
+                format!("{clash} use the same key. Pick different keys before saving."),
             );
         }
 
@@ -971,6 +1012,39 @@ impl SaveUiApp {
             )
             .color(colors.dim),
         );
+
+        ui.add_space(14.0);
+        ui.strong("Instant quitout");
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(
+                "Quits the game to the title screen at once by setting its own quit request in \
+                 its memory. Works in Dark Souls Remastered, Dark Souls II, Scholar of the \
+                 First Sin, Dark Souls III, Sekiro and Elden Ring. Play offline: Bonfire \
+                 refuses a game running with Easy Anti-Cheat.",
+            )
+            .small()
+            .color(colors.dim),
+        );
+        ui.add_space(4.0);
+        ui.checkbox(
+            &mut form.app.quickload_quits_out,
+            "Quickload quits out first",
+        )
+        .on_hover_text(
+            "In game, quickload quits to the title screen, waits for the game's save, then \
+             loads. At the title screen it loads at once.",
+        );
+        if cfg!(target_os = "linux") {
+            ui.label(
+                RichText::new(
+                    "On Linux the kernel may refuse access to the game's memory; see \
+                     \"Instant quitout\" in the user guide.",
+                )
+                .small()
+                .color(colors.dim),
+            );
+        }
 
         ui.add_space(14.0);
         ui.checkbox(&mut form.app.show_attempt_count, "Show attempt count")
@@ -1157,10 +1231,10 @@ impl SaveUiApp {
         else {
             return;
         };
-        let hotkeys_match = self
+        let key_clash = self
             .settings_form
             .as_ref()
-            .is_some_and(SettingsForm::hotkeys_match);
+            .and_then(SettingsForm::key_clash);
         let mut save_and_close = false;
         let mut discard = false;
         let mut keep_editing = false;
@@ -1175,17 +1249,17 @@ impl SaveUiApp {
                     .small()
                     .color(colors.dim),
             );
-            if hotkeys_match {
+            if let Some(clash) = &key_clash {
                 ui.add_space(4.0);
                 ui.colored_label(
                     colors.warn,
-                    "Quicksave and quickload use the same key, so these changes can't be saved yet.",
+                    format!("{clash} use the same key, so these changes can't be saved yet."),
                 );
             }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 save_and_close = ui
-                    .add_enabled(!hotkeys_match, egui::Button::new("Save & close"))
+                    .add_enabled(key_clash.is_none(), egui::Button::new("Save & close"))
                     .clicked();
                 discard = ui.button("Discard").clicked();
                 keep_editing = ui.button("Keep editing").clicked();
@@ -1425,6 +1499,14 @@ mod tests {
         form.revert();
         assert!(!form.is_dirty());
 
+        form.app.quitout_key = "F8".into();
+        form.app.quickload_quits_out = true;
+        assert!(form.is_dirty());
+        form.revert();
+        assert!(!form.is_dirty());
+        assert_eq!(form.app.quitout_key, "");
+        assert!(!form.app.quickload_quits_out);
+
         form.app.notifications = false;
         form.app.sounds = false;
         form.app.close_to_tray = false;
@@ -1455,6 +1537,19 @@ mod tests {
         assert!(!form.is_dirty());
         assert!(form.app.sounds);
         assert_eq!(form.app.theme, "ember");
+    }
+
+    #[test]
+    fn key_clash_names_the_actions_and_ignores_an_unbound_quitout() {
+        let (_dir, mut form) = temp_form("");
+        assert_eq!(form.key_clash(), None);
+        form.app.quickload_key = "F5".into();
+        assert_eq!(form.key_clash().as_deref(), Some("Quicksave and quickload"));
+        form.app.quickload_key = "F9".into();
+        form.app.quitout_key = " f9 ".into();
+        assert_eq!(form.key_clash().as_deref(), Some("Quickload and quitout"));
+        form.app.quitout_key = "F8".into();
+        assert_eq!(form.key_clash(), None);
     }
 
     #[test]

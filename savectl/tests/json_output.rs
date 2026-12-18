@@ -332,6 +332,33 @@ fn json_errors_are_structured_on_stderr() {
 }
 
 #[test]
+fn quitout_explains_a_game_it_cannot_reach() {
+    let fixture = Fixture::new();
+    let error = |args: &[&str]| {
+        let output = fixture.run(args);
+        assert!(!output.status.success());
+        let json: Value = serde_json::from_slice(&output.stderr).unwrap();
+        json["error"]["message"].as_str().unwrap().to_string()
+    };
+
+    let message = error(&["quitout", "ds3", "--json"]);
+    assert!(
+        message.contains("Dark Souls III isn't running"),
+        "{message}"
+    );
+    let message = error(&["quitout", "ac6", "--json"]);
+    assert!(
+        message.contains("isn't available for Armored Core"),
+        "{message}"
+    );
+
+    // Quickload's --quit-out goes ahead when the game isn't running.
+    fixture.json(&["quicksave", "ds3"]);
+    let loaded = fixture.json(&["quickload", "ds3", "--quit-out"]);
+    assert_eq!(loaded["quit_out"], false);
+}
+
+#[test]
 fn folders_delete_and_trash_round_trip() {
     let fixture = Fixture::new();
     let backup = fixture.json(&["backup", "ds3", "--folder", "Bosses"]);

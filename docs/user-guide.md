@@ -55,7 +55,7 @@ You can change the snapshot folder in **Settings**.
 FromSoft games read your save when you continue from the title screen, and write it again as you play. That gives the practice loop:
 
 1. **Quicksave** where you want to come back to, such as in front of the fog wall: press **F5**, the tray menu's **Quicksave**, or the button in the app. You can do this while playing; the copy waits until the game has finished writing.
-2. Fight. When you die (or win and want another go), **quit to the title screen**.
+2. Fight. When you die (or win and want another go), **quit to the title screen**, or press your quitout key (see [Instant quitout](#instant-quitout)).
 3. **Quickload**: press **F9**. A sound and a notification confirm it.
 4. Continue from the title screen. You're back at your quicksave.
 
@@ -104,7 +104,7 @@ Press **F2**, double-click the label, or choose **Rename** in the snapshot's men
 
 ### Keyboard shortcuts
 
-These work in the game view while you aren't typing in a field and no dialog or menu is open. The app never takes your quicksave and quickload hotkeys for itself.
+These work in the game view while you aren't typing in a field and no dialog or menu is open. The app never takes your quicksave, quickload and quitout hotkeys for itself.
 
 | Key | Does |
 | --- | --- |
@@ -128,6 +128,25 @@ These work in the game view while you aren't typing in a field and no dialog or 
 | **Ctrl+`** | the Activity drawer |
 
 Every quickload first keeps the save it replaces as a *safety* snapshot, unless that exact save is already stored. A mistaken quickload is never a lost save.
+
+## Instant quitout
+
+Instant quitout sends the game straight to the title screen, without the quit menu and its wait. Bonfire sets the game's own quit request in its memory, which is what the quit menu does. It works in Dark Souls Remastered, Dark Souls II, Scholar of the First Sin, Dark Souls III, Sekiro and Elden Ring, but not in Armored Core VI, Nightreign or Lies of P.
+
+It has no key until you give it one: under **Settings → Practice & hotkeys**, record a key in the **Quitout** row, and **Clear** removes it again. While a character is loaded, the key quits out and you get the usual sound and notification. At the title screen or on a loading screen it does nothing and plays the error sound.
+
+**Quickload quits out first**, in the same place, turns the practice loop into one key. In game, quickload quits to the title screen, waits until the game has finished writing its save, then loads your quick slot. Continue, and you're back at your checkpoint. At the title screen it loads at once, as before. When the quitout fails, nothing is loaded.
+
+- **Play offline.** Bonfire refuses a game running with Easy Anti-Cheat, because writing to its memory could put your account at risk. In Elden Ring, start the game without Easy Anti-Cheat to use it. The game is then offline.
+- **A game update** can move what Bonfire looks for. Quitout then says it couldn't find part of the game and that the version isn't supported yet. Everything else keeps working.
+- **Windows**: if the game runs as administrator, Bonfire has to as well (see [Windows](#windows)).
+- **Linux**: Bonfire reads and writes the game's memory through `/proc`. Most distributions let only a program's parent do that (`kernel.yama.ptrace_scope = 1`), so the first quitout fails and says why. To allow it, do one of these:
+  - Allow it until the next reboot with `sudo sysctl kernel.yama.ptrace_scope=0`, or for good with a file in `/etc/sysctl.d/`. Either way, any program of yours can then read any other program's memory, as was usual before Yama.
+  - Allow only Bonfire, with `sudo setcap cap_sys_ptrace=eip ~/.local/bin/saveui`. Do the same for `savectl` if your desktop keys run it. An update replaces the files, so run it again after each one. File capabilities don't work on a partition mounted `nosuid`.
+
+  With `ptrace_scope = 3`, only a reboot allows it.
+
+From the command line: `savectl quitout elden-ring` quits out, and `savectl quickload elden-ring --quit-out` quits out first.
 
 ## Backups and restores
 
@@ -200,7 +219,7 @@ From the command line: `savectl characters elden-ring` lists the slots, and `sav
 
 ## Hotkeys
 
-The defaults are **F5** for quicksave and **F9** for quickload. Change them in **Settings** using names like `F6`, `Ctrl+F9` or `Alt+Shift+KeyQ`.
+The defaults are **F5** for quicksave and **F9** for quickload. [Instant quitout](#instant-quitout) has no key until you give it one. Change them in **Settings** using names like `F6`, `Ctrl+F9` or `Alt+Shift+KeyQ`.
 
 Hotkeys act on the only supported game that's running. Use **Hotkey target** in the game header to choose where they go when none is running. When several games are running, the target must be one of them. The hotkey pill at the left of the status bar shows which game the keys will act on. Hover over it for registration details.
 
@@ -216,7 +235,9 @@ While the app runs it takes these keys for itself, so other programs won't see t
     ```
     bind = , F5, global, io.github.aparke15.SoftSoulsSaver:quicksave
     bind = , F9, global, io.github.aparke15.SoftSoulsSaver:quickload
+    bind = , F8, global, io.github.aparke15.SoftSoulsSaver:quitout
     ```
+    The `quitout` shortcut exists only while quitout has a key in **Settings**.
   - **sway and other wlroots desktops** have no such service; the XWayland keys above still work in games. To bind keys at the desktop level instead, run the command-line tool, for example in sway's config: `bindsym F5 exec savectl quicksave elden-ring`.
 - **Steam Deck Game Mode** blocks global hotkeys; use desktop mode for practice sessions.
 
@@ -284,6 +305,8 @@ The app warns about this in the Restore dialog for games whose save folder Steam
 savectl detect                          # installed games and save folders
 savectl quicksave elden-ring
 savectl quickload elden-ring
+savectl quitout elden-ring              # straight to the title screen
+savectl quickload elden-ring --quit-out # quit out first, then load
 savectl quick elden-ring --older        # step the quickload slot back
 savectl backup elden-ring --label "before Margit" --folder Bosses
 savectl list-snapshots elden-ring --folder Bosses
@@ -305,6 +328,7 @@ Add `--json` to any command for machine-readable output. The README has the full
 - **"No save folder yet."** Play until the game saves once, then choose **Refresh**.
 - **"Several save directories exist."** More than one Steam account has saves on this computer. Pick the account in the game's header.
 - **Quickload didn't take.** You were probably past the point where the game writes its save. Quit to the title screen, quickload, then continue.
+- **Quitout does nothing.** It acts only while a character is loaded, so not at the title screen or on a loading screen. Activity says why it didn't. On Linux, see [Instant quitout](#instant-quitout) for allowing access to the game's memory.
 - **"The game is running" when restoring.** Quit to the title screen and use quickload. Or tick that the game is at the title screen, or close the game first.
 - **Hotkeys do nothing.** Check the hotkey pill at the left of the status bar. If another program already uses the key, pick another in **Settings**. If the game shows **hotkeys blocked**, see [Windows](#windows). On Wayland, see [Linux and Wayland](#linux-and-wayland).
 - **A save from another Steam account.** The Restore dialog warns about it. The game may refuse to load a save that belongs to a different account.

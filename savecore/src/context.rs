@@ -8,7 +8,9 @@ use crate::{
     clock::{Clock, SystemClock},
     config::{self, Environment, Settings, SettingsOverrides},
     load_manifests, manifest,
+    memory::{MemoryProvider, PlatformMemoryProvider},
     process::{PlatformProcessProvider, ProcessProvider},
+    quitout::{self, QuitoutPolicy},
     stable::StableReadPolicy,
     steam::{self, SteamApp, SteamInstall},
     store::{LockedSnapshotStore, SnapshotStore},
@@ -29,8 +31,13 @@ pub struct Context {
     manifests_overridden: bool,
     steam: SteamInstall,
     processes: Arc<dyn ProcessProvider>,
+    /// Game memory, for instant quitout.
+    memory: Arc<dyn MemoryProvider>,
     clock: Arc<dyn Clock>,
     stable_read: StableReadPolicy,
+    quitout: QuitoutPolicy,
+    /// Where the running game keeps what quitout needs, once found.
+    quitout_cache: quitout::Cache,
 }
 
 /// A manifest plus where Steam has it installed.
@@ -74,13 +81,29 @@ impl Context {
             manifests,
             steam,
             processes: Arc::new(PlatformProcessProvider),
+            memory: Arc::new(PlatformMemoryProvider),
             clock: Arc::new(SystemClock),
             stable_read: StableReadPolicy::default(),
+            quitout: QuitoutPolicy::default(),
+            quitout_cache: quitout::Cache::default(),
         })
     }
 
     pub fn with_process_provider(mut self, provider: impl ProcessProvider + 'static) -> Self {
         self.processes = Arc::new(provider);
+        self
+    }
+
+    /// Where instant quitout opens the game's memory.
+    pub fn with_memory_provider(mut self, provider: impl MemoryProvider + 'static) -> Self {
+        self.memory = Arc::new(provider);
+        self.quitout_cache = quitout::Cache::default();
+        self
+    }
+
+    /// Timing for a quickload that quits out first.
+    pub fn with_quitout_policy(mut self, policy: QuitoutPolicy) -> Self {
+        self.quitout = policy;
         self
     }
 
@@ -98,6 +121,18 @@ impl Context {
 
     pub fn stable_read(&self) -> StableReadPolicy {
         self.stable_read
+    }
+
+    pub fn quitout_policy(&self) -> QuitoutPolicy {
+        self.quitout
+    }
+
+    pub fn memory(&self) -> &dyn MemoryProvider {
+        self.memory.as_ref()
+    }
+
+    pub(crate) fn quitout_cache(&self) -> &quitout::Cache {
+        &self.quitout_cache
     }
 
     /// The host facts this context was loaded with.

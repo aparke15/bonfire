@@ -357,6 +357,10 @@ pub struct QuickRequest {
     /// Quickload: where to restore; defaults to the account the quicksave
     /// was taken from.
     pub steam_id64: Option<String>,
+    /// Quickload: when the game is running with a character loaded, quit it
+    /// to the title screen first (instant quitout, for the games that
+    /// support it) and wait for the save it writes on the way out.
+    pub quit_out_first: bool,
 }
 
 impl QuickRequest {
@@ -364,6 +368,7 @@ impl QuickRequest {
         Self {
             game_slug: game_slug.into(),
             steam_id64: None,
+            quit_out_first: false,
         }
     }
 }
@@ -382,7 +387,19 @@ pub struct QuickloadResult {
     /// The snapshot's attempt count after this quickload.
     #[serde(default)]
     pub attempts: u32,
+    /// Whether the game was quit to the title screen first
+    /// ([`QuickRequest::quit_out_first`]).
+    #[serde(default)]
+    pub quit_out: bool,
     pub restore: RestoreResult,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuitoutResult {
+    pub game_slug: String,
+    /// False when no character was loaded (the title screen, or loading),
+    /// so there was nothing to quit.
+    pub quit_out: bool,
 }
 
 /// Which snapshot quickload restores.

@@ -52,9 +52,15 @@ impl SaveUiApp {
             } else {
                 ""
             };
+            let quitout = settings.quitout_key.trim();
+            let quitout = if quitout.is_empty() {
+                String::new()
+            } else {
+                format!(" · {quitout}")
+            };
             (
                 format!(
-                    "{} · {} → {name}{issue}",
+                    "{} · {}{quitout} → {name}{issue}",
                     settings.quicksave_key, settings.quickload_key
                 ),
                 target.is_none() || !issue.is_empty(),

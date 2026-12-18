@@ -99,7 +99,15 @@ enum Cmd {
         /// Restore into this account instead of the quicksave's own.
         #[arg(long)]
         steam_id64: Option<String>,
+        /// When a character is loaded, quit the game to the title screen
+        /// first (instant quitout) and wait for its save.
+        #[arg(long)]
+        quit_out: bool,
     },
+    /// Quit the running game to the title screen at once (instant
+    /// quitout): DS1R, DS2, DS2 SotFS, DS3, Sekiro and Elden Ring, offline
+    /// without Easy Anti-Cheat. Does nothing at the title screen.
+    Quitout { game_slug: String },
     /// Show the quicksaves, or choose which one quickload restores.
     Quick {
         game_slug: String,
@@ -442,8 +450,8 @@ fn run(cli: Cli) -> Result<()> {
             let result = api::quicksave(
                 &ctx,
                 &QuickRequest {
-                    game_slug,
                     steam_id64,
+                    ..QuickRequest::new(game_slug)
                 },
             )?;
             if json {
@@ -458,19 +466,35 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Quickload {
             game_slug,
             steam_id64,
+            quit_out,
         } => {
             let result = api::quickload(
                 &ctx,
                 &QuickRequest {
-                    game_slug,
                     steam_id64,
+                    quit_out_first: quit_out,
+                    ..QuickRequest::new(game_slug)
                 },
             )?;
             if json {
                 return print_json(&result);
             }
+            if result.quit_out {
+                println!("quit out to the title screen");
+            }
             print_restore(&result.restore);
             println!("attempt {}", result.attempts);
+        }
+        Cmd::Quitout { game_slug } => {
+            let result = api::quitout(&ctx, &game_slug)?;
+            if json {
+                return print_json(&result);
+            }
+            if result.quit_out {
+                println!("quit out to the title screen");
+            } else {
+                println!("no character loaded (title screen or loading); nothing to quit");
+            }
         }
         Cmd::Quick {
             game_slug,

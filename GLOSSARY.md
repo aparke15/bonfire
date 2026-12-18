@@ -57,3 +57,13 @@ A snapshot of the save a restore or quickload is about to overwrite, taken just 
 
 **Retention**:
 How many quicksaves, auto-backups and safety snapshots each game keeps. Older ones are removed as new ones arrive, unless they're labeled, filed in a folder, or the quick slot.
+
+### Practising
+
+**Quitout**:
+Sending a running game straight to the title screen from in game. Bonfire does it by setting the game's own quit request in its memory, only while a character is loaded. Quickload can quit out first. Write "quitout" for the noun and "quit out" for the verb.
+_Avoid_: instant quit, QO, quit-out (as a noun)
+
+**In game**:
+A character is loaded, so the game isn't at the title screen or a loading screen. Instant quitout acts only then.
+_Avoid_: playing, ingame

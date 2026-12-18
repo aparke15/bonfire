@@ -59,6 +59,7 @@ Under Proton every Windows path maps into the game's prefix: `%AppData%` is `{st
 - Process: `DarkSoulsIII.exe`
 - Sources: PCGamingWiki *Dark Souls III* (path; Steam Cloud is off by default); several guides and mod pages showing hex folders that start with `0110000` (e.g. `011000013e6b4fbd`, `0110000100000666`); er-save-manager's process monitor (process name).
 - Confidence: high for the hex folder. Note that er-save-manager's profile lists DS3 with the decimal default, which contradicts every example folder name found, so it was not followed. The Phase 1 manifest assumed decimal folders and would never have found a real DS3 save.
+- Locations: `"locations": "ds3"` in the manifest turns on detected locations: a new snapshot gets the area the character being played is in. The save's entries are encrypted with the game's save key, which `savecore` embeds ([ADR 0004](adr/0004-dark-souls-save-keys-are-embedded.md)). The layout (the `USER_DATA010` profile block with the SteamID, in-use flags and load-menu summaries, like Elden Ring's) is described in [`savecore/src/detect/ds3.rs`](../savecore/src/detect/ds3.rs), and the names come from the game's own text through `scripts/place-names.py`. Read from real saves ([research](research/other-games-save-location.md)); covered by tests on synthetic saves. Seamless Co-op's `DS30000.co2` is read when it's the file that changed, but no real one was checked.
 
 ### Sekiro: Shadows Die Twice (`sekiro`)
 

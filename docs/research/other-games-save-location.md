@@ -29,7 +29,7 @@ Not covered:
 
 | Game | Location in the save | Names from | Names | Verified | Effort |
 | --- | --- | --- | --- | --- | --- |
-| DS3 | Profile summary place ID, as in Elden Ring | PlaceName FMG | 88 | ✅ Changes between snapshots | Low; needs AES |
+| DS3 | Profile summary place ID, as in Elden Ring | PlaceName FMG | 63 | ✅ Changes between snapshots | Low; needs AES |
 | DS1R | Profile summary place ID, 2 bytes later than Elden Ring | `Place_name_.fmg` | 85 | ✅ Follows one character through 16 snapshots | Low; needs AES |
 | Sekiro | Profile summary place ID, as in Elden Ring | PlaceName FMG | 11 (coarse areas) | ✅ Read; no change seen | Lowest; no encryption |
 | DS2, DS2 SotFS | Profile summary map number, which keys MapName | `mapname.fmg` | 54 | ✅ Changes between snapshots | Low-medium; needs AES and its own layout |
@@ -92,7 +92,7 @@ This is Elden Ring's layout. Only the summary size differs: 0x22A against 0x24C.
 
 The quick snapshot and the safety snapshot taken before restoring it differ in both place and play time, so the field follows the character.
 
-**Names:** `地名.fmg`, `地名_dlc1.fmg` and `地名_dlc2.fmg` (PlaceName) in `msg/engus/item_dlc2.msgbnd.dcx`. That's 88 names with IDs from 1000 to 11810.
+**Names:** `地名.fmg`, `地名_dlc1.fmg` and `地名_dlc2.fmg` (PlaceName) in `msg/engus/item_dlc2.msgbnd.dcx`. That's 88 entries, 63 of them named, with IDs from 1000 to 5400.
 - On a stock install the file is in `Data1.bdt`. It opens with Smithbox's `DarkSouls3Keys["Data1"]` and is zlib-compressed (DCX `DFLT`), so Oodle isn't needed.
 - The owner's install was unpacked with UXM and also has the file loose.
 
@@ -198,7 +198,7 @@ Neither was checked on bytes.
    - This is a design choice for the owner; it may deserve an ADR.
 2. **One profile-summary reader, driven by a layout table:** menu entry, encryption key, flags offset, first name offset, step, and the play-time, map and place offsets. It would cover Elden Ring, DS3, DS1R and Sekiro, with DS2 as a variant. `played_slot` and the "no location on any doubt" rule can be reused.
 3. **AES-128-CBC** for DS1R, DS2 and DS3: the RustCrypto `aes` and `cbc` crates, from the same family as the `md-5` and `sha2` already in use.
-4. **Name tables generated from the game's text,** as `places.rs` is: one small table per game, with 11 to 88 rows. The script can share `elden-ring-graces.py`'s DCX, BND and FMG code:
+4. **Name tables generated from the game's text,** as `places.rs` is: one small table per game, with fewer than 100 rows. The script can share `elden-ring-graces.py`'s DCX, BND and FMG code:
    - DS3: `Data1`, Smithbox key, zlib
    - DS1R: loose files
    - Sekiro: `Data1`, Smithbox key, Oodle

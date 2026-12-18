@@ -68,6 +68,8 @@ pub enum LocationFormat {
     EldenRing,
     /// Sekiro's `S0000.sl2`.
     Sekiro,
+    /// Dark Souls III's `DS30000.sl2`.
+    Ds3,
 }
 
 impl GameManifest {

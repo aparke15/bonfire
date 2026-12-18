@@ -3,6 +3,7 @@
 //! one unless the player typed a location (see `take`).
 
 mod ds1r;
+mod ds2;
 mod ds3;
 mod sekiro;
 mod sl2;
@@ -17,9 +18,10 @@ type Detect = fn(&[u8], Option<&[u8]>) -> Option<String>;
 /// Where the character being played is in a new snapshot's `files` (paths
 /// in the save directory, and contents), named for the snapshot's location.
 /// Only the game's main save file is read: Sekiro's `S0000.sl2`, Dark Souls
-/// Remastered's `DRAKS0005.sl2`, Dark Souls III's `DS30000.sl2`, or Elden
-/// Ring's `ER0000.sl2` (Seamless Co-op's `.co2` when that's the one that
-/// changed), never `practicing/ER0000.sl2` or a backup. `previous` gives a file of the
+/// Remastered's `DRAKS0005.sl2`, Dark Souls II's `DARKSII0000.sl2` or
+/// `DS2SOFS0000.sl2`, Dark Souls III's `DS30000.sl2`, or Elden Ring's
+/// `ER0000.sl2` (Seamless Co-op's `.co2` when that's the one that changed),
+/// never `practicing/ER0000.sl2` or a backup. `previous` gives a file of the
 /// game's previous snapshot by its path, which tells which character was
 /// played. `None` on any doubt.
 pub(crate) fn location(
@@ -31,6 +33,8 @@ pub(crate) fn location(
         LocationFormat::EldenRing => (&elden_ring::MAIN_FILES, elden_ring::detect_location),
         LocationFormat::Sekiro => (&sekiro::MAIN_FILES, sekiro::detect_location),
         LocationFormat::Ds1r => (&ds1r::MAIN_FILES, ds1r::detect_location),
+        LocationFormat::Ds2 => (&ds2::MAIN_FILES, ds2::detect_location),
+        LocationFormat::Ds2Sotfs => (&ds2::SOTFS_MAIN_FILES, ds2::detect_sotfs_location),
         LocationFormat::Ds3 => (&ds3::MAIN_FILES, ds3::detect_location),
     };
     let candidates: Vec<_> = main_files
@@ -53,7 +57,7 @@ pub(crate) fn location(
 
 #[cfg(test)]
 mod tests {
-    use super::{ds1r, ds3, sekiro};
+    use super::{ds1r, ds2, ds3, sekiro};
     use crate::{
         api,
         characters::elden_ring::fake,
@@ -390,5 +394,61 @@ mod tests {
             back_up(&fixture, "ds1r", None).location.as_deref(),
             Some("Undead Burg")
         );
+    }
+
+    fn ds2_save(key: &str, characters: &[(usize, u32, u32)]) -> Vec<u8> {
+        let characters: Vec<_> = characters
+            .iter()
+            .map(|&(slot, seconds_played, place_id)| ds2::fake::Character {
+                slot,
+                seconds_played,
+                place_id,
+            })
+            .collect();
+        ds2::fake::save(key, &characters)
+    }
+
+    #[test]
+    fn new_ds2_snapshots_get_the_played_character_s_place_in_either_release() {
+        let releases = [
+            (
+                Fixture::ds2 as fn(&[u8]) -> Fixture,
+                "ds2",
+                "DARKSII0000.sl2",
+                ds2::fake::ORIGINAL,
+                [(10_040_000, "Majula"), (10_020_000, "Things Betwixt")],
+            ),
+            (
+                Fixture::ds2_sotfs,
+                "ds2-sotfs",
+                "DS2SOFS0000.sl2",
+                ds2::fake::SOTFS,
+                [(10_150_000, "Aldia's Keep"), (10_040_000, "Majula")],
+            ),
+        ];
+        for (fixture, game, main, key, [(first, first_name), (second, second_name)]) in releases {
+            let save = |seconds| ds2_save(key, &[(0, 247_627, first), (1, seconds, second)]);
+            let fixture = fixture(&save(60_000));
+            // The game's backup changes too, but isn't read.
+            let backup = fixture.save_dir.join(format!("{main}.bak"));
+            fs::write(&backup, save(60_050)).unwrap();
+            assert_eq!(
+                located(&back_up(&fixture, game, None)),
+                (Some(first_name), Some(LocationSource::Detected)),
+                "{game}"
+            );
+            fs::write(&backup, save(60_070)).unwrap();
+            assert_eq!(
+                back_up(&fixture, game, None).location.as_deref(),
+                Some(first_name),
+                "{game}: only the backup changed"
+            );
+            fs::write(fixture.save_dir.join(main), save(60_100)).unwrap();
+            assert_eq!(
+                back_up(&fixture, game, None).location.as_deref(),
+                Some(second_name),
+                "{game}: the second character was played"
+            );
+        }
     }
 }

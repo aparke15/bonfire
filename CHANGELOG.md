@@ -8,6 +8,7 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 - Detected locations for Sekiro: a new snapshot gets the area the character you're playing is in, such as "Ashina Outskirts" or "Senpou Temple, Mt. Kongo", named with the game's own text. The character is the one whose play time changed since the previous snapshot, as in Elden Ring. A location you type always wins.
 - Detected locations for Dark Souls III: a new snapshot gets the area the character you're playing is in, such as "Firelink Shrine" or "The Ringed City", named with the game's own text, including both DLCs. The character is chosen as in Elden Ring and Sekiro, and a Seamless Co-op save is read when it's the one that changed. A location you type always wins.
 - Detected locations for Dark Souls Remastered: a new snapshot gets the area the character you're playing is in, such as "Firelink Shrine" or "Darkroot Basin", named with the game's own text. A location you type always wins.
+- Detected locations for Dark Souls II and Scholar of the First Sin: a new snapshot gets the area the character you're playing is in, such as "Majula" or "Aldia's Keep", named with the game's own text. A location you type always wins.
 - Game manifests have a `locations` key that turns on detected locations, separately from `characters`, which turns on moving characters.
 
 ### Changed

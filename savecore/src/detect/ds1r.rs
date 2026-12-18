@@ -19,7 +19,7 @@ mod places;
 
 use super::{
     sl2,
-    summary::{Layout, Menu},
+    summary::{InUse, Layout, Menu},
 };
 
 /// The main save file. The game's backup (`DRAKS0005.sl2.bak`) is another
@@ -35,7 +35,7 @@ const KEY: [u8; 16] = [
     0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32, 0x10,
 ];
 const LAYOUT: Layout = Layout {
-    in_use: 0xB4,
+    in_use: InUse::Flags(0xB4),
     first: 0xC4,
     len: 0x190,
     seconds_played: 0x28,

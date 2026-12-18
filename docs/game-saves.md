@@ -40,6 +40,7 @@ Under Proton every Windows path maps into the game's prefix: `%AppData%` is `{st
 - Process: `DarkSoulsII.exe`, the same name as SotFS. The manifest hint includes the install folder (`Dark Souls II/Game/DarkSoulsII.exe`), matched against the end of the process's full path, so the two aren't mistaken for each other.
 - Sources: PCGamingWiki *Dark Souls II* (path and file name); SteamDB install folders (`Dark Souls II`, `Dark Souls II Scholar of the First Sin`).
 - Confidence: medium-high; not yet tried on a real install.
+- Locations: `"locations": "ds2"` in the manifest turns on detected locations: a new snapshot gets the area the character being played is in. Only `DARKSII0000.sl2` is read. Its entries are encrypted with this release's save key, which `savecore` embeds ([ADR 0004](adr/0004-dark-souls-save-keys-are-embedded.md)). The layout (load-menu summaries in `USER_DATA000`, with the map ID that names the area, and no known in-use flag, so a slot with a map counts as in use) is described in [`savecore/src/detect/ds2.rs`](../savecore/src/detect/ds2.rs), and the names come from the game's own text through `scripts/place-names.py`. Read from real saves ([research](research/other-games-save-location.md)); covered by tests on synthetic saves.
 
 ### Dark Souls II: Scholar of the First Sin (`ds2-sotfs`)
 
@@ -50,6 +51,7 @@ Under Proton every Windows path maps into the game's prefix: `%AppData%` is `{st
 - Process: `DarkSoulsII.exe`, matched with its install folder (`Dark Souls II Scholar of the First Sin/Game/DarkSoulsII.exe`) to tell it apart from the original release
 - Sources: PCGamingWiki *Dark Souls II: Scholar of the First Sin* (path, file name, no Steam Cloud); Hapfel1/er-save-manager (`ds2_dsr_steamid.py`: the save stores the owner as 16 lowercase hex digits, "the same string as the save folder name"; `steam64_hex` folder); Nexus Mods and Steam discussion examples such as `01100001018e7410`; Nexus Mod Manager's DS2 game mode (process name).
 - Confidence: high; confirmed on Windows in beta testing.
+- Locations: `"locations": "ds2_sotfs"` in the manifest turns on detected locations: a new snapshot gets the area the character being played is in. Only `DS2SOFS0000.sl2` is read. Its entries are encrypted with this release's own save key, which `savecore` embeds ([ADR 0004](adr/0004-dark-souls-save-keys-are-embedded.md)). The layout (load-menu summaries in `USER_DATA000`, with the map ID that names the area, and no known in-use flag, so a slot with a map counts as in use) is described in [`savecore/src/detect/ds2.rs`](../savecore/src/detect/ds2.rs), and the names come from the game's own text through `scripts/place-names.py`; both releases' map names are the same. Read from real saves ([research](research/other-games-save-location.md)); covered by tests on synthetic saves.
 
 ### Dark Souls III (`ds3`)
 

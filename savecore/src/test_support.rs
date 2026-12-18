@@ -33,6 +33,13 @@ const ER_PROTON_SAVE_SUBDIR: &str =
     "compatdata/1245620/pfx/drive_c/users/steamuser/AppData/Roaming/EldenRing";
 const ER_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"1245620\"\n  \"name\" \"ELDEN RING\"\n  \"installdir\" \"ELDEN RING\"\n}\n";
 
+const DS2_PROTON_SAVE_SUBDIR: &str =
+    "compatdata/236430/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsII";
+const DS2_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"236430\"\n  \"name\" \"Dark Souls II\"\n  \"installdir\" \"Dark Souls II\"\n}\n";
+const DS2_SOTFS_PROTON_SAVE_SUBDIR: &str =
+    "compatdata/335300/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsII";
+const DS2_SOTFS_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"335300\"\n  \"name\" \"Dark Souls II: Scholar of the First Sin\"\n  \"installdir\" \"Dark Souls II Scholar of the First Sin\"\n}\n";
+
 const DS1R_PROTON_SAVE_SUBDIR: &str =
     "compatdata/570940/pfx/drive_c/users/steamuser/Documents/NBGI/DARK SOULS REMASTERED";
 const DS1R_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"570940\"\n  \"name\" \"DARK SOULS REMASTERED\"\n  \"installdir\" \"DARK SOULS REMASTERED\"\n}\n";
@@ -208,6 +215,34 @@ impl Fixture {
             ),
             ("appmanifest_570940.acf", DS1R_APP_MANIFEST),
             ("DRAKS0005.sl2", save),
+        )
+    }
+
+    /// Dark Souls II's original release installed, with `save` as the live
+    /// `DARKSII0000.sl2` of [`STEAM_ID`].
+    pub fn ds2(save: &[u8]) -> Self {
+        Self::installed(
+            (
+                "AppData/Roaming/DarkSoulsII",
+                DS2_PROTON_SAVE_SUBDIR,
+                STEAM_ID_HEX,
+            ),
+            ("appmanifest_236430.acf", DS2_APP_MANIFEST),
+            ("DARKSII0000.sl2", save),
+        )
+    }
+
+    /// Dark Souls II: Scholar of the First Sin installed, with `save` as the
+    /// live `DS2SOFS0000.sl2` of [`STEAM_ID`].
+    pub fn ds2_sotfs(save: &[u8]) -> Self {
+        Self::installed(
+            (
+                "AppData/Roaming/DarkSoulsII",
+                DS2_SOTFS_PROTON_SAVE_SUBDIR,
+                STEAM_ID_HEX,
+            ),
+            ("appmanifest_335300.acf", DS2_SOTFS_APP_MANIFEST),
+            ("DS2SOFS0000.sl2", save),
         )
     }
 

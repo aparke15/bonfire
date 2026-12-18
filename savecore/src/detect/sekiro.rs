@@ -20,7 +20,7 @@
 
 mod places;
 
-use super::summary::{Layout, Menu};
+use super::summary::{InUse, Layout, Menu};
 use md5::{Digest, Md5};
 
 /// The main save file. The game's backup (`S0000.sl2.bak`) is another copy.
@@ -29,7 +29,7 @@ const MENU_START: usize = 0xA0_03A0;
 const MD5_LEN: usize = 0x10;
 const MENU_LEN: usize = 0x6_0000;
 const LAYOUT: Layout = Layout {
-    in_use: 0xD4,
+    in_use: InUse::Flags(0xD4),
     first: 0xE2,
     len: 0x218,
     seconds_played: 0x26,

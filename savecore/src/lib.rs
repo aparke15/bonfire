@@ -70,6 +70,10 @@ pub enum LocationFormat {
     Sekiro,
     /// Dark Souls Remastered's `DRAKS0005.sl2`.
     Ds1r,
+    /// Dark Souls II's `DARKSII0000.sl2`.
+    Ds2,
+    /// Dark Souls II: Scholar of the First Sin's `DS2SOFS0000.sl2`.
+    Ds2Sotfs,
     /// Dark Souls III's `DS30000.sl2`.
     Ds3,
 }

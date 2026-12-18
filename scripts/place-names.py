@@ -7,6 +7,7 @@ game's own text (Elden Ring's has its own script, elden-ring-graces.py).
     python scripts/place-names.py ds3 --game "<Steam>/steamapps/common/DARK SOULS III/Game" \
         --smithbox <a Smithbox checkout>
     python scripts/place-names.py ds1r --game "<Steam>/steamapps/common/DARK SOULS REMASTERED"
+    python scripts/place-names.py ds2 --game "<Steam>/steamapps/common/Dark Souls II Scholar of the First Sin/Game"
 
 Sekiro: writes savecore/src/detect/sekiro/places.rs from the English
 PlaceName text (地名.fmg in msg/engus/item.msgbnd.dcx, inside Data1.bdt),
@@ -20,6 +21,13 @@ DarkSoulsIII.exe's file version in it.
 Dark Souls Remastered: writes savecore/src/detect/ds1r/places.rs from the
 English Place_name_.fmg in msg/ENGLISH/item.msgbnd.dcx, which is loose in the
 install, and notes DarkSoulsRemastered.exe's file version in it.
+
+Dark Souls II: writes savecore/src/detect/ds2/places.rs from the English
+mapname.fmg (/menu/text/english/mapname.fmg, inside GameDataEbl.bdt), and
+notes DarkSoulsII.exe's file version in it. The archive's key ships with the
+game, as GameDataKeyCode.pem. The original release and Scholar of the First
+Sin have the same mapname.fmg, byte for byte, so one table serves both; pass
+either install.
 
 DS3's and Sekiro's archives are encrypted with keys the modding tools
 publish. This script doesn't carry them: it reads them from a checkout of Smithbox
@@ -87,17 +95,23 @@ def rsa_public_decrypt(data, key):
 
 
 def path_hash(path):
-    """The 32-bit path hash of DS3's and Sekiro's archives."""
+    """The 32-bit path hash of DS2's, DS3's and Sekiro's archives."""
     value = 0
     for char in path.lower():
         value = (value * 37 + ord(char)) & 0xFFFF_FFFF
     return value
 
 
-def archive_file(game, archive, key, path):
-    """One file from <archive>.bdt, decrypted and decompressed. DS3's and
-    Sekiro's BHD5 file headers are 40 bytes: a 32-bit path hash, the padded
-    size, the offset, the SHA and AES-key offsets, and the unpadded size."""
+def pem_key(path):
+    """The RSA public key in a `.pem` file, as DS2 ships its archives' keys."""
+    return load_pem_public_key(pathlib.Path(path).read_bytes()).public_numbers()
+
+
+def archive_file(game, archive, key, path, header_size=40):
+    """One file from <archive>.bdt, decrypted, and decompressed when it's a
+    DCX. BHD5 file headers start with a 32-bit path hash, the padded size,
+    the offset, and the SHA and AES-key offsets: 32 bytes in DS2. DS3's and
+    Sekiro's are 40 bytes, ending with the unpadded size."""
     bhd = rsa_public_decrypt((game / f"{archive}.bhd").read_bytes(), key)
     assert bhd[:4] == b"BHD5", bhd[:16]
     wanted = path_hash(path)
@@ -105,7 +119,9 @@ def archive_file(game, archive, key, path):
     for bucket in range(bucket_count):
         count, at = struct.unpack_from("<ii", bhd, buckets + bucket * 8)
         for i in range(count):
-            name_hash, padded, offset, _, aes, size = struct.unpack_from("<IiqqqQ", bhd, at + i * 40)
+            header = at + i * header_size
+            name_hash, padded, offset, _, aes = struct.unpack_from("<Iiqqq", bhd, header)
+            size = struct.unpack_from("<Q", bhd, header + 32)[0] if header_size == 40 else 0
             if name_hash != wanted:
                 continue
             with open(game / f"{archive}.bdt", "rb") as bdt:
@@ -119,7 +135,8 @@ def archive_file(game, archive, key, path):
                         decryptor = Cipher(algorithms.AES(aes_key), modes.ECB()).decryptor()
                         data[start:end] = decryptor.update(bytes(data[start:end])) + decryptor.finalize()
             # The unpadded size is 0 when the file needs no padding.
-            return dcx(bytes(data[:size] if size else data), game / "oo2core_6_win64.dll")
+            data = bytes(data[:size] if size else data)
+            return dcx(data, game / "oo2core_6_win64.dll") if data[:4] == b"DCX\0" else data
     sys.exit(f"{path} isn't in {archive}")
 
 
@@ -247,6 +264,14 @@ def ds1r(args):
     write_table(ROOT / "savecore/src/detect/ds1r/places.rs", DS1R_TEMPLATE, names, version=version)
 
 
+def ds2(args):
+    version = file_version(args.game / "DarkSoulsII.exe")
+    key = pem_key(args.game / "GameDataKeyCode.pem")
+    text = archive_file(args.game, "GameDataEbl", key, "/menu/text/english/mapname.fmg", header_size=32)
+    names = {place_id: name for place_id, name in fmg(text).items() if name.strip()}
+    write_table(ROOT / "savecore/src/detect/ds2/places.rs", DS2_TEMPLATE, names, version=version)
+
+
 def ds3(args):
     key = archive_key(needs_smithbox(args), "DarkSouls3Keys", "Data1")
     version = file_version(args.game / "DarkSoulsIII.exe")
@@ -304,6 +329,28 @@ $rows
 }
 """
 
+DS2_TEMPLATE = """\
+//! Dark Souls II place names by map ID (the u32 at `+0x46` of a profile
+//! summary, a decimal map number: 10040000 is `m10_04_00_00`), from the
+//! game's own text: every name in its English mapname.fmg, which is the same
+//! in the original release and Scholar of the First Sin. Generated by
+//! `scripts/place-names.py ds2`; rerun it rather than editing.
+//!
+//! They name areas, such as 10040000 "Majula" and 10150000 "Aldia's Keep",
+//! not bonfires. An ID the text doesn't name (a mod, or a game update) gives
+//! no name. Nothing here is copied from another save tool.
+//!
+//! Source: DarkSoulsII.exe $version, $count places.
+
+/// The name of place `id`.
+pub fn name(id: u32) -> Option<&'static str> {
+    Some(match id {
+$rows
+        _ => return None,
+    })
+}
+"""
+
 DS3_TEMPLATE = """\
 //! Dark Souls III place names by place ID (the u32 at `+0x32` of a profile
 //! summary), from the game's own text: every name in its English PlaceName
@@ -326,7 +373,7 @@ $rows
 }
 """
 
-GAMES = {"ds1r": ds1r, "ds3": ds3, "sekiro": sekiro}
+GAMES = {"ds1r": ds1r, "ds2": ds2, "ds3": ds3, "sekiro": sekiro}
 
 
 def main():

@@ -1,7 +1,7 @@
 //! The load menu's character summaries. FromSoftware's games keep them in
-//! one block of the save, the menu block: an in-use flag per slot, then a
-//! summary per slot with the character's play time and the place-name ID of
-//! where it is. The games differ in where these are (see [`Layout`]).
+//! one block of the save, the menu block: usually an in-use flag per slot,
+//! then a summary per slot with the character's play time and the place-name
+//! ID of where it is. The games differ in where these are (see [`Layout`]).
 
 /// Every game here has 10 character slots.
 pub(crate) const SLOT_COUNT: usize = 10;
@@ -9,8 +9,8 @@ pub(crate) const SLOT_COUNT: usize = 10;
 /// Where a game keeps the summaries, as offsets into its menu block's data.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Layout {
-    /// One in-use flag per slot, a byte each.
-    pub in_use: usize,
+    /// Which slots the load menu lists.
+    pub in_use: InUse,
     /// The first slot's summary.
     pub first: usize,
     /// Each summary's size; the next slot's follows.
@@ -19,6 +19,15 @@ pub(crate) struct Layout {
     pub seconds_played: usize,
     /// In a summary: the place-name ID of where the character is, a u32.
     pub place_id: usize,
+}
+
+/// How a game marks the slots in use.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum InUse {
+    /// One flag per slot, a byte each, from this offset.
+    Flags(usize),
+    /// No flag is known (Dark Souls II's): a slot with a place is in use.
+    HasPlace,
 }
 
 /// A slot's play time, which tells which character was played.
@@ -51,12 +60,17 @@ impl Layout {
         let slots = (0..SLOT_COUNT)
             .map(|index| {
                 let summary = self.first + index * self.len;
+                let place_id = u32_at(summary + self.place_id)?;
+                let in_use = match self.in_use {
+                    InUse::Flags(flags) => *data.get(flags + index)? != 0,
+                    InUse::HasPlace => place_id != 0,
+                };
                 Some(Summary {
                     play_time: PlayTime {
-                        in_use: *data.get(self.in_use + index)? != 0,
+                        in_use,
                         seconds_played: u32_at(summary + self.seconds_played)?,
                     },
-                    place_id: u32_at(summary + self.place_id)?,
+                    place_id,
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -146,7 +160,7 @@ mod tests {
     #[test]
     fn a_layout_reads_every_slot_or_nothing() {
         let layout = Layout {
-            in_use: 0,
+            in_use: InUse::Flags(0),
             first: 0x10,
             len: 0x10,
             seconds_played: 0,
@@ -154,7 +168,7 @@ mod tests {
         };
         let mut data = vec![0u8; layout.first + SLOT_COUNT * layout.len];
         for (slot, seconds) in [500u32, 173].into_iter().enumerate() {
-            data[layout.in_use + slot] = 1;
+            data[slot] = 1;
             let at = layout.first + slot * layout.len;
             data[at..at + 4].copy_from_slice(&seconds.to_le_bytes());
             data[at + 4..at + 8].copy_from_slice(&(1000 + slot as u32).to_le_bytes());

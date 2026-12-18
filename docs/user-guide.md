@@ -167,6 +167,7 @@ A location is a free-text place name on a snapshot, such as "Stormveil Castle", 
 - **Sekiro** fills in the area where the character you're playing is, such as "Ashina Outskirts" or "Senpou Temple, Mt. Kongo", named as the game names it. As in Elden Ring, the character is the one whose play time changed since the last snapshot. If Bonfire can't tell, there's no location. A location you type always wins.
 - **Dark Souls III** does the same, with areas such as "Firelink Shrine" or "The Ringed City", including both DLCs' areas.
 - **Dark Souls Remastered** does the same, with areas such as "Northern Undead Asylum" or "Darkroot Basin".
+- **Dark Souls II** and **Scholar of the First Sin** do the same, with areas such as "Majula" or "Aldia's Keep".
 
 Locations don't keep quick, auto or safety snapshots from being rotated out; the dialog says so when it applies. Labels and folders keep them.
 

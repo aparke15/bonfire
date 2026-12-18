@@ -162,10 +162,10 @@ The map ID is stored as a decimal map number: 10040000 is `m10_04_00_00`. It is 
 - The BHD5 is RSA-encrypted with `GameDataKeyCode.pem`, which ships next to it. Nothing from Smithbox is needed.
 - File headers are 32 bytes, and paths are hashed with 32-bit, ×37 hashes.
 - `bonfirename.fmg` in the same folder has 87 bonfire names, for a later "area — bonfire", as Elden Ring has.
-- I read the SotFS text for both releases. **[I]** The original release's names are probably the same.
+- Both releases' `mapname.fmg` are the same, byte for byte.
 
 Still unknown:
-- **In-use flag:** where DS2's is. The second slot has no name but has a map and play time.
+- **In-use flag:** where DS2's is. The second slot has no name but has a map and play time. Until it's found, a slot with a map counts as in use. A lead: the u16 4 bytes before each slot's name is 1 for all three characters seen and 0 for the 17 empty slots.
 - **Level:** whether the u16 at +0x4A is the level.
 
 ### Lies of P [V, partly]

@@ -17,7 +17,7 @@ mod places;
 
 use super::{
     sl2,
-    summary::{Layout, Menu},
+    summary::{InUse, Layout, Menu},
 };
 
 /// The main save file, and Seamless Co-op's copy of it. The game's backup
@@ -32,7 +32,7 @@ const KEY: [u8; 16] = [
     0xFD, 0x46, 0x4D, 0x69, 0x5E, 0x69, 0xA3, 0x9A, 0x10, 0xE3, 0x19, 0xA7, 0xAC, 0xE8, 0xB7, 0xFA,
 ];
 const LAYOUT: Layout = Layout {
-    in_use: 0x1098,
+    in_use: InUse::Flags(0x1098),
     first: 0x10A2,
     len: 0x22A,
     seconds_played: 0x26,

@@ -37,6 +37,7 @@ fn layout(format: CharacterFormat) -> &'static SaveLayout {
         CharacterFormat::EldenRing => &elden_ring::LAYOUT,
         CharacterFormat::Sekiro => &detect::sekiro::SAVE,
         CharacterFormat::Ds1r => &detect::ds1r::SAVE,
+        CharacterFormat::Ds3 => &detect::ds3::SAVE,
     }
 }
 
@@ -705,6 +706,81 @@ mod tests {
     }
 
     #[test]
+    fn moves_dark_souls_iii_characters_from_another_account_into_a_co_op_save() {
+        use crate::detect::ds3::fake::{self as ds3, Character as Ashen};
+        let fixture = Fixture::ds3();
+        let co_op = fixture.save_dir.join("DS30000.co2");
+        fs::write(&co_op, ds3::save(&[])).unwrap();
+        // A friend's save, imported as a snapshot by backing it up in place.
+        let friend = ds3::account_save(
+            FRIEND,
+            &[Ashen {
+                slot: 4,
+                seconds_played: 3_725,
+                place_id: 4005,
+                name: "Guest",
+                level: 88,
+            }],
+        );
+        fs::write(fixture.save_file(), &friend).unwrap();
+        let ctx = fixture.ctx();
+        let list = CharactersRequest {
+            game_slug: "ds3".into(),
+            ..Default::default()
+        };
+        let listed = api::list_characters(&ctx, &list).unwrap();
+        assert_eq!(listed.file, "DS30000.sl2");
+        let mut files = listed.files.clone();
+        files.sort();
+        assert_eq!(files, ["DS30000.co2", "DS30000.sl2"]);
+        assert_eq!(listed.steam_id64, Some(FRIEND.to_string()));
+        assert_eq!(listed.slots[4].label(), "Guest, level 88");
+        let snapshot = api::backup_game(
+            &ctx,
+            &BackupRequest {
+                game_slug: "ds3".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .snapshot_id
+        .unwrap();
+        fs::write(fixture.save_file(), ds3::save(&[])).unwrap();
+
+        let result = api::copy_character(
+            &ctx,
+            &CopyCharacterRequest {
+                game_slug: "ds3".into(),
+                from_snapshot: Some(snapshot),
+                from_slot: 5,
+                to_file: Some("DS30000.co2".into()),
+                to_slot: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(result.file, "DS30000.co2");
+        assert_eq!(
+            result.steam_id_changed,
+            Some((FRIEND.to_string(), ME.to_string()))
+        );
+        let now = api::list_characters(
+            &ctx,
+            &CharactersRequest {
+                file: Some("DS30000.co2".into()),
+                ..list
+            },
+        )
+        .unwrap();
+        assert_eq!(now.steam_id64, Some(ME.to_string()));
+        assert!(now.slots[0].active && now.slots[0].checksum_ok);
+        assert_eq!(now.slots[0].label(), "Guest, level 88");
+        let id = &ds3::slot(&fs::read(&co_op).unwrap(), 0)[ds3::ID_IN_SLOT..][..8];
+        assert_eq!(id, ME.to_le_bytes());
+        assert_eq!(fs::read(fixture.save_file()).unwrap(), ds3::save(&[]));
+    }
+
+    #[test]
     fn refused_while_running_or_for_unsupported_games() {
         let fixture = Fixture::elden_ring(&fake::save(
             ME,
@@ -737,11 +813,11 @@ mod tests {
             .is_err()
         );
 
-        let ds3 = Fixture::ds3();
+        let ds2 = Fixture::ds2(b"a save");
         let error = api::list_characters(
-            &ds3.ctx(),
+            &ds2.ctx(),
             &CharactersRequest {
-                game_slug: "ds3".into(),
+                game_slug: "ds2".into(),
                 ..Default::default()
             },
         )

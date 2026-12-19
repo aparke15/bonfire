@@ -15,6 +15,7 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 - Game manifests have a `locations` key that turns on detected locations, separately from `characters`, which turns on moving characters.
 - Moving characters for Sekiro: the **Characters** tab, a snapshot's **Copy a character from this…**, and `savectl characters sekiro` / `copy-character sekiro` copy a character from the live save or any snapshot into a slot of the live save, as for Elden Ring. A character from another Steam account's save gets the live save's account ID. Sekiro's characters have no names or levels, so they're listed by place and play time. Only `S0000.sl2` is changed, not the game's `.bak`.
 - Moving characters for Dark Souls Remastered, in the same places (`savectl characters ds1r`). Characters are listed by name and level. The save doesn't record the Steam account, so a character from another account's save is copied as it is. Only `DRAKS0005.sl2` is changed.
+- Moving characters for Dark Souls III, in the same places (`savectl characters ds3`), including Seamless Co-op's `DS30000.co2`. Characters are listed by name and level. A character from another Steam account's save gets the live save's account ID: its slot is decrypted, the ID replaced, and the slot encrypted again.
 
 ### Changed
 - `savectl characters --json` gives `steam_id64` as `null` for a save that doesn't record the account (Dark Souls Remastered's), and the plain output leaves the account out.

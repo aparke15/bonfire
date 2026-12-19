@@ -99,6 +99,7 @@
       "DS3*.co2",
       "DS3*.co2.bak"
     ],
+    "characters": "ds3",
     "locations": "ds3",
     "notes": "The per-account folder is the SteamID64 in 16 hex digits. No Steam Cloud."
   },

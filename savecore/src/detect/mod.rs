@@ -4,7 +4,7 @@
 
 pub(crate) mod ds1r;
 mod ds2;
-mod ds3;
+pub(crate) mod ds3;
 pub(crate) mod sekiro;
 pub(crate) mod sl2;
 pub(crate) mod summary;
@@ -247,6 +247,7 @@ mod tests {
                 slot,
                 seconds_played,
                 place_id,
+                ..Default::default()
             })
             .collect();
         ds3::fake::save(&characters)

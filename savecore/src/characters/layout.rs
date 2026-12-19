@@ -12,7 +12,8 @@
 //! A game that records the account in the menu block also records it in
 //! each slot's data, at a place that depends on the character: a character
 //! moved to another account's save gets the new ID, or the game won't load
-//! it. Dark Souls Remastered records no account in the save.
+//! it. In an encrypted save, the slot's entries are decrypted for that and
+//! encrypted again. Dark Souls Remastered records no account in the save.
 
 use crate::detect::{
     sl2,
@@ -376,14 +377,7 @@ impl SaveLayout {
                 ))
             }
             Container::Encrypted(encrypted) => {
-                if steam_id_changed.is_some() {
-                    bail!(
-                        "moving characters between accounts isn't supported for {} yet",
-                        self.what
-                    );
-                }
-                // Nothing in the data changes, so the entries move whole,
-                // still encrypted, with their own MD5s.
+                let mut occurrences = 0;
                 let writes = encrypted
                     .entries(from)
                     .zip(encrypted.entries(to))
@@ -392,15 +386,35 @@ impl SaveLayout {
                             sl2::entry(source, from_entry).ok_or_else(|| self.not_this_save())?;
                         let range = sl2::entry_range(target, to_entry)
                             .ok_or_else(|| self.not_this_save())?;
+                        let entry = match steam_id_changed {
+                            // Nothing in the data changes, so the entry moves
+                            // whole, still encrypted, with its own MD5.
+                            None => entry.to_vec(),
+                            // The entry is encrypted again with its own IV,
+                            // so only the ID changes.
+                            Some((old, new)) => {
+                                let (mut data, iv) = sl2::decrypt(entry, &encrypted.key)
+                                    .zip(sl2::iv(entry))
+                                    .with_context(|| {
+                                        format!(
+                                            "slot {} of the source save doesn't decrypt (the save is damaged)",
+                                            from + 1
+                                        )
+                                    })?;
+                                occurrences +=
+                                    replace_all(&mut data, &old.to_le_bytes(), &new.to_le_bytes());
+                                sl2::seal(&data, &encrypted.key, &iv)
+                            }
+                        };
                         ensure!(
                             entry.len() == range.len(),
                             "slot {} of the source save isn't the size of your save's slots",
                             from + 1
                         );
-                        Ok((range, entry.to_vec()))
+                        Ok((range, entry))
                     })
                     .collect::<anyhow::Result<_>>()?;
-                Ok((writes, 0))
+                Ok((writes, occurrences))
             }
         }
     }

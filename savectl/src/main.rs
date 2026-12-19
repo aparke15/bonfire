@@ -163,7 +163,7 @@ enum Cmd {
         location: Option<String>,
     },
     /// List the character slots of the live save or a snapshot (Elden Ring,
-    /// Sekiro, Dark Souls Remastered).
+    /// Sekiro, Dark Souls Remastered, Dark Souls III).
     Characters {
         game_slug: String,
         /// Read this snapshot instead of the live save.

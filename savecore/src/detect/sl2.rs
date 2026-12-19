@@ -129,6 +129,25 @@ pub(crate) mod fake {
         container(&all)
     }
 
+    /// The entries of `after` that differ from `before`'s. Nothing else may
+    /// differ: not the size, the headers, or anything between entries.
+    pub fn changed_entries(before: &[u8], after: &[u8]) -> Vec<usize> {
+        assert_eq!(before.len(), after.len(), "the size changed");
+        let count = u32::from_le_bytes(read(before, 0x0C).unwrap()) as usize;
+        let ranges: Vec<_> = (0..count)
+            .map(|index| entry_range(before, index).unwrap())
+            .collect();
+        for (at, (was, is)) in before.iter().zip(after).enumerate() {
+            assert!(
+                was == is || ranges.iter().any(|range| range.contains(&at)),
+                "{at:#x}, outside the entries, changed"
+            );
+        }
+        (0..count)
+            .filter(|&index| before[ranges[index].clone()] != after[ranges[index].clone()])
+            .collect()
+    }
+
     /// A BND4 container of `entries`, with the games' 0x20-byte entry
     /// headers.
     pub fn container(entries: &[&[u8]]) -> Vec<u8> {

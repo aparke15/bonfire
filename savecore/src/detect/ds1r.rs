@@ -357,14 +357,7 @@ mod tests {
         assert_eq!(menu(&target), expected);
         assert_eq!(sl2::iv(entry(&target, 10)), sl2::iv(entry(&original, 10)));
         // Nothing else changes: the other slots, the container's headers.
-        assert_eq!(target.len(), original.len());
-        let changed = [5, 10].map(|index| sl2::entry_range(&original, index).unwrap());
-        for (at, (was, is)) in original.iter().zip(&target).enumerate() {
-            assert!(
-                was == is || changed.iter().any(|range| range.contains(&at)),
-                "{at:#x} changed"
-            );
-        }
+        assert_eq!(sl2::fake::changed_entries(&original, &target), [5, 10]);
     }
 
     #[test]

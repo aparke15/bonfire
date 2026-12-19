@@ -118,15 +118,22 @@ pub(crate) mod fake {
         seal(data, key, &[0x5A; IV_LEN])
     }
 
-    /// A save of `entries` entries, all encrypted with `key`: entry `menu`
-    /// holds `data` (starting with its length field), and the others are
-    /// empty.
-    pub fn save(entries: usize, menu: usize, data: &[u8], key: &[u8; 16]) -> Vec<u8> {
-        let menu_entry = encrypt(data, key);
-        let empty = encrypt(&[0; 4], key);
-        let mut all = vec![&empty[..]; entries];
-        all[menu] = &menu_entry;
-        container(&all)
+    /// `save` with entry `index`'s data edited by `edit`, and encrypted
+    /// again with `key` and the entry's own IV.
+    pub fn edit_entry(
+        save: &[u8],
+        index: usize,
+        key: &[u8; 16],
+        edit: impl FnOnce(&mut Vec<u8>),
+    ) -> Vec<u8> {
+        let count = u32::from_le_bytes(read(save, 0x0C).unwrap()) as usize;
+        let mut entries: Vec<_> = (0..count)
+            .map(|index| entry(save, index).unwrap().to_vec())
+            .collect();
+        let mut data = decrypt(&entries[index], key).unwrap();
+        edit(&mut data);
+        entries[index] = seal(&data, key, &iv(&entries[index]).unwrap());
+        container(&entries.iter().map(Vec::as_slice).collect::<Vec<_>>())
     }
 
     /// The entries of `after` that differ from `before`'s. Nothing else may

@@ -26,8 +26,8 @@ pub(crate) struct Layout {
 pub(crate) enum InUse {
     /// One flag per slot, a byte each, from this offset.
     Flags(usize),
-    /// No flag is known (Dark Souls II's): a slot with a place is in use.
-    HasPlace,
+    /// A flag in each summary, a u16 at this offset: Dark Souls II's.
+    InSummary(usize),
 }
 
 /// A slot's play time, which tells which character was played.
@@ -57,13 +57,14 @@ impl Layout {
     /// to hold them.
     pub fn read(&self, data: &[u8]) -> Option<Menu> {
         let u32_at = |at: usize| Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
+        let u16_at = |at: usize| Some(u16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?));
         let slots = (0..SLOT_COUNT)
             .map(|index| {
                 let summary = self.first + index * self.len;
                 let place_id = u32_at(summary + self.place_id)?;
                 let in_use = match self.in_use {
                     InUse::Flags(flags) => *data.get(flags + index)? != 0,
-                    InUse::HasPlace => place_id != 0,
+                    InUse::InSummary(flag) => u16_at(summary + flag)? != 0,
                 };
                 Some(Summary {
                     play_time: PlayTime {

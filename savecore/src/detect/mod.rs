@@ -3,7 +3,7 @@
 //! one unless the player typed a location (see `take`).
 
 pub(crate) mod ds1r;
-mod ds2;
+pub(crate) mod ds2;
 pub(crate) mod ds3;
 pub(crate) mod sekiro;
 pub(crate) mod sl2;
@@ -405,6 +405,7 @@ mod tests {
                 slot,
                 seconds_played,
                 place_id,
+                ..Default::default()
             })
             .collect();
         ds2::fake::save(key, &characters)

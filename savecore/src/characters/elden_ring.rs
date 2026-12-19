@@ -24,7 +24,7 @@
 
 mod places;
 
-use super::layout::{self, Container, Plain, SaveLayout, md5, u32_at};
+use super::layout::{self, Container, Level, Plain, SaveLayout, md5, u32_at};
 use crate::detect::summary::{self, InUse, PlayTime};
 use std::{fmt, ops::Range};
 
@@ -58,8 +58,8 @@ pub(crate) const LAYOUT: SaveLayout = SaveLayout {
         seconds_played: SECONDS_PLAYED_OFFSET,
         place_id: PLACE_ID_OFFSET,
     },
-    names: true,
-    level: Some(LEVEL_OFFSET),
+    name: Some(0),
+    level: Some(Level::U32(LEVEL_OFFSET)),
     place: summary_place,
 };
 /// The smallest file that holds every part above.

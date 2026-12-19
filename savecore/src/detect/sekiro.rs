@@ -47,7 +47,7 @@ pub(crate) const SAVE: SaveLayout = SaveLayout {
     }),
     steam_id: Some(0x24),
     summaries: LAYOUT,
-    names: false,
+    name: None,
     level: None,
     place: |summary| places::name(u32_at(summary, LAYOUT.place_id)),
 };

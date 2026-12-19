@@ -47,6 +47,7 @@
       "DARKSII*.sl2",
       "DARKSII*.sl2.bak"
     ],
+    "characters": "ds2",
     "locations": "ds2",
     "notes": "The original release. Shares its save folder and executable name with Scholar of the First Sin; the file names and install folder tell them apart."
   },
@@ -73,6 +74,7 @@
       "DS2SOFS*.co2",
       "DS2SOFS*.co2.bak"
     ],
+    "characters": "ds2_sotfs",
     "locations": "ds2_sotfs",
     "notes": "The per-account folder is the SteamID64 in 16 hex digits. No Steam Cloud."
   },

@@ -1,19 +1,20 @@
 //! Moving characters between saves of FromSoftware's games, which keep them
 //! alike. A save is a BND4 container of fixed-size entries: the 10 character
-//! slots, then the menu block, then more entries, left alone. The menu
-//! block's data holds the in-use flags and load-menu summaries of the slots
-//! (see [`summary::Layout`]), and in some games the account's SteamID64.
-//! Every entry has an MD5, and the game rejects a file whose MD5s don't
-//! match.
+//! slots (one entry each, or two in Dark Souls II), the menu block, and more
+//! entries, left alone. The menu block's data holds the in-use flags and
+//! load-menu summaries of the slots (see [`summary::Layout`]), and in some
+//! games the account's SteamID64. Every entry has an MD5, and the game
+//! rejects a file whose MD5s don't match.
 //!
 //! The entries are stored plain at fixed offsets ([`Plain`]: Elden Ring,
 //! Sekiro) or encrypted ([`Encrypted`]: the Dark Souls games).
 //!
-//! A game that records the account in the menu block also records it in
-//! each slot's data, at a place that depends on the character: a character
-//! moved to another account's save gets the new ID, or the game won't load
-//! it. In an encrypted save, the slot's entries are decrypted for that and
-//! encrypted again. Dark Souls Remastered records no account in the save.
+//! A game that records the account's SteamID64 in the menu block also
+//! records it in each slot's data, at a place that depends on the
+//! character: a character moved to another account's save gets the new ID,
+//! or the game won't load it. In an encrypted save, the slot's entries are
+//! decrypted for that and encrypted again. Dark Souls Remastered and Dark
+//! Souls II record no account in a slot's data.
 
 use crate::detect::{
     sl2,
@@ -41,13 +42,20 @@ pub(crate) struct SaveLayout {
     pub steam_id: Option<usize>,
     /// In the menu block's data: the in-use flags and the summaries.
     pub summaries: summary::Layout,
-    /// Whether a summary starts with the character's name.
-    pub names: bool,
-    /// In a summary: the character's level, a u32, when the load menu
-    /// shows one.
-    pub level: Option<usize>,
+    /// In a summary: the character's name, 16 UTF-16 code units at most,
+    /// when the load menu shows one.
+    pub name: Option<usize>,
+    /// In a summary: the character's level, when the load menu shows one.
+    pub level: Option<Level>,
     /// The name of the place a summary says the character is, if known.
     pub place: fn(&[u8]) -> Option<&'static str>,
+}
+
+/// Where a summary keeps the level, and how wide it is.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Level {
+    U16(usize),
+    U32(usize),
 }
 
 /// How a save stores its entries.
@@ -171,6 +179,16 @@ impl Plain {
     }
 }
 
+impl Level {
+    /// The level in `summary`.
+    fn read(self, summary: &[u8]) -> u32 {
+        match self {
+            Level::U16(at) => u16::from_le_bytes([summary[at], summary[at + 1]]).into(),
+            Level::U32(at) => u32_at(summary, at),
+        }
+    }
+}
+
 impl Encrypted {
     /// Slot `index`'s entries.
     fn entries(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
@@ -251,8 +269,8 @@ impl SaveLayout {
                 Ok(Slot {
                     index,
                     active,
-                    name: self.names.then(|| name(bytes)).flatten(),
-                    level: self.level.map(|at| u32_at(bytes, at)),
+                    name: self.name.and_then(|at| name(&bytes[at..])),
+                    level: self.level.map(|level| level.read(bytes)),
                     seconds_played: summary.play_time.seconds_played,
                     place: active.then(|| (self.place)(bytes)).flatten(),
                     checksum_ok: false,
@@ -333,7 +351,7 @@ impl SaveLayout {
             );
         }
         menu[self.summary(to)].copy_from_slice(&source_menu[self.summary(from)]);
-        // Where a slot with a place is in use, the summary brings that along.
+        // A flag in the summary comes along with it.
         if let InUse::Flags(flags) = self.summaries.in_use {
             menu[flags + to] = 1;
         }

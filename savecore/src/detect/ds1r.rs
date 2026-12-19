@@ -24,7 +24,7 @@
 mod places;
 
 use super::summary::{InUse, Layout, Menu};
-use crate::characters::layout::{Container, Encrypted, SaveLayout, u32_at};
+use crate::characters::layout::{Container, Encrypted, Level, SaveLayout, u32_at};
 
 /// The main save file. The game's backup (`DRAKS0005.sl2.bak`) is another
 /// copy.
@@ -58,8 +58,8 @@ pub(crate) const SAVE: SaveLayout = SaveLayout {
     }),
     steam_id: None,
     summaries: LAYOUT,
-    names: true,
-    level: Some(0x24),
+    name: Some(0),
+    level: Some(Level::U32(0x24)),
     place: |summary| places::name(u32_at(summary, LAYOUT.place_id)),
 };
 

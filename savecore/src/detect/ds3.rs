@@ -26,7 +26,7 @@
 mod places;
 
 use super::summary::{InUse, Layout, Menu};
-use crate::characters::layout::{Container, Encrypted, SaveLayout, u32_at};
+use crate::characters::layout::{Container, Encrypted, Level, SaveLayout, u32_at};
 
 /// The main save file, and Seamless Co-op's copy of it. The game's backup
 /// (`DS30000.sl2.bak`) is another copy.
@@ -58,8 +58,8 @@ pub(crate) const SAVE: SaveLayout = SaveLayout {
     }),
     steam_id: Some(0x8),
     summaries: LAYOUT,
-    names: true,
-    level: Some(0x22),
+    name: Some(0),
+    level: Some(Level::U32(0x22)),
     place: |summary| places::name(u32_at(summary, LAYOUT.place_id)),
 };
 
@@ -184,14 +184,7 @@ pub(crate) mod fake {
     /// `save` with slot `slot`'s data edited by `edit`, and encrypted again
     /// with its own IV.
     pub fn edit_slot(save: &[u8], slot: usize, edit: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
-        let mut entries: Vec<_> = (0..12)
-            .map(|index| sl2::entry(save, index).unwrap().to_vec())
-            .collect();
-        let mut data = self::slot(save, slot);
-        edit(&mut data);
-        let iv = sl2::iv(&entries[slot]).unwrap();
-        entries[slot] = sl2::seal(&data, &key(), &iv);
-        sl2::fake::container(&entries.iter().map(Vec::as_slice).collect::<Vec<_>>())
+        sl2::fake::edit_entry(save, slot, &key(), edit)
     }
 }
 

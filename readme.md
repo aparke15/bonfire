@@ -152,7 +152,7 @@ cargo run -p savectl -- location rename elden-ring "Altus Plateau" "Altus"   # i
 cargo run -p savectl -- list-snapshots elden-ring --location "Altus Plateau"
 ```
 
-Move characters between saves (Elden Ring, Sekiro, Dark Souls Remastered and Dark Souls III; the game must be closed, and the live save is kept as a safety snapshot first):
+Move characters between saves (Elden Ring, Sekiro, Dark Souls Remastered, Dark Souls II, Scholar of the First Sin and Dark Souls III; the game must be closed, and the live save is kept as a safety snapshot first):
 
 ```sh
 cargo run -p savectl -- characters elden-ring                                  # slots of the live save
@@ -161,7 +161,7 @@ cargo run -p savectl -- copy-character elden-ring --from-slot 1 --to-slot 3     
 cargo run -p savectl -- copy-character elden-ring --from-snapshot elden-ring/<timestamp> --from-slot 2 --to-slot 2 --replace
 ```
 
-A character from another Steam account's save gets the live save's account ID (Dark Souls Remastered's save records none, so its characters are copied as they are). Seamless Co-op files: `--file` / `--from-file` / `--to-file ER0000.co2` (`DS30000.co2` in Dark Souls III). For the other games, use `sekiro`, `ds1r` or `ds3` instead of `elden-ring`. The format notes are in [`savecore/src/characters/layout.rs`](savecore/src/characters/layout.rs), [`elden_ring.rs`](savecore/src/characters/elden_ring.rs), [`detect/sekiro.rs`](savecore/src/detect/sekiro.rs), [`detect/ds1r.rs`](savecore/src/detect/ds1r.rs) and [`detect/ds3.rs`](savecore/src/detect/ds3.rs).
+A character from another Steam account's save gets the live save's account ID (Dark Souls Remastered's and Dark Souls II's characters record none, so they're copied as they are). Seamless Co-op files: `--file` / `--from-file` / `--to-file ER0000.co2` (`DS30000.co2` in Dark Souls III). For the other games, use `sekiro`, `ds1r`, `ds2`, `ds2-sotfs` or `ds3` instead of `elden-ring`. The format notes are in [`savecore/src/characters/layout.rs`](savecore/src/characters/layout.rs), [`elden_ring.rs`](savecore/src/characters/elden_ring.rs), [`detect/sekiro.rs`](savecore/src/detect/sekiro.rs), [`detect/ds1r.rs`](savecore/src/detect/ds1r.rs), [`detect/ds2.rs`](savecore/src/detect/ds2.rs) and [`detect/ds3.rs`](savecore/src/detect/ds3.rs).
 
 Delete a snapshot to the trash, and get it back (trash older than `[retention] trash_days` is emptied by retention):
 

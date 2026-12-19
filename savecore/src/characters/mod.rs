@@ -37,6 +37,8 @@ fn layout(format: CharacterFormat) -> &'static SaveLayout {
         CharacterFormat::EldenRing => &elden_ring::LAYOUT,
         CharacterFormat::Sekiro => &detect::sekiro::SAVE,
         CharacterFormat::Ds1r => &detect::ds1r::SAVE,
+        CharacterFormat::Ds2 => &detect::ds2::SAVE,
+        CharacterFormat::Ds2Sotfs => &detect::ds2::SOTFS_SAVE,
         CharacterFormat::Ds3 => &detect::ds3::SAVE,
     }
 }
@@ -706,6 +708,68 @@ mod tests {
     }
 
     #[test]
+    fn moves_dark_souls_ii_characters_in_either_release() {
+        use crate::detect::ds2::fake::{self as ds2, Character as Bearer};
+        let releases = [
+            (
+                Fixture::ds2 as fn(&[u8]) -> Fixture,
+                "ds2",
+                "DARKSII0000.sl2",
+                ds2::ORIGINAL,
+            ),
+            (
+                Fixture::ds2_sotfs,
+                "ds2-sotfs",
+                "DS2SOFS0000.sl2",
+                ds2::SOTFS,
+            ),
+        ];
+        for (fixture, game, main, key) in releases {
+            let fixture = fixture(&ds2::save(
+                key,
+                &[Bearer {
+                    slot: 0,
+                    seconds_played: 3_725,
+                    place_id: 10_040_000,
+                    name: "Bearer",
+                    level: 12,
+                }],
+            ));
+            // The game's backup copy, which Bonfire leaves alone.
+            let backup = fixture.save_dir.join(format!("{main}.bak"));
+            fs::write(&backup, ds2::save(key, &[])).unwrap();
+            let ctx = fixture.ctx();
+            let list = CharactersRequest {
+                game_slug: game.into(),
+                ..Default::default()
+            };
+            let listed = api::list_characters(&ctx, &list).unwrap();
+            assert_eq!(listed.files, [main], "{game}");
+            assert_eq!(listed.steam_id64, None);
+            assert_eq!(listed.slots[0].label(), "Bearer, level 12");
+            assert_eq!(listed.slots[0].place.as_deref(), Some("Majula"));
+
+            let request = CopyCharacterRequest {
+                game_slug: game.into(),
+                from_slot: 1,
+                to_slot: 3,
+                ..Default::default()
+            };
+            let running = fixture.ctx_running("DarkSoulsII.exe");
+            let error = api::copy_character(&running, &request).unwrap_err();
+            assert!(format!("{error:#}").contains("close the game"), "{error:#}");
+            let result = api::copy_character(&ctx, &request).unwrap();
+            assert_eq!(result.file, main);
+            assert_eq!(result.name.as_deref(), Some("Bearer"));
+            assert!(result.safety_backup.is_some());
+            let now = api::list_characters(&ctx, &list).unwrap();
+            assert!(now.slots[2].active && now.slots[2].checksum_ok);
+            assert_eq!(now.slots[2].label(), "Bearer, level 12");
+            assert_eq!(fs::read(&backup).unwrap(), ds2::save(key, &[]));
+        }
+    }
+
+    #[test]
     fn moves_dark_souls_iii_characters_from_another_account_into_a_co_op_save() {
         use crate::detect::ds3::fake::{self as ds3, Character as Ashen};
         let fixture = Fixture::ds3();
@@ -813,11 +877,10 @@ mod tests {
             .is_err()
         );
 
-        let ds2 = Fixture::ds2(b"a save");
         let error = api::list_characters(
-            &ds2.ctx(),
+            &fixture.ctx(),
             &CharactersRequest {
-                game_slug: "ds2".into(),
+                game_slug: "lies-of-p".into(),
                 ..Default::default()
             },
         )

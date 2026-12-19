@@ -4,6 +4,10 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.1.0-beta.4] - 2026-12-19
+
+Instant quitout, detected locations and moving characters for Sekiro and the Dark Souls games, and Elden Ring locations that cover the whole map and name the last rested Site of Grace.
+
 ### Added
 - Instant quitout: a hotkey sends the game straight to the title screen. Bonfire sets the game's own quit request in its memory, and only while a character is loaded. It works in Dark Souls Remastered, Dark Souls II, Scholar of the First Sin, Dark Souls III, Sekiro and Elden Ring, on Windows and on Linux through Proton. The key is set under **Settings → Practice & hotkeys** and is unbound by default. A game running with Easy Anti-Cheat is refused. On Linux, where `kernel.yama.ptrace_scope` usually refuses access, the error says how to allow it.
 - **Quickload quits out first** (off by default): in game, quickload quits to the title screen, waits until the game has finished writing its save, then loads. If the quitout fails, nothing is loaded.

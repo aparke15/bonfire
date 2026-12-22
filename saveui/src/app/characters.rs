@@ -1,24 +1,100 @@
 //! The Characters tab: copy a character into a slot of the live save.
 
 use super::{
-    GameTab, SaveUiApp,
+    CharactersTab, GameTab, SaveUiApp,
     format::{kind_name, when},
 };
 use crate::{jobs::Job, theme};
 use eframe::egui::{self, RichText};
-use savecore::types::{CopyCharacterRequest, DetectGame};
+use savecore::types::{CharactersResult, CopyCharacterRequest, DetectGame, SnapshotSummary};
+
+/// What the source picker calls the live save.
+const LIVE_SOURCE: &str = "Your save (live)";
+
+/// One read of character slots for the tab: the live save's main file
+/// (`live`), or the source's `file` of `snapshot`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CharacterRead {
+    pub live: bool,
+    pub snapshot: Option<String>,
+    pub file: Option<String>,
+}
+
+impl CharactersTab {
+    /// Whether the source is the live save's main file, which the live
+    /// side shows too: one read of it then fills both sides.
+    fn source_is_live(&self) -> bool {
+        self.source.is_none() && self.source_file.is_none()
+    }
+
+    /// Starts reading the live side (`live`) and the source side
+    /// (`source`): clears what the reads will replace, and returns them.
+    /// Reading either side reads both when the source is the live save's
+    /// main file, so the two always show the same reading.
+    pub(super) fn start_reads(&mut self, live: bool, source: bool) -> Vec<CharacterRead> {
+        let shared = self.source_is_live();
+        let read_live = live || (source && shared);
+        let read_source = source && !shared;
+        let mut reads = Vec::new();
+        if read_live {
+            self.live_slots = None;
+            reads.push(CharacterRead {
+                live: true,
+                snapshot: None,
+                file: None,
+            });
+        }
+        if read_source || (read_live && shared) {
+            self.source_slots = None;
+            self.from = None;
+        }
+        if read_source {
+            reads.push(CharacterRead {
+                live: false,
+                snapshot: self.source.clone(),
+                file: self.source_file.clone(),
+            });
+        }
+        reads
+    }
+
+    /// Takes a finished read; one the tab no longer asks for is dropped.
+    pub(super) fn finish_read(
+        &mut self,
+        live: bool,
+        snapshot: Option<String>,
+        result: Result<CharactersResult, String>,
+    ) {
+        if live {
+            if self.source_is_live() {
+                self.source_slots = Some(result.clone());
+            }
+            self.live_slots = Some(result);
+        } else if snapshot == self.source {
+            self.source_slots = Some(result);
+        }
+    }
+}
+
+/// What the source picker calls `snapshot`.
+fn snapshot_name(snapshot: &SnapshotSummary) -> String {
+    let mut text = format!("{}  {}", when(snapshot), kind_name(snapshot));
+    if let Some(label) = &snapshot.label {
+        text.push_str(&format!("  “{label}”"));
+    }
+    text
+}
 
 impl SaveUiApp {
     /// Opens Characters with snapshot `id` as the source.
     pub(super) fn copy_character_from(&mut self, id: String) {
         self.tab = GameTab::Characters;
         self.characters.from = None;
-        self.load_characters(true);
         if self.characters.source.as_deref() != Some(&id) {
             self.characters.source = Some(id);
             self.characters.source_file = None;
         }
-        self.load_characters(false);
+        self.load_characters(true, true);
     }
 
     pub(super) fn characters_view(&mut self, ui: &mut egui::Ui, game: &DetectGame) {
@@ -38,22 +114,15 @@ impl SaveUiApp {
             .unwrap()
             .running
             .contains(&game.slug);
-        let snapshots = self.snapshots.clone();
         let mut source = self.characters.source.clone();
         let mut source_file = self.characters.source_file.clone();
-        let source_name = |id: &Option<String>| match id {
-            None => "Your save (live)".to_string(),
-            Some(id) => snapshots
+        let selected_source = match &source {
+            None => LIVE_SOURCE.to_string(),
+            Some(id) => self
+                .snapshots
                 .iter()
                 .find(|snapshot| &snapshot.id == id)
-                .map(|snapshot| {
-                    let mut text = format!("{}  {}", when(snapshot), kind_name(snapshot));
-                    if let Some(label) = &snapshot.label {
-                        text.push_str(&format!("  “{label}”"));
-                    }
-                    text
-                })
-                .unwrap_or_else(|| id.clone()),
+                .map_or_else(|| id.clone(), snapshot_name),
         };
         let mut from = self.characters.from;
         let mut to = self.characters.to;
@@ -62,13 +131,12 @@ impl SaveUiApp {
             ui.strong("Copy from");
             egui::ComboBox::from_id_salt("character_source")
                 .width(320.0)
-                .selected_text(source_name(&source))
+                .selected_text(selected_source)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut source, None, source_name(&None));
-                    for snapshot in &snapshots {
+                    ui.selectable_value(&mut source, None, LIVE_SOURCE);
+                    for snapshot in &self.snapshots {
                         let id = Some(snapshot.id.clone());
-                        let text = source_name(&id);
-                        ui.selectable_value(&mut source, id, text);
+                        ui.selectable_value(&mut source, id, snapshot_name(snapshot));
                     }
                 });
             match &self.characters.source_slots {
@@ -151,10 +219,10 @@ impl SaveUiApp {
         if source != self.characters.source {
             self.characters.source = source;
             self.characters.source_file = None;
-            self.load_characters(false);
+            self.load_characters(false, true);
         } else if source_file != self.characters.source_file {
             self.characters.source_file = source_file;
-            self.load_characters(false);
+            self.load_characters(false, true);
         }
 
         ui.separator();
@@ -219,5 +287,131 @@ impl SaveUiApp {
                 replace: occupant.is_some() && self.characters.replace,
             }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SNAPSHOT: &str = "elden-ring/20000101T000000.000Z";
+
+    fn live_read() -> CharacterRead {
+        CharacterRead {
+            live: true,
+            snapshot: None,
+            file: None,
+        }
+    }
+
+    /// A read of `file` at `location`.
+    fn slots(location: &str, file: &str) -> Result<CharactersResult, String> {
+        Ok(CharactersResult {
+            game_slug: "elden-ring".into(),
+            snapshot: None,
+            location: location.into(),
+            files: vec!["ER0000.co2".into(), "ER0000.sl2".into()],
+            file: file.into(),
+            steam_id64: None,
+            slots: Vec::new(),
+        })
+    }
+
+    /// Where a side's slots were read, and from which file.
+    fn shown(side: &Option<Result<CharactersResult, String>>) -> Option<(&str, &str)> {
+        let result = side.as_ref()?.as_ref().ok()?;
+        Some((result.location.as_str(), result.file.as_str()))
+    }
+
+    #[test]
+    fn one_read_of_the_live_save_fills_both_sides() {
+        let mut tab = CharactersTab::default();
+        // Opening the tab, copying within the live save, and picking the
+        // live save as the source each read it once, for both sides.
+        for (n, (live, source)) in [(true, true), (true, false), (false, true)]
+            .into_iter()
+            .enumerate()
+        {
+            tab.from = Some(1);
+            assert_eq!(tab.start_reads(live, source), [live_read()]);
+            assert!(tab.live_slots.is_none() && tab.source_slots.is_none());
+            assert_eq!(tab.from, None);
+            let location = format!("save, read {n}");
+            tab.finish_read(true, None, slots(&location, "ER0000.sl2"));
+            assert_eq!(shown(&tab.live_slots), Some((&*location, "ER0000.sl2")));
+            assert_eq!(shown(&tab.source_slots), shown(&tab.live_slots));
+        }
+        // Nothing asked for: nothing read, nothing cleared.
+        assert_eq!(tab.start_reads(false, false), []);
+        assert!(tab.live_slots.is_some() && tab.source_slots.is_some());
+    }
+
+    #[test]
+    fn a_snapshot_source_is_read_on_its_own_and_switching_back_rereads_the_save() {
+        let mut tab = CharactersTab::default();
+        tab.start_reads(true, true);
+        tab.finish_read(true, None, slots("save", "ER0000.sl2"));
+
+        tab.source = Some(SNAPSHOT.into());
+        let snapshot_read = CharacterRead {
+            live: false,
+            snapshot: Some(SNAPSHOT.into()),
+            file: None,
+        };
+        assert_eq!(
+            tab.start_reads(false, true),
+            std::slice::from_ref(&snapshot_read)
+        );
+        assert_eq!(shown(&tab.live_slots), Some(("save", "ER0000.sl2")));
+        assert!(tab.source_slots.is_none());
+        // The live save's reading no longer fills the source side.
+        tab.finish_read(true, None, slots("save", "ER0000.sl2"));
+        assert!(tab.source_slots.is_none());
+        tab.finish_read(
+            false,
+            Some(SNAPSHOT.into()),
+            slots("snapshot", "ER0000.sl2"),
+        );
+        assert_eq!(shown(&tab.source_slots), Some(("snapshot", "ER0000.sl2")));
+
+        // Copying from the snapshot rereads only the live save; opening
+        // the tab again rereads both.
+        assert_eq!(tab.start_reads(true, false), [live_read()]);
+        assert!(tab.source_slots.is_some());
+        assert_eq!(tab.start_reads(true, true), [live_read(), snapshot_read]);
+
+        // Back to the live save: it is read again for both sides, and the
+        // snapshot's read finishing late is dropped.
+        tab.source = None;
+        assert_eq!(tab.start_reads(false, true), [live_read()]);
+        assert!(tab.live_slots.is_none() && tab.source_slots.is_none());
+        tab.finish_read(
+            false,
+            Some(SNAPSHOT.into()),
+            slots("snapshot", "ER0000.sl2"),
+        );
+        assert!(tab.source_slots.is_none());
+        tab.finish_read(true, None, slots("save, again", "ER0000.sl2"));
+        assert_eq!(shown(&tab.live_slots), Some(("save, again", "ER0000.sl2")));
+        assert_eq!(shown(&tab.source_slots), shown(&tab.live_slots));
+    }
+
+    #[test]
+    fn another_file_of_the_live_save_is_read_on_its_own() {
+        let mut tab = CharactersTab {
+            source_file: Some("ER0000.co2".into()),
+            ..Default::default()
+        };
+        let co_op_read = CharacterRead {
+            live: false,
+            snapshot: None,
+            file: Some("ER0000.co2".into()),
+        };
+        assert_eq!(tab.start_reads(true, true), [live_read(), co_op_read]);
+        tab.finish_read(true, None, slots("save", "ER0000.sl2"));
+        assert!(tab.source_slots.is_none());
+        tab.finish_read(false, None, slots("save", "ER0000.co2"));
+        assert_eq!(shown(&tab.live_slots), Some(("save", "ER0000.sl2")));
+        assert_eq!(shown(&tab.source_slots), Some(("save", "ER0000.co2")));
     }
 }

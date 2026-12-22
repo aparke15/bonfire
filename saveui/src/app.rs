@@ -306,10 +306,8 @@ impl SaveUiApp {
                 self.deps.hub.send(HubCommand::ReloadSettings);
                 self.reload_snapshots();
                 if self.tab == GameTab::Characters {
-                    self.spawn_characters(true, true);
-                    if self.characters.source.is_none() {
-                        self.spawn_characters(false, true);
-                    }
+                    let from_live = self.characters.source.is_none();
+                    self.spawn_characters(true, from_live, true);
                 }
             }
             Err(error) => self.log_error(format!("couldn't save the Steam account: {error:#}")),
@@ -342,8 +340,7 @@ impl SaveUiApp {
         self.backup_dialog = None;
         self.characters = CharactersTab::default();
         if self.tab == GameTab::Characters {
-            self.load_characters(true);
-            self.load_characters(false);
+            self.load_characters(true, true);
         }
         self.select_snapshot(None);
         self.reload_snapshots();
@@ -415,36 +412,25 @@ impl SaveUiApp {
         self.pending_reveal = Some(id);
     }
 
-    /// Reads the live save's slots (`live`) or the chosen source's.
-    fn load_characters(&mut self, live: bool) {
-        self.spawn_characters(live, false);
+    /// Reads the live save's slots (`live`) and the chosen source's
+    /// (`source`); see [`CharactersTab::start_reads`].
+    fn load_characters(&mut self, live: bool, source: bool) {
+        self.spawn_characters(live, source, false);
     }
 
-    fn spawn_characters(&mut self, live: bool, account_changed: bool) {
+    fn spawn_characters(&mut self, live: bool, source: bool, account_changed: bool) {
         let Some(game) = self.selected_game.clone() else {
             return;
         };
-        let (snapshot, file) = if live {
-            (None, None)
-        } else {
-            (
-                self.characters.source.clone(),
-                self.characters.source_file.clone(),
-            )
-        };
-        if live {
-            self.characters.live_slots = None;
-        } else {
-            self.characters.source_slots = None;
-            self.characters.from = None;
+        for read in self.characters.start_reads(live, source) {
+            self.jobs.spawn(Job::Characters {
+                live: read.live,
+                game: game.clone(),
+                snapshot: read.snapshot,
+                file: read.file,
+                account_changed,
+            });
         }
-        self.jobs.spawn(Job::Characters {
-            live,
-            game,
-            snapshot,
-            file,
-            account_changed,
-        });
     }
 
     fn reload_snapshots(&mut self) {
@@ -670,11 +656,7 @@ impl SaveUiApp {
                     if self.selected_game.as_deref() != Some(&game) {
                         continue;
                     }
-                    if live {
-                        self.characters.live_slots = Some(result);
-                    } else if snapshot == self.characters.source {
-                        self.characters.source_slots = Some(result);
-                    }
+                    self.characters.finish_read(live, snapshot, result);
                 }
                 Done::CopyCharacter { game, result } => match result {
                     Ok(result) => {
@@ -689,10 +671,8 @@ impl SaveUiApp {
                         }
                         self.deps.hub.log(LogLevel::Info, message);
                         self.characters.replace = false;
-                        self.load_characters(true);
-                        if self.characters.source.is_none() {
-                            self.load_characters(false);
-                        }
+                        let from_live = self.characters.source.is_none();
+                        self.load_characters(true, from_live);
                         self.reload_snapshots();
                     }
                     Err(error) => self.log_error(format!("copying the character failed: {error}")),

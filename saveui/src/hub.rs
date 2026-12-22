@@ -207,7 +207,19 @@ pub struct Hub {
 
 impl Hub {
     pub fn start(settings: AppSettings, loader: ContextLoader) -> Self {
-        let (hub, inbox) = Self::new(settings, loader);
+        let context = loader();
+        Self::start_with(settings, context, loader)
+    }
+
+    /// Like [`Hub::start`], with the first context already built by the
+    /// caller (the app builds one at startup to find its settings), so it
+    /// isn't built twice. `loader` rebuilds it from then on.
+    pub fn start_with(
+        settings: AppSettings,
+        context: anyhow::Result<Context>,
+        loader: ContextLoader,
+    ) -> Self {
+        let (hub, inbox) = Self::with_context(settings, context, loader);
         let worker = hub.clone();
         thread::Builder::new()
             .name("hub".into())
@@ -217,9 +229,19 @@ impl Hub {
     }
 
     /// A hub with its context built and no worker thread.
+    #[cfg(test)]
     fn new(settings: AppSettings, loader: ContextLoader) -> (Self, Receiver<HubCommand>) {
+        let context = loader();
+        Self::with_context(settings, context, loader)
+    }
+
+    fn with_context(
+        settings: AppSettings,
+        context: anyhow::Result<Context>,
+        loader: ContextLoader,
+    ) -> (Self, Receiver<HubCommand>) {
         let (commands, inbox) = mpsc::channel();
-        let context = loader().map_err(|error| format!("{error:#}"));
+        let context = context.map_err(|error| format!("{error:#}"));
         let hub = Self {
             commands,
             state: Arc::default(),

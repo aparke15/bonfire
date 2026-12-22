@@ -37,7 +37,13 @@ impl PlanKey {
 
 #[derive(Debug, Clone)]
 pub enum Job {
+    /// Rebuilds the hub's context (rereading settings and manifests and
+    /// rediscovering Steam), then detects games.
     Refresh,
+    /// Detects games with the hub's context as it is, giving the same answer
+    /// as [`Job::Refresh`]: a window's first refresh at startup, just after
+    /// the hub built that context.
+    Detect,
     Snapshots {
         game: String,
         request: u64,
@@ -291,6 +297,7 @@ impl Job {
             | Self::SetAttempts { .. }
             | Self::SelectQuick { .. } => true,
             Self::Refresh
+            | Self::Detect
             | Self::Snapshots { .. }
             | Self::Details { .. }
             | Self::Characters { .. }
@@ -365,7 +372,7 @@ fn run(job: Job, hub: &Hub) -> Done {
         _ => hub.context(),
     };
     match job {
-        Job::Refresh => Done::Refresh(ctx.and_then(|ctx| {
+        Job::Refresh | Job::Detect => Done::Refresh(ctx.and_then(|ctx| {
             let games = api::detect_games(&ctx).map_err(text)?;
             Ok((games, api::effective_settings(&ctx)))
         })),
@@ -704,6 +711,53 @@ fn text(error: anyhow::Error) -> String {
 mod tests {
     use super::*;
     use savecore::{test_support::Fixture, types::QuickRequest};
+
+    #[test]
+    fn only_refresh_rebuilds_the_context() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let fixture = Arc::new(Fixture::ds3());
+        let loads = Arc::new(AtomicUsize::new(0));
+        let loader: crate::hub::ContextLoader = {
+            let (fixture, loads) = (fixture.clone(), loads.clone());
+            Box::new(move || {
+                loads.fetch_add(1, Ordering::SeqCst);
+                Ok(fixture.ctx())
+            })
+        };
+        let hub = Hub::start_with(Default::default(), Ok(fixture.ctx()), loader);
+        let slugs = |done: Done| {
+            let Done::Refresh(Ok((games, _))) = done else {
+                panic!("expected detected games");
+            };
+            games
+                .games
+                .into_iter()
+                .map(|game| game.slug)
+                .collect::<Vec<_>>()
+        };
+        // Installed after the hub built its context.
+        std::fs::write(
+            fixture.steam_root.join("steamapps/appmanifest_1245620.acf"),
+            "\"AppState\"\n{\n  \"appid\" \"1245620\"\n  \"name\" \"ELDEN RING\"\n  \"installdir\" \"ELDEN RING\"\n}\n",
+        )
+        .unwrap();
+
+        let detected = slugs(run(Job::Detect, &hub));
+        let refreshed = slugs(run(Job::Refresh, &hub));
+        hub.shutdown();
+
+        assert_eq!(detected, ["ds3"]);
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        assert!(refreshed.contains(&"ds3".to_string()), "{refreshed:?}");
+        assert!(
+            refreshed.contains(&"elden-ring".to_string()),
+            "{refreshed:?}"
+        );
+    }
 
     #[test]
     fn folder_jobs_return_the_canonical_selection() {

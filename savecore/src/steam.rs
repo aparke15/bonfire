@@ -1,7 +1,7 @@
 use crate::config::Environment;
 use camino::{Utf8Path, Utf8PathBuf};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{BufReader, Read},
 };
@@ -21,6 +21,7 @@ pub struct SteamInstall {
     /// Discovered Steam roots (each containing `steamapps/libraryfolders.vdf`).
     pub roots: Vec<Utf8PathBuf>,
     pub libraries: Vec<Utf8PathBuf>,
+    /// The apps [`discover`] was asked for that are installed, by app ID.
     pub apps: HashMap<u32, SteamApp>,
 }
 
@@ -50,10 +51,16 @@ pub struct SteamApp {
     pub install_dir: Utf8PathBuf,
 }
 
-/// Finds Steam libraries and installed apps from `roots`: the Steam root
-/// override if one is set, otherwise [`Environment::steam_roots`]. Roots
-/// without a `libraryfolders.vdf` are skipped.
-pub fn discover(roots: &[Utf8PathBuf]) -> anyhow::Result<SteamInstall> {
+/// Finds Steam libraries from `roots` (the Steam root override if one is
+/// set, otherwise [`Environment::steam_roots`]), and where the apps in
+/// `appids` are installed in them. Roots without a `libraryfolders.vdf` are
+/// skipped.
+///
+/// Only the manifests of `appids` are read: Steam names each one
+/// `appmanifest_<appid>.acf`, so the others in a library are passed over by
+/// name. A manifest whose name holds no app ID is read and judged by the ID
+/// inside it.
+pub fn discover(roots: &[Utf8PathBuf], appids: &HashSet<u32>) -> anyhow::Result<SteamInstall> {
     let mut found_roots = vec![];
     let mut libraries = vec![];
     for root in roots {
@@ -86,7 +93,16 @@ pub fn discover(roots: &[Utf8PathBuf]) -> anyhow::Result<SteamInstall> {
             let entry = entry?;
             let file_name = entry.file_name().to_string_lossy().to_string();
 
-            if !file_name.starts_with("appmanifest_") || !file_name.ends_with(".acf") {
+            let Some(name_id) = file_name
+                .strip_prefix("appmanifest_")
+                .and_then(|rest| rest.strip_suffix(".acf"))
+            else {
+                continue;
+            };
+            if name_id
+                .parse::<u32>()
+                .is_ok_and(|appid| !appids.contains(&appid))
+            {
                 continue;
             }
 
@@ -95,6 +111,9 @@ pub fn discover(roots: &[Utf8PathBuf]) -> anyhow::Result<SteamInstall> {
             let Some(appid) = parse_vdf_value(&txt, "appid").and_then(|s| s.parse().ok()) else {
                 continue;
             };
+            if !appids.contains(&appid) {
+                continue;
+            }
 
             let name = parse_vdf_value(&txt, "name").unwrap_or_default();
             let installdir = parse_vdf_value(&txt, "installdir").unwrap_or_default();
@@ -416,7 +435,7 @@ mod tests {
         )
         .unwrap();
 
-        let install = discover(std::slice::from_ref(&root)).unwrap();
+        let install = discover(std::slice::from_ref(&root), &HashSet::from([374320])).unwrap();
         let app = install.apps.get(&374320).unwrap();
 
         assert_eq!(install.roots, vec![root.clone()]);
@@ -449,7 +468,7 @@ mod tests {
         )
         .unwrap();
 
-        let install = discover(std::slice::from_ref(&root)).unwrap();
+        let install = discover(std::slice::from_ref(&root), &HashSet::from([374320])).unwrap();
         let app = install.apps.get(&374320).unwrap();
 
         assert!(install.libraries.contains(&primary_steamapps));
@@ -487,7 +506,7 @@ mod tests {
         )
         .unwrap();
 
-        let install = discover(std::slice::from_ref(&root)).unwrap();
+        let install = discover(std::slice::from_ref(&root), &HashSet::from([1245620])).unwrap();
         let app = install.apps.get(&1245620).unwrap();
 
         assert_eq!(app.steamapps_dir, secondary_steamapps);
@@ -498,6 +517,57 @@ mod tests {
 
         fs::remove_dir_all(root).unwrap();
         fs::remove_dir_all(secondary_root).unwrap();
+    }
+
+    #[test]
+    fn reads_only_the_manifests_of_the_apps_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fake_steam_root(&dir);
+        let steamapps = root.join("steamapps");
+        let manifest = |appid: u32, name: &str| {
+            format!(
+                "\"AppState\"\n{{\n  \"appid\" \"{appid}\"\n  \"name\" \"{name}\"\n  \"installdir\" \"{name}\"\n}}\n"
+            )
+        };
+        fs::write(
+            steamapps.join("appmanifest_374320.acf"),
+            manifest(374320, "DARK SOULS III"),
+        )
+        .unwrap();
+        fs::write(
+            steamapps.join("appmanifest_440.acf"),
+            manifest(440, "Team Fortress 2"),
+        )
+        .unwrap();
+        // Unrelated and unreadable: reading it would fail the discovery.
+        fs::write(steamapps.join("appmanifest_730.acf"), [0xFF, 0xFE, 0x00]).unwrap();
+        // A name without an app ID: read, and kept only for an app asked for.
+        fs::write(
+            steamapps.join("appmanifest_copy.acf"),
+            manifest(1245620, "ELDEN RING"),
+        )
+        .unwrap();
+        fs::write(
+            steamapps.join("appmanifest_other.acf"),
+            manifest(570, "Dota 2"),
+        )
+        .unwrap();
+
+        let install = discover(
+            std::slice::from_ref(&root),
+            &HashSet::from([374320, 1245620, 814380]),
+        )
+        .unwrap();
+
+        let mut found = install.apps.keys().copied().collect::<Vec<_>>();
+        found.sort();
+        assert_eq!(found, [374320, 1245620]);
+        assert_eq!(install.apps[&374320].name, "DARK SOULS III");
+        assert_eq!(
+            install.apps[&1245620].install_dir,
+            steamapps.join("common/ELDEN RING")
+        );
+        assert_eq!(install.libraries, [steamapps]);
     }
 
     fn unique_temp_dir(name: &str) -> Utf8PathBuf {
@@ -574,7 +644,7 @@ mod tests {
         write_jpeg_header(&hero, 1920, 620);
         write_jpeg_header(&blur, 192, 62);
 
-        let install = discover(std::slice::from_ref(&root)).unwrap();
+        let install = discover(std::slice::from_ref(&root), &HashSet::new()).unwrap();
         let found = install.find_hero_art(1245620, None).unwrap();
         assert_eq!(found.hero, hero);
         assert_eq!(found.blur, Some(blur));
@@ -588,7 +658,7 @@ mod tests {
         let too_deep = root.join("appcache/librarycache/2622380/a1b2c3/nested/library_hero.jpg");
         write_jpeg_header(&too_deep, 1920, 620);
 
-        let install = discover(std::slice::from_ref(&root)).unwrap();
+        let install = discover(std::slice::from_ref(&root), &HashSet::new()).unwrap();
         assert_eq!(install.find_hero_art(2622380, None), None);
 
         // One subfolder deep (hashed layout like Nightreign): found.
@@ -616,7 +686,7 @@ mod tests {
         let custom_jpg = root.join(format!("userdata/{account_id}/config/grid/374320_hero.jpg"));
         write_jpeg_header(&custom_jpg, 1920, 620);
 
-        let install = discover(std::slice::from_ref(&root)).unwrap();
+        let install = discover(std::slice::from_ref(&root), &HashSet::new()).unwrap();
         // Without a Steam ID, flat librarycache wins.
         assert_eq!(install.find_hero_art(374320, None).unwrap().hero, flat);
         // With the Steam ID, custom grid jpg beats flat librarycache.
@@ -648,7 +718,7 @@ mod tests {
             32,
         );
 
-        let install = discover(std::slice::from_ref(&root)).unwrap();
+        let install = discover(std::slice::from_ref(&root), &HashSet::new()).unwrap();
         assert_eq!(install.find_hero_art(1888160, None), None);
         assert_eq!(install.find_hero_art(999999, None), None);
     }
@@ -675,7 +745,7 @@ mod tests {
         fs::create_dir_all(corrupt.parent().unwrap()).unwrap();
         fs::write(&corrupt, b"not an image").unwrap();
 
-        let install = discover(std::slice::from_ref(&root)).unwrap();
+        let install = discover(std::slice::from_ref(&root), &HashSet::new()).unwrap();
         assert_eq!(install.find_hero_art(100, None), None);
         assert_eq!(install.find_hero_art(200, Some("76561198000000000")), None);
         assert_eq!(install.find_hero_art(300, None), None);

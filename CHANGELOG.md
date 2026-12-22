@@ -6,6 +6,7 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ### Changed
 - Taking a snapshot (a quicksave, backup, auto-backup or the safety snapshot before a restore) reads the save files faster and with half the memory. Bonfire still reads them twice, 100 ms apart, to be sure the game isn't writing them, but the second read now compares as it goes instead of keeping a second copy, and the first is hashed during the pause. For Elden Ring's two 29 MB files, reading takes about 140 ms instead of 170 ms and uses about 60 MB instead of 115 MB.
+- The desktop app starts with less work: it reads settings and looks for Steam games once at startup instead of three times. Finding Steam games reads only the Steam manifests of the games Bonfire supports, including ones added in `games.json`, instead of every installed game's, so a Steam library with hundreds of other games no longer slows it down, and an unreadable manifest of another game no longer stops Bonfire from finding its own.
 
 ## [0.1.0-beta.4] - 2026-12-19
 

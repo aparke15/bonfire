@@ -17,7 +17,7 @@ use crate::{
 };
 use anyhow::bail;
 use chrono::{DateTime, Utc};
-use std::{fmt, sync::Arc, time::Duration};
+use std::{collections::HashSet, fmt, sync::Arc, time::Duration};
 
 const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -70,9 +70,15 @@ impl Context {
         if let Some(path) = override_path {
             manifests = manifest::merge(manifests, manifest::load_override(path)?);
         }
+        // Steam is asked only about the games in the manifests, the user's
+        // own included.
+        let appids = manifests
+            .iter()
+            .filter_map(GameManifest::steam_appid)
+            .collect::<HashSet<_>>();
         let steam = match &settings.steam_root_override {
-            Some(root) => steam::discover(std::slice::from_ref(root))?,
-            None => steam::discover(&env.steam_roots)?,
+            Some(root) => steam::discover(std::slice::from_ref(root), &appids)?,
+            None => steam::discover(&env.steam_roots, &appids)?,
         };
         Ok(Self {
             environment: env.clone(),
@@ -291,6 +297,45 @@ mod tests {
             ctx.game("another-game").unwrap().manifest.name,
             "Another Game"
         );
+    }
+
+    #[test]
+    fn steam_finds_a_game_only_the_override_file_names() {
+        let fixture = Fixture::ds3();
+        let steamapps = fixture.steam_root.join("steamapps");
+        let app_manifest = |appid: u32, name: &str| {
+            format!(
+                "\"AppState\"\n{{\n  \"appid\" \"{appid}\"\n  \"name\" \"{name}\"\n  \"installdir\" \"{name}\"\n}}\n"
+            )
+        };
+        fs::write(
+            steamapps.join("appmanifest_4000000.acf"),
+            app_manifest(4000000, "Another Game"),
+        )
+        .unwrap();
+        fs::write(
+            steamapps.join("appmanifest_440.acf"),
+            app_manifest(440, "Team Fortress 2"),
+        )
+        .unwrap();
+        write_override(
+            &fixture,
+            r#"[{ "name": "Another Game", "slug": "another-game",
+                  "ids": { "steam": 4000000, "proc": [] },
+                  "save_locations": { "windows": ["{installDir}/Saves"], "linux": ["{installDir}/Saves"] },
+                  "patterns": ["*.sav"], "notes": null }]"#,
+        );
+
+        let ctx = load(&fixture).unwrap();
+
+        let added = ctx.game("another-game").unwrap();
+        assert!(added.installed());
+        assert_eq!(
+            added.steam_app.unwrap().install_dir,
+            steamapps.join("common/Another Game")
+        );
+        assert!(ctx.game("ds3").unwrap().steam_app.is_some());
+        assert!(!ctx.steam().apps.contains_key(&440));
     }
 
     #[test]

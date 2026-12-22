@@ -119,7 +119,11 @@ pub fn run() -> anyhow::Result<()> {
         None => None,
     };
 
-    let config_path = Context::load(SettingsOverrides::default())
+    // Built once, for the settings here and then as the hub's first context.
+    let environment = savecore::Environment::from_process();
+    let context = Context::load_with(SettingsOverrides::default(), &environment);
+    let config_path = context
+        .as_ref()
         .map_err(|error| format!("{error:#}"))
         .and_then(|ctx| {
             app_config::config_path(ctx.settings()).map_err(|error| format!("{error:#}"))
@@ -130,13 +134,12 @@ pub fn run() -> anyhow::Result<()> {
     };
     let startup_error = config_path.err().or(settings_error);
 
-    let hub = hub::Hub::start(
+    let hub = hub::Hub::start_with(
         settings.clone(),
+        context,
         Box::new(|| Context::load(SettingsOverrides::default())),
     );
-    let log_path = savecore::Environment::from_process()
-        .data_dir
-        .map(|dir| dir.join(LOG_FILE_NAME));
+    let log_path = environment.data_dir.map(|dir| dir.join(LOG_FILE_NAME));
     if let Some(path) = &log_path {
         match hub.set_log_file(path) {
             Ok(()) => hub.log(
@@ -178,11 +181,15 @@ fn run_windows(runtime: &Runtime, start_hidden: bool) -> anyhow::Result<()> {
     let mut show =
         !start_hidden || !wait_for_tray(&runtime.shared, std::time::Duration::from_secs(3));
     let mut first = true;
+    // Only a window opened now can use the context the hub just built; one
+    // opened later from the tray rebuilds it.
+    let mut fresh_context = show;
     loop {
         if show {
-            open_window(runtime, true, first)?;
+            open_window(runtime, true, first, fresh_context)?;
             first = false;
         }
+        fresh_context = false;
         if runtime.shared.quitting.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -200,7 +207,9 @@ fn run_windows(runtime: &Runtime, start_hidden: bool) -> anyhow::Result<()> {
 
 #[cfg(windows)]
 fn run_windows(runtime: &Runtime, start_hidden: bool) -> anyhow::Result<()> {
-    open_window(runtime, !start_hidden, true)
+    // The window is made at once, even when hidden, so its first refresh
+    // can use the context the hub just built.
+    open_window(runtime, !start_hidden, true, true)
 }
 
 #[cfg(not(windows))]
@@ -215,7 +224,14 @@ fn wait_for_tray(shared: &Shared, timeout: std::time::Duration) -> bool {
     false
 }
 
-fn open_window(runtime: &Runtime, visible: bool, first: bool) -> anyhow::Result<()> {
+/// `fresh_context`: the hub built its context just before this window
+/// opened, so the window's first refresh needn't build it again.
+fn open_window(
+    runtime: &Runtime,
+    visible: bool,
+    first: bool,
+    fresh_context: bool,
+) -> anyhow::Result<()> {
     let (rgba, width, height) = tray::icon_rgba(128);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -242,6 +258,7 @@ fn open_window(runtime: &Runtime, visible: bool, first: bool) -> anyhow::Result<
         } else {
             None
         },
+        fresh_context,
     };
     let result = eframe::run_native(
         APP_NAME,

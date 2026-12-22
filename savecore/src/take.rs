@@ -15,7 +15,7 @@
 //! purging expired trash.
 
 use crate::{
-    archive,
+    LocationFormat, archive,
     context::{Context, Game},
     detect, folders, locations, process, quick, resolve, retention,
     snapshot::{
@@ -23,7 +23,7 @@ use crate::{
         SnapshotMetadata,
     },
     stable::{self, StableFiles},
-    store::{Location, LockedSnapshotStore, SnapshotId, SnapshotStore},
+    store::{self, Location, LockedSnapshotStore, SnapshotId, SnapshotStore, StoredSnapshot},
     trash,
     types::{ActivityWarning, BackupResult, ResolvedSaveCandidate},
 };
@@ -193,10 +193,26 @@ impl SaveReading<'_> {
         now: DateTime<Utc>,
     ) -> anyhow::Result<Taken> {
         let slug = self.game.manifest.slug.clone();
-        if matches!(kind, SnapshotKind::Auto | SnapshotKind::Safety)
-            && let Some(matches) = store.find_matching(&slug, self.files())?
+        let skips_identical = matches!(kind, SnapshotKind::Auto | SnapshotKind::Safety);
+        // The game's live snapshots, listed once for the identical-snapshot
+        // check, location detection and retention. Nothing else in Bonfire
+        // writes to the store while this holds the backup-root lock, so the
+        // listing stays current once the new snapshot is added to it for
+        // retention. A listing that fails stops only an auto-backup or safety
+        // snapshot before the write: detection does without, and retention
+        // lists again after the write.
+        let live = match store.list(Some(&slug), Location::Live) {
+            Ok(live) => Some(live),
+            Err(error) if skips_identical => return Err(error),
+            Err(_) => None,
+        };
+        if skips_identical
+            && let Some(matches) =
+                store::find_matching(live.as_deref().unwrap_or_default(), self.files())
         {
-            return Ok(Taken::Unchanged { matches });
+            return Ok(Taken::Unchanged {
+                matches: matches.clone(),
+            });
         }
 
         let ctx = self.ctx;
@@ -205,7 +221,9 @@ impl SaveReading<'_> {
             .as_deref()
             .map(|folder| folders::ensure(store, &slug, folder))
             .transpose()?;
-        let detected = self.detected_location(&details, store);
+        let detected = self.location_format(&details).and_then(|format| {
+            self.detected_location(format, store, live.as_deref().unwrap_or_default())
+        });
         let metadata = self.metadata(kind, details, folder, detected, now);
         let mut result = self.result(false);
         let (id, dir, metadata) = store.create(&slug, now, &self.current.contents, metadata)?;
@@ -217,8 +235,14 @@ impl SaveReading<'_> {
             quick::set_current(store, &id)?;
         }
         let settings = ctx.settings();
-        let removed = retention::prune(store, &slug, &settings.retention, &[kind])
-            .context("the snapshot was written, but pruning old snapshots failed")?;
+        let removed = match live {
+            Some(mut live) => store.get(&id, Location::Live).and_then(|created| {
+                store::insert_listed(&mut live, created);
+                retention::prune_of(store, &slug, &settings.retention, &[kind], live)
+            }),
+            None => retention::prune(store, &slug, &settings.retention, &[kind]),
+        }
+        .context("the snapshot was written, but pruning old snapshots failed")?;
         // Best effort: an old trash entry that can't be deleted now will be
         // tried again next time.
         let _ = trash::purge_expired(store, Some(&slug), settings.retention.trash_days, now);
@@ -243,7 +267,13 @@ impl SaveReading<'_> {
             .map(folders::normalize_name)
             .transpose()?;
         let dir = prepare_out_dir(dir)?;
-        let detected = self.detected_location(&details, &self.ctx.snapshots());
+        let detected = self.location_format(&details).and_then(|format| {
+            let store = self.ctx.snapshots();
+            let live = store
+                .list(Some(&self.game.manifest.slug), Location::Live)
+                .unwrap_or_default();
+            self.detected_location(format, &store, &live)
+        });
         let metadata = self.metadata(kind, details, folder, detected, now);
         let metadata = snapshot::write(&dir, &self.current.contents, metadata)?;
         let mut result = self.result(false);
@@ -272,41 +302,52 @@ impl SaveReading<'_> {
         result
     }
 
-    /// The location read from the save, for a game Bonfire can read one
-    /// from, unless the player typed one (which always wins). Best effort:
-    /// `None` on any doubt. `store` holds the game's previous snapshot, which
-    /// tells which character was played.
-    fn detected_location(&self, details: &Details, store: &SnapshotStore<'_>) -> Option<String> {
+    /// How to read a location from the save: for a game Bonfire can read one
+    /// from, unless the player typed one (which always wins).
+    fn location_format(&self, details: &Details) -> Option<LocationFormat> {
         if locations::normalize(details.location.as_deref()).is_some() {
             return None;
         }
-        let format = self.game.manifest.locations?;
-        // The game's latest snapshot of the same Steam account: another
-        // account's says nothing about which of this one's characters was
-        // played.
-        let previous = store
-            .list(Some(&self.game.manifest.slug), Location::Live)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|entry| {
-                entry
-                    .metadata
-                    .as_ref()
-                    .is_some_and(|metadata| metadata.steam_id64 == self.source.steam_id64)
-            })
-            .find_map(|entry| store.load(&entry.id).ok());
-        detect::location(format, self.contents(), |path| {
-            let previous = previous.as_ref()?;
-            let recorded = previous
-                .metadata
-                .files
-                .iter()
-                .find(|file| file.path == path)?;
-            let (_, bytes) = archive::read_entries(&previous.archive_path, &[path])
-                .ok()?
-                .pop()?;
-            (archive::sha256_bytes(&bytes) == recorded.sha256).then_some(bytes)
-        })
+        self.game.manifest.locations
+    }
+
+    /// The location read from the save in `format`. Best effort: `None` on
+    /// any doubt. `live` (the game's live snapshots in `store`, newest first)
+    /// holds the game's previous snapshot, which tells which character was
+    /// played.
+    fn detected_location(
+        &self,
+        format: LocationFormat,
+        store: &SnapshotStore<'_>,
+        live: &[StoredSnapshot],
+    ) -> Option<String> {
+        // The game's latest complete snapshot of the same Steam account:
+        // another account's says nothing about which of this one's
+        // characters was played.
+        let previous = live.iter().find_map(|entry| {
+            let metadata = entry.metadata.as_ref()?;
+            (entry.summary.archive_size.is_some() && metadata.steam_id64 == self.source.steam_id64)
+                .then(|| (metadata, store.dir(&entry.id, Location::Live)))
+        });
+        let recorded = |path: &str| {
+            let (metadata, _) = previous.as_ref()?;
+            metadata.files.iter().find(|file| file.path == path)
+        };
+        detect::location(
+            format,
+            self.contents(),
+            // The previous snapshot recorded the file with the same hash as
+            // it has now, so it needn't be unzipped to compare.
+            |path| recorded(path).is_some_and(|recorded| self.files().contains(recorded)),
+            |path| {
+                let (_, dir) = previous.as_ref()?;
+                let recorded = recorded(path)?;
+                let (_, bytes) = archive::read_entries(&dir.join(PAYLOAD_FILE), &[path])
+                    .ok()?
+                    .pop()?;
+                (archive::sha256_bytes(&bytes) == recorded.sha256).then_some(bytes)
+            },
+        )
     }
 
     fn metadata(
@@ -492,6 +533,28 @@ mod tests {
         assert_eq!(pruned, [first]);
         let slot = quick::current(&fixture.ctx().snapshots(), "ds3").unwrap();
         assert_eq!(slot.map(|id| id.to_string()).as_ref(), Some(&second));
+        assert_eq!(live_ids(&fixture), [second]);
+    }
+
+    #[test]
+    fn retention_sees_the_new_snapshot_where_listing_the_store_would() {
+        let fixture = Fixture::ds3();
+        fixture.write_config("[retention]\nauto = 2\n");
+        let first = created_id(take_kind(&fixture, SnapshotKind::Auto));
+        fs::write(fixture.save_file(), b"second").unwrap();
+        fixture.clock.advance(chrono::Duration::seconds(60));
+        let second = created_id(take_kind(&fixture, SnapshotKind::Auto));
+        // The clock went back, so the new snapshot's ID falls between the
+        // others'. Retention goes by ID, newest first, and keeps the second.
+        fixture.write_config("[retention]\nauto = 1\n");
+        fs::write(fixture.save_file(), b"third").unwrap();
+        fixture.clock.advance(chrono::Duration::seconds(-30));
+        let Taken::Created { backup, pruned } = take_kind(&fixture, SnapshotKind::Auto) else {
+            panic!("the auto-backup was not written");
+        };
+        let third = backup.snapshot_id.unwrap();
+        assert!(first < third && third < second, "{first} {third} {second}");
+        assert_eq!(pruned, [third, first]);
         assert_eq!(live_ids(&fixture), [second]);
     }
 

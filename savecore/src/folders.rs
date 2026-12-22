@@ -155,7 +155,8 @@ pub(crate) fn rename(
 ) -> anyhow::Result<String> {
     let to = normalize_name(to)?;
     let mut folders = read(store, game_slug)?;
-    let known = list(store, game_slug)?;
+    let live = store.list(Some(game_slug), Location::Live)?;
+    let known = count(folders.clone(), &live);
     let Some((from, _)) = known
         .iter()
         .find(|(name, _)| name.to_lowercase() == from.trim().to_lowercase())
@@ -168,7 +169,7 @@ pub(crate) fn rename(
         .map(|(name, _)| name.clone());
     let target = merging_into.clone().unwrap_or(to);
 
-    for entry in store.list(Some(game_slug), Location::Live)? {
+    for entry in &live {
         if entry.summary.folder.as_deref() == Some(from.as_str()) {
             store.update_metadata(&entry.id, |metadata| {
                 metadata.folder = Some(target.clone());
@@ -196,7 +197,8 @@ pub(crate) fn remove(
     name: &str,
 ) -> anyhow::Result<usize> {
     let mut folders = read(store, game_slug)?;
-    let known = list(store, game_slug)?;
+    let live = store.list(Some(game_slug), Location::Live)?;
+    let known = count(folders.clone(), &live);
     let Some((name, _)) = known
         .iter()
         .find(|(folder, _)| folder.to_lowercase() == name.trim().to_lowercase())
@@ -204,7 +206,7 @@ pub(crate) fn remove(
         bail!("{game_slug} has no folder named {name:?}");
     };
     let mut unfiled = 0;
-    for entry in store.list(Some(game_slug), Location::Live)? {
+    for entry in &live {
         if entry.summary.folder.as_deref() == Some(name.as_str()) {
             store.update_metadata(&entry.id, |metadata| metadata.folder = None)?;
             unfiled += 1;

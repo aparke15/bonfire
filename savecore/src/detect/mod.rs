@@ -21,13 +21,16 @@ type Detect = fn(&[u8], Option<&[u8]>) -> Option<String>;
 /// Remastered's `DRAKS0005.sl2`, Dark Souls II's `DARKSII0000.sl2` or
 /// `DS2SOFS0000.sl2`, Dark Souls III's `DS30000.sl2`, or Elden Ring's
 /// `ER0000.sl2` (Seamless Co-op's `.co2` when that's the one that changed),
-/// never `practicing/ER0000.sl2` or a backup. `previous` gives a file of the
-/// game's previous snapshot by its path, which tells which character was
-/// played. `None` on any doubt.
+/// never `practicing/ER0000.sl2` or a backup. The game's previous snapshot
+/// tells which character was played: `unchanged` says whether a file, by its
+/// path, is the same as there, and `previous` reads it from there. Only the
+/// file that changed is read from the previous snapshot, so a main file that
+/// didn't change is never unzipped. `None` on any doubt.
 pub(crate) fn location(
     format: LocationFormat,
     files: &[(String, Vec<u8>)],
-    previous: impl Fn(&str) -> Option<Vec<u8>>,
+    unchanged: impl Fn(&str) -> bool,
+    previous: impl FnOnce(&str) -> Option<Vec<u8>>,
 ) -> Option<String> {
     let (main_files, detect): (&[&str], Detect) = match format {
         LocationFormat::EldenRing => (&elden_ring::MAIN_FILES, elden_ring::detect_location),
@@ -44,15 +47,16 @@ pub(crate) fn location(
                 .iter()
                 .find(|(path, _)| path.eq_ignore_ascii_case(main))
         })
-        .map(|(path, bytes)| (bytes.as_slice(), previous(path)))
         .collect();
     // The file that changed since the previous snapshot (or is new) is the
-    // one being played; otherwise the first.
-    let (current, before) = candidates
-        .iter()
-        .find(|(current, before)| before.as_deref() != Some(*current))
-        .or(candidates.first())?;
-    detect(current, before.as_deref())
+    // one being played; otherwise the first, which is as it was.
+    match candidates.iter().find(|(path, _)| !unchanged(path)) {
+        Some((path, current)) => detect(current, previous(path).as_deref()),
+        None => {
+            let (_, current) = candidates.first()?;
+            detect(current, Some(current))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -169,6 +173,37 @@ mod tests {
         let metadata = back_up(&fixture, "elden-ring", None);
         assert_eq!(metadata.files.len(), 3);
         assert_eq!(located(&metadata), (None, None));
+    }
+
+    #[test]
+    fn only_a_main_file_that_changed_is_read_from_the_previous_snapshot() {
+        let before = fake::fixture("played-before.sl2");
+        let after = fake::fixture("played-after.sl2");
+        let files = [
+            ("ER0000.sl2".to_string(), before.clone()),
+            ("ER0000.co2".to_string(), after),
+        ];
+        let read = std::cell::RefCell::new(Vec::new());
+        // The vanilla save is as it was; the co-op one changed.
+        let location = super::location(
+            crate::LocationFormat::EldenRing,
+            &files,
+            |path| path == "ER0000.sl2",
+            |path| {
+                read.borrow_mut().push(path.to_string());
+                Some(before.clone())
+            },
+        );
+        assert_eq!(location.as_deref(), Some("Limgrave"));
+        assert_eq!(read.into_inner(), ["ER0000.co2"]);
+        // Nothing changed: nothing is read, and the first is read as it was.
+        let location = super::location(
+            crate::LocationFormat::EldenRing,
+            &files,
+            |_| true,
+            |path| panic!("{path} was read from the previous snapshot"),
+        );
+        assert_eq!(location.as_deref(), Some("Roundtable Hold"));
     }
 
     #[test]

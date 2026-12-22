@@ -53,6 +53,9 @@ pub struct AppDeps {
     pub window_sender: Sender<WindowCommand>,
     pub hotkeys: Rc<RefCell<Hotkeys>>,
     pub startup_error: Option<String>,
+    /// The hub built its context just before this window opened (at
+    /// startup), so the first refresh uses it instead of building another.
+    pub fresh_context: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,7 +271,12 @@ impl SaveUiApp {
             _tray: tray,
         };
         app.show_theme(&cc.egui_ctx);
-        app.jobs.spawn(Job::Refresh);
+        let first_refresh = if app.deps.fresh_context {
+            Job::Detect
+        } else {
+            Job::Refresh
+        };
+        app.jobs.spawn(first_refresh);
         app
     }
 

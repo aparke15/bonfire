@@ -27,12 +27,17 @@ pub(crate) fn matches_any(patterns: &[Pattern], file_name: &str) -> bool {
 
 /// Paths (relative, `/`-separated, sorted) of the save files under `dir`.
 pub(crate) fn list_save_files(dir: &Utf8Path, patterns: &[String]) -> anyhow::Result<Vec<String>> {
-    let patterns = compile_patterns(patterns);
+    list_matching(dir, &compile_patterns(patterns))
+}
+
+/// [`list_save_files`] with patterns already compiled by
+/// [`compile_patterns`], for callers that list the same directory often.
+pub(crate) fn list_matching(dir: &Utf8Path, patterns: &[Pattern]) -> anyhow::Result<Vec<String>> {
     let mut files = Vec::new();
     for entry in WalkDir::new(dir).follow_links(false).sort_by_file_name() {
         let entry = entry.with_context(|| format!("failed to scan {dir}"))?;
         if !entry.file_type().is_file()
-            || !matches_any(&patterns, &entry.file_name().to_string_lossy())
+            || !matches_any(patterns, &entry.file_name().to_string_lossy())
         {
             continue;
         }

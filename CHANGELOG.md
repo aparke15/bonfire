@@ -4,6 +4,9 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Changed
+- Taking a snapshot (a quicksave, backup, auto-backup or the safety snapshot before a restore) reads the save files faster and with half the memory. Bonfire still reads them twice, 100 ms apart, to be sure the game isn't writing them, but the second read now compares as it goes instead of keeping a second copy, and the first is hashed during the pause. For Elden Ring's two 29 MB files, reading takes about 140 ms instead of 170 ms and uses about 60 MB instead of 115 MB.
+
 ## [0.1.0-beta.4] - 2026-12-19
 
 Instant quitout, detected locations and moving characters for Sekiro and the Dark Souls games, and Elden Ring locations that cover the whole map and name the last rested Site of Grace.

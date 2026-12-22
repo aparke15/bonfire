@@ -981,21 +981,35 @@ mod tests {
             game_slug: "elden-ring".into(),
             ..Default::default()
         };
+        let ctx = fixture.ctx().with_stable_read(patient);
         let started = Instant::now();
-        let listed = api::list_characters(&fixture.ctx().with_stable_read(patient), &list).unwrap();
+        let listed = api::list_characters(&ctx, &list).unwrap();
         assert!(started.elapsed() < Duration::from_secs(10));
         assert_eq!(listed.files, ["ER0000.sl2"]);
         assert_eq!(names(&listed)[0].as_deref(), Some("Runner"));
 
-        // The listed file itself caught mid-write is read once written.
+        // The listed file itself, truncated, is read only once written.
+        // The whole save is staged under a name no pattern matches and
+        // renamed over it, so a read sees the empty file or the full save,
+        // never part of it, and the empty one isn't accepted before the
+        // timeout.
         let save = fixture.save_dir.join("ER0000.sl2");
         fs::write(&save, b"").unwrap();
+        let staged = fixture.save_dir.join("next-save.tmp");
+        fs::write(&staged, &runner).unwrap();
         let listed = std::thread::scope(|scope| {
             scope.spawn(|| {
                 std::thread::sleep(Duration::from_millis(50));
-                fs::write(&save, &runner).unwrap();
+                // Windows can refuse the rename while the list has the
+                // file open.
+                let mut tries = 0;
+                while let Err(error) = fs::rename(&staged, &save) {
+                    tries += 1;
+                    assert!(tries < 1000, "couldn't rename the staged save: {error}");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
             });
-            api::list_characters(&fixture.ctx(), &list).unwrap()
+            api::list_characters(&ctx, &list).unwrap()
         });
         assert_eq!(names(&listed)[0].as_deref(), Some("Runner"));
     }

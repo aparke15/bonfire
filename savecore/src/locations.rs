@@ -284,6 +284,7 @@ mod tests {
                 steam_id64: None,
                 source_path: "/saves".into(),
                 files: Vec::new(),
+                play_times: Default::default(),
                 archive_sha256: String::new(),
                 app_version: "test".into(),
             };

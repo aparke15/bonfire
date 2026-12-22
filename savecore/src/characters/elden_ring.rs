@@ -25,7 +25,10 @@
 mod places;
 
 use super::layout::{self, Container, Level, Plain, SaveLayout, md5, u32_at};
-use crate::detect::summary::{self, InUse, PlayTime};
+use crate::{
+    detect::summary::{self, InUse, PlayTime},
+    snapshot::PlayTimes,
+};
 use std::{fmt, ops::Range};
 
 pub const SLOT_COUNT: usize = summary::SLOT_COUNT;
@@ -198,12 +201,20 @@ fn slot_checksum_ok(bytes: &[u8], index: usize) -> bool {
 /// with the most play time (the first of equals). `None` when no slot is in
 /// use, or when several changed, since then which was played last is unknown.
 pub fn played_slot(current: &SaveInfo, previous: Option<&SaveInfo>) -> Option<usize> {
-    // Another account's save says nothing about this one's characters.
-    let previous = previous.filter(|previous| previous.steam_id64 == current.steam_id64);
-    summary::played_slot(&play_times(current), previous.map(play_times).as_deref())
+    played_after(current, previous.map(recorded).as_ref())
 }
 
-fn play_times(info: &SaveInfo) -> Vec<PlayTime> {
+/// [`played_slot`], given the [`play_times`] of the previous save.
+fn played_after(current: &SaveInfo, previous: Option<&PlayTimes>) -> Option<usize> {
+    // Another account's save says nothing about this one's characters.
+    let previous = previous.filter(|previous| previous.steam_id64 == Some(current.steam_id64));
+    summary::played_slot(
+        &slot_times(current),
+        previous.map(summary::previous_slots).as_deref(),
+    )
+}
+
+fn slot_times(info: &SaveInfo) -> Vec<PlayTime> {
     info.slots
         .iter()
         .map(|slot| PlayTime {
@@ -211,6 +222,27 @@ fn play_times(info: &SaveInfo) -> Vec<PlayTime> {
             seconds_played: slot.seconds_played,
         })
         .collect()
+}
+
+/// The slots' play times and the account, as the game's next snapshot
+/// compares them (see [`PlayTimes`]).
+fn recorded(info: &SaveInfo) -> PlayTimes {
+    summary::recorded(Some(info.steam_id64), &slot_times(info))
+}
+
+/// The play times the game's next snapshot compares with this file's (see
+/// [`PlayTimes`]), with the account, when `bytes` is an Elden Ring save
+/// whose menu block matches its MD5.
+pub fn play_times(bytes: &[u8]) -> Option<PlayTimes> {
+    readable(bytes).as_ref().map(recorded)
+}
+
+/// [`read_unhashed`], when `bytes` is an Elden Ring save whose menu block
+/// matches its MD5.
+fn readable(bytes: &[u8]) -> Option<SaveInfo> {
+    read_unhashed(bytes)
+        .ok()
+        .filter(|info| info.general_checksum_ok)
 }
 
 /// The name of the place the character in `slot` is, from our own table
@@ -225,8 +257,9 @@ pub fn place_name(slot: &Slot) -> Option<&'static str> {
 
 /// Where the character being played is (see [`played_slot`]), in the main
 /// save file `current`: its region ([`place_name`]) and the Site of Grace it
-/// last rested at ([`grace::location`]), as "Region — Grace". `previous` is
-/// the same file from the game's previous snapshot, if any.
+/// last rested at ([`grace::location`]), as "Region — Grace". `previous`
+/// holds the [`play_times`] of the same file in the game's previous
+/// snapshot, if any.
 ///
 /// Each half is dropped on its own doubt: an unknown grace (none found,
 /// several, or one our table doesn't name), or a slot whose data fails its
@@ -234,15 +267,10 @@ pub fn place_name(slot: &Slot) -> Option<&'static str> {
 /// comes from the game's own data. `None` when neither is known, and on any
 /// doubt about the character: a file that isn't a readable save, a damaged
 /// summary block, or no clear character.
-pub fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
+pub fn detect_location(current: &[u8], previous: Option<&PlayTimes>) -> Option<String> {
     // Only the played slot's data is used, so only its checksum is checked.
-    let info = read_unhashed(current)
-        .ok()
-        .filter(|info| info.general_checksum_ok)?;
-    let previous = previous
-        .and_then(|previous| read_unhashed(previous).ok())
-        .filter(|info| info.general_checksum_ok);
-    let index = played_slot(&info, previous.as_ref())?;
+    let info = readable(current)?;
+    let index = played_after(&info, previous)?;
     slot_location(current, &info, index)
 }
 
@@ -344,6 +372,33 @@ pub(crate) mod fake {
         bytes
     }
 
+    /// `bytes` with slot `slot` in use or not, at `seconds_played`, and
+    /// the menu block's MD5 to match.
+    pub fn with_play_time(bytes: &[u8], slot: usize, active: bool, seconds_played: u32) -> Vec<u8> {
+        let mut bytes = bytes.to_vec();
+        bytes[general_data().start + ACTIVE_OFFSET + slot] = u8::from(active);
+        let at = profile(slot).start + SECONDS_PLAYED_OFFSET;
+        bytes[at..at + 4].copy_from_slice(&seconds_played.to_le_bytes());
+        let digest = md5(&bytes[general_data()]);
+        bytes[SAVE.menu_md5()].copy_from_slice(&digest);
+        bytes
+    }
+
+    /// `bytes` with the menu block recording account `steam_id64`, and its
+    /// MD5 to match.
+    pub fn with_account(bytes: &[u8], steam_id64: u64) -> Vec<u8> {
+        let mut bytes = bytes.to_vec();
+        bytes[steam_id_range()].copy_from_slice(&steam_id64.to_le_bytes());
+        let digest = md5(&bytes[general_data()]);
+        bytes[SAVE.menu_md5()].copy_from_slice(&digest);
+        bytes
+    }
+
+    /// Slot `slot`'s play time in `bytes`.
+    pub fn seconds_played(bytes: &[u8], slot: usize) -> u32 {
+        u32_at(&bytes[profile(slot)], SECONDS_PLAYED_OFFSET)
+    }
+
     pub fn slot_fill(bytes: &[u8], slot: usize) -> u8 {
         bytes[slot_data(slot).start]
     }
@@ -361,6 +416,11 @@ pub(crate) mod fake {
 #[cfg(test)]
 mod tests {
     use super::{fake::*, *};
+
+    /// [`super::detect_location`], given the previous file itself.
+    fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
+        super::detect_location(current, previous.and_then(play_times).as_ref())
+    }
 
     const ME: u64 = 76_561_198_000_000_000;
     const FRIEND: u64 = 76_561_198_000_000_777;

@@ -32,6 +32,7 @@ mod places;
 
 use super::summary::{InUse, Layout, Menu};
 use crate::characters::layout::{Container, Encrypted, Level, SaveLayout, u32_at};
+use crate::snapshot::PlayTimes;
 
 /// The original release's main save file. The game's backup
 /// (`DARKSII0000.sl2.bak`) is another copy.
@@ -85,24 +86,35 @@ const fn save_layout(what: &'static str, key: [u8; 16]) -> SaveLayout {
 
 /// Where the character being played is (see [`Menu::played`]) in the
 /// original release's main save file `current`, named with the game's own
-/// text ([`places`]). `previous` is the same file from the game's previous
-/// snapshot, if any. `None` on any doubt: a file that isn't this release's
-/// save, a menu block that doesn't decrypt, no clear character, or a place
-/// the game's text doesn't name.
-pub fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
+/// text ([`places`]). `previous` holds the [`play_times`] of the same file
+/// in the game's previous snapshot, if any. `None` on any doubt: a file
+/// that isn't this release's save, a menu block that doesn't decrypt, no
+/// clear character, or a place the game's text doesn't name.
+pub fn detect_location(current: &[u8], previous: Option<&PlayTimes>) -> Option<String> {
     detect(&SAVE, current, previous)
 }
 
 /// [`detect_location`] for Scholar of the First Sin.
-pub fn detect_sotfs_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
+pub fn detect_sotfs_location(current: &[u8], previous: Option<&PlayTimes>) -> Option<String> {
     detect(&SOTFS_SAVE, current, previous)
 }
 
-fn detect(save: &SaveLayout, current: &[u8], previous: Option<&[u8]>) -> Option<String> {
+fn detect(save: &SaveLayout, current: &[u8], previous: Option<&PlayTimes>) -> Option<String> {
     let menu = read_menu(save, current)?;
-    let previous = previous.and_then(|previous| read_menu(save, previous));
-    let index = menu.played(previous.as_ref())?;
+    let index = menu.played(previous)?;
     places::name(menu.slots[index].place_id).map(str::to_string)
+}
+
+/// The play times the game's next snapshot compares with this file's (see
+/// [`PlayTimes`]), when `bytes` is the original release's save whose menu
+/// block decrypts.
+pub fn play_times(bytes: &[u8]) -> Option<PlayTimes> {
+    read_menu(&SAVE, bytes).map(|menu| menu.recorded())
+}
+
+/// [`play_times`] for Scholar of the First Sin.
+pub fn sotfs_play_times(bytes: &[u8]) -> Option<PlayTimes> {
+    read_menu(&SOTFS_SAVE, bytes).map(|menu| menu.recorded())
 }
 
 /// The summaries in `bytes`, when it's `save`'s release's save whose menu
@@ -200,6 +212,16 @@ mod tests {
     use super::*;
     use crate::detect::{ds3, sl2};
     use std::ops::Range;
+
+    /// [`super::detect_location`], given the previous file itself.
+    fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
+        super::detect_location(current, previous.and_then(play_times).as_ref())
+    }
+
+    /// [`super::detect_sotfs_location`], given the previous file itself.
+    fn detect_sotfs_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
+        super::detect_sotfs_location(current, previous.and_then(sotfs_play_times).as_ref())
+    }
 
     fn character(slot: usize, seconds_played: u32, place_id: u32) -> Character {
         Character {

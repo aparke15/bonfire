@@ -10,13 +10,16 @@ use crate::{
     CharacterFormat, archive,
     context::{Context, Game},
     detect::{self, summary::SLOT_COUNT},
-    process, restore,
+    process, restore, save_files,
     snapshot::SnapshotKind,
+    stable,
     store::LockedSnapshotStore,
     take::{self, Details, SaveReading, Source, Taken},
     types::*,
 };
 use anyhow::{Context as _, bail};
+use camino::Utf8Path;
+use glob::Pattern;
 use layout::SaveLayout;
 
 /// Starts the notes of the safety snapshot a character copy takes.
@@ -109,7 +112,8 @@ fn read_slots(
     Ok((info.steam_id64, slots))
 }
 
-/// Reads the live save (see [`take::read_save`]).
+/// Reads the live save (see [`take::read_save`]): every save file, ready
+/// for the safety snapshot a copy takes.
 fn read_live<'a>(
     ctx: &'a Context,
     game: Game<'a>,
@@ -134,6 +138,53 @@ fn live_bytes(live: &SaveReading<'_>, file: &str) -> anyhow::Result<Vec<u8>> {
         .find(|(name, _)| name == file)
         .map(|(_, bytes)| bytes.clone())
         .context("the save file disappeared while reading")
+}
+
+/// A character file read from the live save, for listing.
+struct FromLive {
+    dir: String,
+    files: Vec<String>,
+    file: String,
+    bytes: Vec<u8>,
+}
+
+/// `wanted`, or the main character file, of the live save. Only that file
+/// is read, once it has stopped changing (see [`crate::stable`]): listing
+/// needs nothing else, so the other save files aren't read or hashed and
+/// running games aren't looked for. A copy reads the whole save instead
+/// ([`read_live`]).
+fn live_file(
+    ctx: &Context,
+    game: &Game<'_>,
+    format: CharacterFormat,
+    steam_id64: Option<&str>,
+    wanted: Option<&str>,
+) -> anyhow::Result<FromLive> {
+    let (source, _) = take::resolve_source(ctx, game, steam_id64)?;
+    let dir = Utf8Path::new(&source.path);
+    let patterns = &game.manifest.patterns;
+    let names = save_files::list_save_files(dir, patterns)?;
+    if names.is_empty() {
+        bail!("no save files matching {} in {dir}", patterns.join(", "));
+    }
+    let files = character_files(format, names.iter().map(String::as_str));
+    let file = pick_file(&files, wanted)?;
+    // Patterns match file names, so this one matches `file` and nothing
+    // else, but a file of the same name in a subfolder.
+    let name = file.rsplit('/').next().unwrap_or(&file);
+    let read = stable::read_save_files(dir, &[Pattern::escape(name)], ctx.stable_read())?;
+    let bytes = read
+        .contents
+        .into_iter()
+        .find(|(path, _)| *path == file)
+        .map(|(_, bytes)| bytes)
+        .context("the save file disappeared while reading")?;
+    Ok(FromLive {
+        dir: source.path,
+        files,
+        file,
+        bytes,
+    })
 }
 
 /// A character file read from a snapshot.
@@ -207,11 +258,14 @@ pub(crate) fn list(ctx: &Context, request: &CharactersRequest) -> anyhow::Result
             )
         }
         None => {
-            let live = read_live(ctx, game, request.steam_id64.as_deref())?;
-            let files = live_files(format, &live);
-            let file = pick_file(&files, request.file.as_deref())?;
-            let bytes = live_bytes(&live, &file)?;
-            (None, live.dir().to_string(), files, file, bytes)
+            let found = live_file(
+                ctx,
+                &game,
+                format,
+                request.steam_id64.as_deref(),
+                request.file.as_deref(),
+            )?;
+            (None, found.dir, found.files, found.file, found.bytes)
         }
     };
     let (steam_id64, slots) =
@@ -877,6 +931,17 @@ mod tests {
             .is_err()
         );
 
+        // Listing only reads, so it doesn't wait for the game to close.
+        let listed = api::list_characters(
+            &fixture.ctx_running("eldenring.exe"),
+            &CharactersRequest {
+                game_slug: "elden-ring".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(names(&listed)[0].as_deref(), Some("Main"));
+
         let error = api::list_characters(
             &fixture.ctx(),
             &CharactersRequest {
@@ -888,6 +953,93 @@ mod tests {
         assert!(
             format!("{error:#}").contains("isn't supported"),
             "{error:#}"
+        );
+    }
+
+    #[test]
+    fn listing_reads_only_the_listed_file_once_it_has_settled() {
+        use crate::stable::StableReadPolicy;
+        use std::time::{Duration, Instant};
+        let runner = fake::save(
+            ME,
+            &[Character {
+                slot: 0,
+                name: "Runner",
+                level: 1,
+                fill: 7,
+            }],
+        );
+        let fixture = Fixture::elden_ring(&runner);
+        // The game's backup copy, caught between being truncated and
+        // written: a read of every save file waits out the timeout for it.
+        fs::write(fixture.save_dir.join("ER0000.sl2.bak"), b"").unwrap();
+        let patient = StableReadPolicy {
+            retry_delay: Duration::from_millis(1),
+            timeout: Duration::from_secs(30),
+        };
+        let list = CharactersRequest {
+            game_slug: "elden-ring".into(),
+            ..Default::default()
+        };
+        let started = Instant::now();
+        let listed = api::list_characters(&fixture.ctx().with_stable_read(patient), &list).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(listed.files, ["ER0000.sl2"]);
+        assert_eq!(names(&listed)[0].as_deref(), Some("Runner"));
+
+        // The listed file itself caught mid-write is read once written.
+        let save = fixture.save_dir.join("ER0000.sl2");
+        fs::write(&save, b"").unwrap();
+        let listed = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                fs::write(&save, &runner).unwrap();
+            });
+            api::list_characters(&fixture.ctx(), &list).unwrap()
+        });
+        assert_eq!(names(&listed)[0].as_deref(), Some("Runner"));
+    }
+
+    #[test]
+    fn lists_a_file_in_a_subfolder_or_named_like_a_pattern() {
+        let fixture = Fixture::elden_ring(&fake::save(ME, &[]));
+        let named = |name| {
+            fake::save(
+                ME,
+                &[Character {
+                    slot: 0,
+                    name,
+                    level: 1,
+                    fill: 7,
+                }],
+            )
+        };
+        let old = fixture.save_dir.join("old");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("ER0000.sl2"), named("Old")).unwrap();
+        fs::write(fixture.save_dir.join("ER0000 [copy].sl2"), named("Copy")).unwrap();
+        let ctx = fixture.ctx();
+        let list = |file: &str| {
+            api::list_characters(
+                &ctx,
+                &CharactersRequest {
+                    game_slug: "elden-ring".into(),
+                    file: Some(file.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let listed = list("old/ER0000.sl2");
+        assert_eq!(
+            listed.files,
+            ["ER0000 [copy].sl2", "ER0000.sl2", "old/ER0000.sl2"]
+        );
+        assert_eq!(names(&listed)[0].as_deref(), Some("Old"));
+        assert_eq!(names(&list("ER0000.sl2"))[0], None);
+        assert_eq!(
+            names(&list("ER0000 [copy].sl2"))[0].as_deref(),
+            Some("Copy")
         );
     }
 }

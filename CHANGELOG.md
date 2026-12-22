@@ -4,6 +4,9 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Changed
+- The Characters tab opens faster on the live save: it reads the save once for both sides instead of twice, and reads only the character file it lists, once that file has stopped changing, instead of every save file. On an Elden Ring save of about 28 MB with its `.bak` and a `.co2`, it takes about 170 ms instead of 280 to 370 ms. A save file the game is still writing, such as its `.bak`, no longer holds up the list. `savectl characters` reads the live save the same way. Copying a character still reads the whole save, to keep it as a safety snapshot first.
+
 ## [0.1.0-beta.4] - 2026-12-19
 
 Instant quitout, detected locations and moving characters for Sekiro and the Dark Souls games, and Elden Ring locations that cover the whole map and name the last rested Site of Grace.

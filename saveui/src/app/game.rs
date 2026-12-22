@@ -60,8 +60,7 @@ impl SaveUiApp {
                     RichText::new("Characters").strong(),
                 );
                 if before != self.tab && self.tab == GameTab::Characters {
-                    self.load_characters(true);
-                    self.load_characters(false);
+                    self.load_characters(true, true);
                 }
             });
         } else {

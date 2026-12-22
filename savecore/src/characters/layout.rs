@@ -490,18 +490,153 @@ fn check_index(index: usize) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Replaces every `old` in `data` with `new` (the same length), and says
-/// how many there were.
-fn replace_all(data: &mut [u8], old: &[u8], new: &[u8]) -> usize {
+/// Replaces every `old` in `data` with `new`, and says how many there were.
+/// It goes left to right and carries on after each replacement: of two
+/// `old`s that overlap only the first is replaced, and replaced bytes aren't
+/// searched again.
+fn replace_all(data: &mut [u8], old: &[u8; 8], new: &[u8; 8]) -> usize {
+    let finder = memchr::memmem::Finder::new(old);
     let (mut at, mut count) = (0, 0);
-    while let Some(found) = data[at..]
-        .windows(old.len())
-        .position(|window| window == old)
-    {
+    while let Some(found) = finder.find(&data[at..]) {
         let start = at + found;
         data[start..start + new.len()].copy_from_slice(new);
         count += 1;
         at = start + new.len();
     }
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OLD: [u8; 8] = 76561197960265729u64.to_le_bytes();
+    const NEW: [u8; 8] = 76561198012345678u64.to_le_bytes();
+
+    /// [`replace_all`] as it was before it used `memmem` (#130): what it has
+    /// to agree with.
+    fn replace_all_by_windows(data: &mut [u8], old: &[u8], new: &[u8]) -> usize {
+        let (mut at, mut count) = (0, 0);
+        while let Some(found) = data[at..]
+            .windows(old.len())
+            .position(|window| window == old)
+        {
+            let start = at + found;
+            data[start..start + new.len()].copy_from_slice(new);
+            count += 1;
+            at = start + new.len();
+        }
+        count
+    }
+
+    /// `replace_all` on a copy of `data`, checked against
+    /// [`replace_all_by_windows`].
+    fn replaced(data: &[u8], old: [u8; 8], new: [u8; 8]) -> (Vec<u8>, usize) {
+        let mut ours = data.to_vec();
+        let count = replace_all(&mut ours, &old, &new);
+        let mut reference = data.to_vec();
+        let reference_count = replace_all_by_windows(&mut reference, &old, &new);
+        assert_eq!((&ours, count), (&reference, reference_count));
+        (ours, count)
+    }
+
+    /// xorshift64: the same noise on every run.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next_u64() % n as u64) as usize
+        }
+    }
+
+    #[test]
+    fn replaces_every_id_including_at_the_ends() {
+        let data = [&OLD[..], &[7; 5], &OLD, &OLD, &[7; 3], &OLD].concat();
+        assert_eq!(
+            replaced(&data, OLD, NEW),
+            ([&NEW[..], &[7; 5], &NEW, &NEW, &[7; 3], &NEW].concat(), 4)
+        );
+        assert_eq!(replaced(&OLD, OLD, NEW), (NEW.to_vec(), 1));
+    }
+
+    #[test]
+    fn no_id_changes_nothing() {
+        let mut near = OLD;
+        near[7] ^= 1;
+        for data in [&[][..], &OLD[..7], &OLD[1..], &near, &[0; 64]] {
+            assert_eq!(replaced(data, OLD, NEW), (data.to_vec(), 0), "{data:?}");
+        }
+    }
+
+    #[test]
+    fn overlapping_ids_are_replaced_left_to_right_once() {
+        // Twenty 0s hold two whole 8-byte runs of 0s, then four 0s too few
+        // for a third.
+        assert_eq!(
+            replaced(&[0; 20], [0; 8], [9; 8]),
+            ([&[9; 16][..], &[0; 4]].concat(), 2)
+        );
+        let pairs = [1, 2, 1, 2, 1, 2, 1, 2];
+        assert_eq!(
+            replaced(&[1, 2, 1, 2, 1, 2, 1, 2, 1, 2], pairs, [9; 8]),
+            ([9, 9, 9, 9, 9, 9, 9, 9, 1, 2].to_vec(), 1)
+        );
+        // The replacement and the bytes after it would make another, but
+        // the search goes on after it.
+        assert_eq!(
+            replaced(&[1; 15], [1; 8], [2, 1, 1, 1, 1, 1, 1, 1]),
+            ([&[2][..], &[1; 14]].concat(), 1)
+        );
+    }
+
+    #[test]
+    fn replaces_what_the_windows_loop_replaced() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut found = 0;
+        for case in 0..5_000 {
+            // Two to four distinct bytes, so IDs and overlapping IDs come up
+            // often.
+            let alphabet = 2 + case % 3;
+            let len = rng.below(200);
+            let data: Vec<_> = (0..len).map(|_| rng.below(alphabet) as u8).collect();
+            let old = match rng.below(3) {
+                // One that's there, when the data is long enough.
+                0 if len >= 8 => {
+                    let at = rng.below(len - 7);
+                    data[at..at + 8].try_into().unwrap()
+                }
+                // A periodic one, which overlaps itself.
+                1 => {
+                    let period = 1 + rng.below(3);
+                    std::array::from_fn(|i| (i % period) as u8)
+                }
+                _ => std::array::from_fn(|_| rng.below(alphabet) as u8),
+            };
+            let new = std::array::from_fn(|_| rng.below(alphabet) as u8);
+            found += replaced(&data, old, new).1;
+        }
+        assert!(found > 1_000, "{found}");
+
+        // A slot's worth of noise with the ID planted at both ends, back to
+        // back, and here and there.
+        let mut slot = vec![0u8; 0x28_0000];
+        for chunk in slot.chunks_mut(8) {
+            chunk.copy_from_slice(&rng.next_u64().to_le_bytes()[..chunk.len()]);
+        }
+        let last = slot.len() - 8;
+        for at in [0, 8, 16, 0x1_0000, 0x1_0007, 0x1B_F99F, last - 8, last] {
+            slot[at..at + 8].copy_from_slice(&OLD);
+        }
+        // The ID starts and ends with 01, so the one at 0x1_0007 overlaps
+        // the one before it by that byte: only the first is replaced.
+        let (_, count) = replaced(&slot, OLD, NEW);
+        assert_eq!(count, 7);
+    }
 }

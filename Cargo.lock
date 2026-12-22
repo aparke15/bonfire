@@ -3060,7 +3060,7 @@ dependencies = [
 
 [[package]]
 name = "savecore"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 dependencies = [
  "aes",
  "anyhow",
@@ -3086,7 +3086,7 @@ dependencies = [
 
 [[package]]
 name = "savectl"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 dependencies = [
  "anyhow",
  "camino",
@@ -3101,7 +3101,7 @@ dependencies = [
 
 [[package]]
 name = "saveui"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 dependencies = [
  "anyhow",
  "ashpd",

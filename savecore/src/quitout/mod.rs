@@ -22,7 +22,8 @@ mod pe;
 use crate::{
     context::{Context, Game},
     memory::ProcessMemory,
-    process, resolve, save_files,
+    process::{self, ProcessInfo},
+    resolve, save_files,
 };
 use anyhow::{Context as _, bail};
 use camino::Utf8PathBuf;
@@ -93,7 +94,12 @@ pub(crate) type Cache = Arc<Mutex<Option<Resolved>>>;
 /// Sets the game's quit-to-title request when a character is loaded.
 /// Returns whether it did.
 pub(crate) fn quit(ctx: &Context, game: Game<'_>) -> anyhow::Result<bool> {
-    let attached = Attached::new(ctx, game)?;
+    let name = &game.manifest.name;
+    let spec = games::spec(&game.manifest.slug)
+        .with_context(|| format!("instant quitout isn't available for {name}"))?;
+    let processes = ctx.processes().running_processes()?;
+    let pid = running_pid(game, &processes).with_context(|| format!("{name} isn't running"))?;
+    let attached = Attached::new(ctx, game, spec, pid)?;
     if !attached.in_game()? {
         return Ok(false);
     }
@@ -101,15 +107,23 @@ pub(crate) fn quit(ctx: &Context, game: Game<'_>) -> anyhow::Result<bool> {
     Ok(true)
 }
 
-/// For a quickload: quits out when the game is supported, running and has a
+/// For a quickload: quits out when the game is supported, running (in
+/// `processes`, the process table the caller has just read) and has a
 /// character loaded, then waits for the title screen and the save the game
 /// writes on the way. Returns whether it quit out; otherwise there was
 /// nothing to wait for.
-pub(crate) fn quit_and_wait(ctx: &Context, game: Game<'_>) -> anyhow::Result<bool> {
-    if !is_supported(&game.manifest.slug) || running_pid(ctx, game)?.is_none() {
+pub(crate) fn quit_and_wait(
+    ctx: &Context,
+    game: Game<'_>,
+    processes: &[ProcessInfo],
+) -> anyhow::Result<bool> {
+    let Some(spec) = games::spec(&game.manifest.slug) else {
         return Ok(false);
-    }
-    let attached = Attached::new(ctx, game)?;
+    };
+    let Some(pid) = running_pid(game, processes) else {
+        return Ok(false);
+    };
+    let attached = Attached::new(ctx, game, spec, pid)?;
     if !attached.in_game()? {
         return Ok(false);
     }
@@ -132,14 +146,11 @@ pub(crate) fn quit_and_wait(ctx: &Context, game: Game<'_>) -> anyhow::Result<boo
     Ok(true)
 }
 
-fn running_pid(ctx: &Context, game: Game<'_>) -> anyhow::Result<Option<u32>> {
-    let processes = ctx.processes().running_processes()?;
-    Ok(
-        process::game_activity_from_processes(game.manifest, &processes)
-            .running_processes
-            .first()
-            .map(|process| process.pid),
-    )
+fn running_pid(game: Game<'_>, processes: &[ProcessInfo]) -> Option<u32> {
+    process::game_activity_from_processes(game.manifest, processes)
+        .running_processes
+        .first()
+        .map(|process| process.pid)
 }
 
 /// A supported game's process, opened, with its globals found.
@@ -151,11 +162,9 @@ struct Attached {
 }
 
 impl Attached {
-    fn new(ctx: &Context, game: Game<'_>) -> anyhow::Result<Self> {
+    /// Opens the game's process `pid`; `spec` is the game's.
+    fn new(ctx: &Context, game: Game<'_>, spec: &'static Spec, pid: u32) -> anyhow::Result<Self> {
         let name = game.manifest.name.clone();
-        let spec = games::spec(&game.manifest.slug)
-            .with_context(|| format!("instant quitout isn't available for {name}"))?;
-        let pid = running_pid(ctx, game)?.with_context(|| format!("{name} isn't running"))?;
         let memory = ctx.memory().open(pid)?;
         let modules = memory
             .modules()
@@ -663,7 +672,10 @@ pub mod fake {
 mod tests {
     use super::fake::{FakeGame, FakeMemory};
     use super::*;
-    use crate::{memory::Module, test_support::Fixture};
+    use crate::{
+        memory::Module,
+        test_support::{CountedProcesses, Fixture, process_named},
+    };
 
     fn ctx(fixture: &Fixture, memory: &FakeMemory) -> Context {
         fixture
@@ -747,8 +759,40 @@ mod tests {
         let error = format!("{:#}", quit(&ctx, ctx.game("ac6").unwrap()).unwrap_err());
         assert!(error.contains("isn't available"), "{error}");
         // A quickload just goes ahead.
-        assert!(!quit_and_wait(&ctx, ctx.game("ds3").unwrap()).unwrap());
-        assert!(!quit_and_wait(&ctx, ctx.game("ac6").unwrap()).unwrap());
+        assert!(!quit_and_wait(&ctx, ctx.game("ds3").unwrap(), &[]).unwrap());
+        assert!(!quit_and_wait(&ctx, ctx.game("ac6").unwrap(), &running("eldenring.exe")).unwrap());
+    }
+
+    fn running(exe: &str) -> Vec<ProcessInfo> {
+        vec![process_named(exe)]
+    }
+
+    #[test]
+    fn quitting_out_reads_the_process_table_once() {
+        let fixture = Fixture::ds3();
+        let memory = FakeMemory::new(FakeGame::ds3(true));
+        let processes = CountedProcesses::running("DarkSoulsIII.exe");
+        let ctx = fixture
+            .ctx_with(processes.clone())
+            .with_memory_provider(memory.clone());
+
+        assert!(quit(&ctx, ctx.game("ds3").unwrap()).unwrap());
+        assert_eq!(processes.reads(), 1);
+
+        // The quickload's quitout is given the table it reads.
+        let mut game = FakeGame::ds3(true);
+        game.unload_on_write = Some(FakeGame::ds3_player());
+        *memory.0.lock().unwrap() = game;
+        let ctx = ctx.with_quitout_policy(QuitoutPolicy {
+            poll: Duration::from_millis(5),
+            quiet: Duration::from_millis(10),
+            save_grace: Duration::from_millis(20),
+            ..QuitoutPolicy::default()
+        });
+        assert!(
+            quit_and_wait(&ctx, ctx.game("ds3").unwrap(), &running("DarkSoulsIII.exe")).unwrap()
+        );
+        assert_eq!(processes.reads(), 1);
     }
 
     #[test]
@@ -785,7 +829,9 @@ mod tests {
             settle_timeout: Duration::from_secs(5),
         });
 
-        assert!(quit_and_wait(&ctx, ctx.game("ds3").unwrap()).unwrap());
+        assert!(
+            quit_and_wait(&ctx, ctx.game("ds3").unwrap(), &running("DarkSoulsIII.exe")).unwrap()
+        );
         assert_eq!(memory.game().writes.len(), 1);
     }
 
@@ -801,7 +847,8 @@ mod tests {
 
         let error = format!(
             "{:#}",
-            quit_and_wait(&ctx, ctx.game("ds3").unwrap()).unwrap_err()
+            quit_and_wait(&ctx, ctx.game("ds3").unwrap(), &running("DarkSoulsIII.exe"))
+                .unwrap_err()
         );
 
         assert!(error.contains("hadn't reached the title screen"), "{error}");

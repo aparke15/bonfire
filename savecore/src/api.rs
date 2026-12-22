@@ -94,7 +94,12 @@ pub fn restore_game(
     dry_run: bool,
 ) -> anyhow::Result<RestoreResult> {
     let store = (!dry_run).then(|| ctx.lock_backup_root()).transpose()?;
-    restore::restore(ctx, store.as_ref(), &with_configured_account(ctx, request))
+    restore::restore(
+        ctx,
+        store.as_ref(),
+        &with_configured_account(ctx, request),
+        None,
+    )
 }
 
 /// `request`, restoring into the configured Steam account when it names
@@ -147,11 +152,22 @@ pub fn quicksave(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quicks
 pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<QuickloadResult> {
     let request = &with_configured_quick_account(ctx, request);
     let game = ctx.game(&request.game_slug)?;
+    // The process table the quitout read, for the restore to go on with
+    // when there was nothing to quit out of. After a quitout and its wait,
+    // the restore reads it again.
+    let mut processes = None;
     let quit_out = if request.quit_out_first {
         // Leave the game only when there's something to load.
         quick_slot(&ctx.snapshots(), &request.game_slug)?;
-        quitout::quit_and_wait(ctx, game)
-            .context("couldn't quit to the title screen first, so nothing was loaded")?
+        let mut quit_out = || {
+            let seen = ctx.processes().running_processes()?;
+            let quit_out = quitout::quit_and_wait(ctx, game, &seen)?;
+            if !quit_out {
+                processes = Some(seen);
+            }
+            anyhow::Ok(quit_out)
+        };
+        quit_out().context("couldn't quit to the title screen first, so nothing was loaded")?
     } else {
         false
     };
@@ -166,6 +182,7 @@ pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quickl
             steam_id64: request.steam_id64.clone().or(loaded.metadata.steam_id64),
             allow_while_running: true,
         },
+        processes,
     )?;
     let attempts = store
         .update_metadata(&snapshot_id, |metadata| {
@@ -1540,6 +1557,46 @@ mod tests {
         assert!(!result.quit_out);
         assert!(memory.game().writes.is_empty());
         assert_eq!(fs::read(fixture.save_file()).unwrap(), b"before the boss");
+    }
+
+    #[test]
+    fn quickload_reads_the_process_table_again_only_after_quitting_out() {
+        use quitout::fake::{FakeGame, FakeMemory};
+        let fixture = Fixture::ds3();
+        quicksave_with(&fixture, b"before the boss");
+        let mut deaths = 0;
+        let mut quickload_reads = |game: FakeGame, request: &QuickRequest| {
+            deaths += 1;
+            fs::write(fixture.save_file(), format!("died {deaths} times")).unwrap();
+            let processes = crate::test_support::CountedProcesses::running("DarkSoulsIII.exe");
+            let ctx = fixture
+                .ctx_with(processes.clone())
+                .with_memory_provider(FakeMemory::new(game))
+                .with_quitout_policy(quitout::QuitoutPolicy {
+                    poll: std::time::Duration::from_millis(5),
+                    quiet: std::time::Duration::from_millis(10),
+                    save_grace: std::time::Duration::from_millis(20),
+                    ..quitout::QuitoutPolicy::default()
+                });
+            let result = quickload(&ctx, request).unwrap();
+            assert_eq!(fs::read(fixture.save_file()).unwrap(), b"before the boss");
+            assert!(result.restore.safety_backup.is_some());
+            (result.quit_out, processes.reads())
+        };
+
+        assert_eq!(
+            quickload_reads(FakeGame::ds3(true), &QuickRequest::new("ds3")),
+            (false, 1)
+        );
+        // At the title screen: the restore goes on with the quitout's table.
+        assert_eq!(
+            quickload_reads(FakeGame::ds3(false), &quit_out_first()),
+            (false, 1)
+        );
+        // After the wait for the title screen, the restore looks again.
+        let mut game = FakeGame::ds3(true);
+        game.unload_on_write = Some(FakeGame::ds3_player());
+        assert_eq!(quickload_reads(game, &quit_out_first()), (true, 2));
     }
 
     #[test]

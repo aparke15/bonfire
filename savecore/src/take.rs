@@ -37,8 +37,14 @@ pub(crate) enum Source {
     /// The existing candidate with the most save files, optionally for one
     /// Steam account.
     Resolve { steam_id64: Option<String> },
-    /// The save a restore is about to overwrite (one of the candidates).
-    Target(ResolvedSaveCandidate, Vec<ResolvedSaveCandidate>),
+    /// The save a restore is about to overwrite (one of the candidates),
+    /// with the game-activity warnings of the restore's plan, which has
+    /// just read the process table.
+    Target(
+        ResolvedSaveCandidate,
+        Vec<ResolvedSaveCandidate>,
+        Vec<ActivityWarning>,
+    ),
 }
 
 /// What the player chose to attach to a snapshot.
@@ -81,15 +87,19 @@ pub(crate) struct SaveReading<'a> {
 
 /// Resolves `source` and reads its save files in a stable state (see
 /// [`crate::stable`]). Fails when there are none. Also collects the
-/// game-activity warnings, which every result reports.
+/// game-activity warnings, which every result reports ([`Source::Target`]
+/// brings its own).
 pub(crate) fn read_save<'a>(
     ctx: &'a Context,
     game: Game<'a>,
     source: Source,
 ) -> anyhow::Result<SaveReading<'a>> {
-    let (source, candidates) = match source {
-        Source::Resolve { steam_id64 } => resolve_source(ctx, &game, steam_id64.as_deref())?,
-        Source::Target(target, candidates) => (target, candidates),
+    let (source, candidates, activity_warnings) = match source {
+        Source::Resolve { steam_id64 } => {
+            let (source, candidates) = resolve_source(ctx, &game, steam_id64.as_deref())?;
+            (source, candidates, None)
+        }
+        Source::Target(target, candidates, warnings) => (target, candidates, Some(warnings)),
     };
     let patterns = &game.manifest.patterns;
     let dir = Utf8Path::new(&source.path);
@@ -97,7 +107,10 @@ pub(crate) fn read_save<'a>(
     if current.files.is_empty() {
         bail!("no save files matching {} in {dir}", patterns.join(", "));
     }
-    let activity_warnings = process::activity_warnings(game.manifest, ctx.processes())?;
+    let activity_warnings = match activity_warnings {
+        Some(warnings) => warnings,
+        None => process::activity_warnings(game.manifest, ctx.processes())?,
+    };
     Ok(SaveReading {
         ctx,
         game,

@@ -16,7 +16,10 @@ use std::{
     fs,
     io::Write,
     ops::Deref,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 pub const STEAM_ID: &str = "76561198000000000";
@@ -104,7 +107,36 @@ impl ProcessProvider for SharedProcesses {
     }
 }
 
-fn process_named(exe: &str) -> ProcessInfo {
+/// A process table that counts how often it is read. Clones share the
+/// count.
+#[derive(Clone, Default)]
+pub struct CountedProcesses {
+    processes: Vec<ProcessInfo>,
+    reads: Arc<AtomicUsize>,
+}
+
+impl CountedProcesses {
+    pub fn running(exe: &str) -> Self {
+        Self {
+            processes: vec![process_named(exe)],
+            ..Self::default()
+        }
+    }
+
+    pub fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
+}
+
+impl ProcessProvider for CountedProcesses {
+    fn running_processes(&self) -> anyhow::Result<Vec<ProcessInfo>> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Ok(self.processes.clone())
+    }
+}
+
+/// A running process with the executable `exe`.
+pub fn process_named(exe: &str) -> ProcessInfo {
     ProcessInfo {
         pid: 4242,
         exe_name: Some(exe.into()),

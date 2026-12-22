@@ -6,12 +6,15 @@
 //! have). Each file is written to a temporary file next to its target and
 //! renamed over it; if the rename is refused (Windows, file held open by the
 //! game) the contents are copied in place instead. Any failure puts back the
-//! files already replaced.
+//! files already replaced, each kept aside as a hard link to it (as a copy
+//! where the file system has no hard links, or the file is written in
+//! place).
 
 use crate::{
     archive,
     context::{Context, Game},
-    process, resolve,
+    process::{self, ProcessInfo},
+    resolve,
     save_files::{self, TEMP_PREFIX},
     snapshot::{self, LoadedSnapshot, SnapshotKind, SnapshotMetadata},
     store::LockedSnapshotStore,
@@ -37,10 +40,16 @@ struct Planned<'a> {
 }
 
 pub(crate) fn plan(ctx: &Context, request: &RestoreRequest) -> anyhow::Result<RestorePlanResult> {
-    Ok(plan_inner(ctx, request)?.result)
+    Ok(plan_inner(ctx, request, None)?.result)
 }
 
-fn plan_inner<'a>(ctx: &'a Context, request: &RestoreRequest) -> anyhow::Result<Planned<'a>> {
+/// Plans the restore. `processes` is the process table when the caller has
+/// just read it; otherwise it is read here.
+fn plan_inner<'a>(
+    ctx: &'a Context,
+    request: &RestoreRequest,
+    processes: Option<Vec<ProcessInfo>>,
+) -> anyhow::Result<Planned<'a>> {
     let game = ctx.game(&request.game_slug)?;
     let manifest = game.manifest;
     let store = ctx.snapshots();
@@ -114,7 +123,11 @@ fn plan_inner<'a>(ctx: &'a Context, request: &RestoreRequest) -> anyhow::Result<
         }
         _ => false,
     };
-    let activity_warnings = process::activity_warnings(manifest, ctx.processes())?;
+    let processes = match processes {
+        Some(processes) => processes,
+        None => ctx.processes().running_processes()?,
+    };
+    let activity_warnings = process::game_activity_from_processes(manifest, &processes).warnings;
     if !activity_warnings.is_empty() {
         warnings.push(if request.allow_while_running {
             RestorePlanWarning::RestoringWhileRunning
@@ -171,18 +184,21 @@ fn target_warnings(
 }
 
 /// Restores a snapshot. `store` is the backup-root lock; without it this is
-/// a dry run.
+/// a dry run. `processes` is the process table when the caller has just
+/// read it; otherwise it is read here, once for the plan and the safety
+/// snapshot.
 pub(crate) fn restore(
     ctx: &Context,
     store: Option<&LockedSnapshotStore<'_>>,
     request: &RestoreRequest,
+    processes: Option<Vec<ProcessInfo>>,
 ) -> anyhow::Result<RestoreResult> {
     let Planned {
         game,
         snapshot,
         target,
         result: plan,
-    } = plan_inner(ctx, request)?;
+    } = plan_inner(ctx, request, processes)?;
     if !plan.blocking_warnings.is_empty() {
         let reasons = plan
             .blocking_warnings
@@ -243,7 +259,11 @@ pub(crate) fn restore(
         let reading = take::read_save(
             ctx,
             game,
-            Source::Target(target.clone(), plan.resolved_candidates.clone()),
+            Source::Target(
+                target.clone(),
+                plan.resolved_candidates.clone(),
+                plan.activity_warnings.clone(),
+            ),
         )?;
         if reading.files() == snapshot.metadata.files {
             current_save_matches = Some(plan.snapshot.id.clone());
@@ -284,9 +304,11 @@ pub(crate) fn restore(
     })
 }
 
+/// A file [`apply`] may have changed, and how to undo it.
 struct Replaced {
     target: Utf8PathBuf,
-    /// Copy of the file that was there before, if any.
+    /// The file that was there before, if any, kept aside: a hard link to
+    /// it or a copy of it.
     previous: Option<Utf8PathBuf>,
 }
 
@@ -294,26 +316,9 @@ struct Replaced {
 pub(crate) fn apply(dir: &Utf8Path, files: &[(String, Vec<u8>)]) -> anyhow::Result<()> {
     fs::create_dir_all(dir).with_context(|| format!("failed to create {dir}"))?;
     let mut replaced = Vec::new();
-    let outcome = files.iter().try_for_each(|(relative, bytes)| {
-        let target = dir.join(relative);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("failed to create {parent}"))?;
-        }
-        let staged = temp_sibling(&target, "new");
-        write_synced(&staged, bytes)?;
-        let previous = if target.exists() {
-            let copy = temp_sibling(&target, "old");
-            fs::copy(&target, &copy).with_context(|| format!("failed to copy {target} aside"))?;
-            Some(copy)
-        } else {
-            None
-        };
-        replaced.push(Replaced {
-            target: target.clone(),
-            previous,
-        });
-        replace_file(&staged, &target)
-    });
+    let outcome = files
+        .iter()
+        .try_for_each(|(relative, bytes)| write_file(&dir.join(relative), bytes, &mut replaced));
 
     let mut cleanup_errors = Vec::new();
     if let Err(error) = outcome {
@@ -336,8 +341,89 @@ pub(crate) fn apply(dir: &Utf8Path, files: &[(String, Vec<u8>)]) -> anyhow::Resu
     Ok(())
 }
 
-/// Moves `source` over `target`; falls back to copying the contents into
-/// `target` when the OS refuses the rename.
+/// Puts `bytes` at `target`: written to a temporary file next to it and
+/// renamed over it, so `target` always holds a whole file, old or new. When
+/// the OS refuses the rename (Windows, the file held open by the game), the
+/// contents are written into `target` in place. Adds `target` to `replaced`,
+/// with what puts it back, as soon as it may have changed.
+fn write_file(target: &Utf8Path, bytes: &[u8], replaced: &mut Vec<Replaced>) -> anyhow::Result<()> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("failed to create {parent}"))?;
+    }
+    let staged = temp_sibling(target, "new");
+    write_synced(&staged, bytes)?;
+    let previous = if target.exists() {
+        Some(set_aside(target)?)
+    } else {
+        None
+    };
+    let Err(rename_error) = fs::rename(&staged, target) else {
+        replaced.push(Replaced {
+            target: target.to_path_buf(),
+            previous: previous.map(Aside::into_path),
+        });
+        return Ok(());
+    };
+    // Written in place, the file changes under every name it has, a hard
+    // link included, so only a copy can undo that.
+    let previous = match previous {
+        Some(Aside::Link(link)) => {
+            let copy = copy_aside(target)?;
+            // Of no more use; when it can't go now, cleanup tries again.
+            let _ = fs::remove_file(&link);
+            Some(copy)
+        }
+        Some(Aside::Copy(copy)) => Some(copy),
+        None => None,
+    };
+    replaced.push(Replaced {
+        target: target.to_path_buf(),
+        previous,
+    });
+    write_synced(target, bytes).with_context(|| {
+        format!("failed to replace {target} (rename failed too: {rename_error})")
+    })?;
+    remove_if_exists(&staged)
+}
+
+/// The file a restore replaces, kept to put back if a later step fails.
+enum Aside {
+    /// A hard link: a second name for the same file, which copies nothing.
+    /// It holds the old contents only while the file is replaced by a
+    /// rename, never written to.
+    Link(Utf8PathBuf),
+    Copy(Utf8PathBuf),
+}
+
+impl Aside {
+    fn into_path(self) -> Utf8PathBuf {
+        match self {
+            Self::Link(path) | Self::Copy(path) => path,
+        }
+    }
+}
+
+/// Keeps the file at `target` aside: as a hard link where the file system
+/// allows one, else as a copy. The link has its own name, never `old`, so
+/// no Bonfire, this one or an earlier one, ever copies into it, which would
+/// write into the save itself.
+fn set_aside(target: &Utf8Path) -> anyhow::Result<Aside> {
+    let link = temp_sibling(target, "link");
+    // One left by a restore that was cut short is replaced.
+    if remove_if_exists(&link).is_ok() && fs::hard_link(target, &link).is_ok() {
+        return Ok(Aside::Link(link));
+    }
+    copy_aside(target).map(Aside::Copy)
+}
+
+fn copy_aside(target: &Utf8Path) -> anyhow::Result<Utf8PathBuf> {
+    let copy = temp_sibling(target, "old");
+    fs::copy(target, &copy).with_context(|| format!("failed to copy {target} aside"))?;
+    Ok(copy)
+}
+
+/// Moves `source` over `target`, to put back a file kept aside; falls back
+/// to copying the contents into `target` when the OS refuses the rename.
 fn replace_file(source: &Utf8Path, target: &Utf8Path) -> anyhow::Result<()> {
     let Err(rename_error) = fs::rename(source, target) else {
         return Ok(());
@@ -369,7 +455,7 @@ fn remove_if_exists(path: &Utf8Path) -> anyhow::Result<()> {
 fn remove_temp_files(dir: &Utf8Path, files: &[(String, Vec<u8>)]) {
     for (relative, _) in files {
         let target = dir.join(relative);
-        for kind in ["new", "old"] {
+        for kind in ["new", "link", "old"] {
             let _ = fs::remove_file(temp_sibling(&target, kind));
         }
     }
@@ -421,10 +507,23 @@ mod tests {
         assert_eq!(leftovers, 0);
     }
 
+    /// Restore's temporary files left in `dir`.
+    fn leftovers(dir: &Utf8Path) -> Vec<String> {
+        fs::read_dir(dir.as_std_path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(TEMP_PREFIX))
+            .collect()
+    }
+
     #[test]
     fn apply_rolls_back_earlier_files_when_a_later_one_fails() {
         let dir = crate::test_support::temp_dir();
         fs::write(dir.join("a.sl2"), b"old a").unwrap();
+        #[cfg(unix)]
+        let original =
+            std::os::unix::fs::MetadataExt::ino(&fs::metadata(dir.join("a.sl2")).unwrap());
         // A directory where a file should go makes the second write fail.
         fs::create_dir_all(dir.join("b.sl2/blocker")).unwrap();
 
@@ -440,8 +539,111 @@ mod tests {
 
         assert!(!format!("{err:#}").is_empty());
         assert_eq!(fs::read(dir.join("a.sl2")).unwrap(), b"old a");
+        // Put back from a hard link: the very file that was there, not a
+        // copy of it.
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::ino(&fs::metadata(dir.join("a.sl2")).unwrap()),
+            original
+        );
         assert!(!dir.join("c.sl2").exists());
-        assert!(!dir.join(format!("{TEMP_PREFIX}new-a.sl2")).exists());
-        assert!(!dir.join(format!("{TEMP_PREFIX}old-a.sl2")).exists());
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    }
+
+    #[test]
+    fn apply_rolls_back_from_a_copy_where_it_cannot_link() {
+        let dir = crate::test_support::temp_dir();
+        fs::write(dir.join("a.sl2"), b"old a").unwrap();
+        // Something in the link's place, which can't be removed, stands in
+        // for a file system without hard links.
+        let link = dir.join(format!("{TEMP_PREFIX}link-a.sl2"));
+        fs::create_dir_all(link.join("blocker")).unwrap();
+        fs::create_dir_all(dir.join("b.sl2/blocker")).unwrap();
+
+        apply(&dir, &[("a.sl2".into(), b"new a".to_vec())]).unwrap();
+        assert_eq!(fs::read(dir.join("a.sl2")).unwrap(), b"new a");
+
+        apply(
+            &dir,
+            &[
+                ("a.sl2".into(), b"newer a".to_vec()),
+                ("b.sl2".into(), b"b".to_vec()),
+            ],
+        )
+        .unwrap_err();
+        assert_eq!(fs::read(dir.join("a.sl2")).unwrap(), b"new a");
+        assert_eq!(leftovers(&dir), [format!("{TEMP_PREFIX}link-a.sl2")]);
+    }
+
+    /// A game that holds its save open without sharing delete: renaming over
+    /// the save is refused, writing into it isn't.
+    #[cfg(windows)]
+    #[test]
+    fn a_save_held_open_is_written_in_place_and_rolled_back_from_a_copy() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+        let dir = crate::test_support::temp_dir();
+        fs::write(dir.join("a.sl2"), b"old a").unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(dir.join("a.sl2"))
+            .unwrap();
+        assert!(fs::rename(dir.join("a.sl2"), dir.join("moved.sl2")).is_err());
+
+        apply(&dir, &[("a.sl2".into(), b"new a".to_vec())]).unwrap();
+        assert_eq!(fs::read(dir.join("a.sl2")).unwrap(), b"new a");
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+
+        // Written in place, a.sl2 is put back from a real copy: a hard link
+        // would have been overwritten with it.
+        fs::create_dir_all(dir.join("b.sl2/blocker")).unwrap();
+        let err = apply(
+            &dir,
+            &[
+                ("a.sl2".into(), b"newer a".to_vec()),
+                ("b.sl2".into(), b"b".to_vec()),
+            ],
+        )
+        .unwrap_err();
+        assert!(!format!("{err:#}").contains("could not undo"), "{err:#}");
+        assert_eq!(fs::read(dir.join("a.sl2")).unwrap(), b"new a");
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+        drop(held);
+    }
+
+    #[test]
+    fn a_restore_reads_the_process_table_once() {
+        let fixture = crate::test_support::Fixture::ds3();
+        let ctx = fixture.ctx();
+        let snapshot = crate::api::backup_game(
+            &ctx,
+            &BackupRequest {
+                game_slug: "ds3".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .snapshot_id
+        .unwrap();
+        fs::write(fixture.save_file(), b"changed since").unwrap();
+        let processes = crate::test_support::CountedProcesses::running("DarkSoulsIII.exe");
+        let ctx = fixture.ctx_with(processes.clone());
+        let request = RestoreRequest {
+            game_slug: "ds3".into(),
+            snapshot,
+            allow_while_running: true,
+            ..Default::default()
+        };
+
+        let result = crate::api::restore_game(&ctx, &request, false).unwrap();
+
+        assert_eq!(processes.reads(), 1);
+        assert_eq!(fs::read(fixture.save_file()).unwrap(), b"fake save");
+        // The safety snapshot reports what the plan saw running.
+        let safety = result.safety_backup.unwrap();
+        assert_eq!(safety.activity_warnings, result.plan.activity_warnings);
+        assert!(!safety.activity_warnings.is_empty());
     }
 }

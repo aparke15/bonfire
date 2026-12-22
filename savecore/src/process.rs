@@ -763,7 +763,7 @@ mod tests {
         // Creation times that can't be checked: every path is read.
         assert_eq!(poll(false, true)[0].path.as_deref(), Some(path));
         assert_eq!(poll(false, true)[0].path.as_deref(), Some(path));
-        drop(poll);
+        // `poll`'s borrows of `reads` and `paths` end with its last use.
         assert_eq!(reads, 4);
         assert!(paths.is_empty());
     }

@@ -340,12 +340,17 @@ impl SaveReading<'_> {
             // it has now, so it needn't be unzipped to compare.
             |path| recorded(path).is_some_and(|recorded| self.files().contains(recorded)),
             |path| {
-                let (_, dir) = previous.as_ref()?;
+                let (metadata, dir) = previous.as_ref()?;
                 let recorded = recorded(path)?;
+                // Its play times, recorded with it, spare unzipping it.
+                if let Some(play_times) = metadata.play_times.get(path) {
+                    return Some(detect::Previous::PlayTimes(*play_times));
+                }
                 let (_, bytes) = archive::read_entries(&dir.join(PAYLOAD_FILE), &[path])
                     .ok()?
                     .pop()?;
-                (archive::sha256_bytes(&bytes) == recorded.sha256).then_some(bytes)
+                (archive::sha256_bytes(&bytes) == recorded.sha256)
+                    .then_some(detect::Previous::Contents(bytes))
             },
         )
     }
@@ -381,6 +386,12 @@ impl SaveReading<'_> {
             steam_id64: self.source.steam_id64.clone(),
             source_path: self.source.path.clone(),
             files: self.current.files.clone(),
+            // From the same read as `files`, whether or not the location was
+            // typed, for the game's next snapshot to compare with.
+            play_times: manifest
+                .locations
+                .map(|format| detect::play_times(format, self.contents()))
+                .unwrap_or_default(),
             // Filled in once the payload is written.
             archive_sha256: String::new(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),

@@ -1,6 +1,9 @@
 //! Locations read from the save: where the character being played is, for
 //! the games whose manifest names a [`LocationFormat`]. A new snapshot gets
-//! one unless the player typed a location (see `take`).
+//! one unless the player typed a location (see `take`). Either way it
+//! records the play times of its main save files ([`play_times`]), so the
+//! game's next snapshot can tell which character was played without
+//! unzipping it.
 
 pub(crate) mod ds1r;
 pub(crate) mod ds2;
@@ -9,11 +12,75 @@ pub(crate) mod sekiro;
 pub(crate) mod sl2;
 pub(crate) mod summary;
 
-use crate::{LocationFormat, characters::elden_ring};
+use crate::{LocationFormat, characters::elden_ring, snapshot::PlayTimes};
+use std::collections::BTreeMap;
 
-/// A game's detection: where the character being played is in its main save
-/// file, given the same file from the game's previous snapshot.
-type Detect = fn(&[u8], Option<&[u8]>) -> Option<String>;
+/// The play times a main save file records (see [`PlayTimes`]), or `None`
+/// when it isn't a readable save of the game.
+type ReadPlayTimes = fn(&[u8]) -> Option<PlayTimes>;
+/// Where the character being played is in a main save file, given the play
+/// times of the same file in the game's previous snapshot.
+type Detect = fn(&[u8], Option<&PlayTimes>) -> Option<String>;
+
+/// How a game's location is read.
+struct Game {
+    /// The main save files, in the order [`location`] prefers them.
+    main_files: &'static [&'static str],
+    play_times: ReadPlayTimes,
+    detect: Detect,
+}
+
+impl Game {
+    fn of(format: LocationFormat) -> Self {
+        let (main_files, play_times, detect): (&[&str], ReadPlayTimes, Detect) = match format {
+            LocationFormat::EldenRing => (
+                &elden_ring::MAIN_FILES,
+                elden_ring::play_times,
+                elden_ring::detect_location,
+            ),
+            LocationFormat::Sekiro => (
+                &sekiro::MAIN_FILES,
+                sekiro::play_times,
+                sekiro::detect_location,
+            ),
+            LocationFormat::Ds1r => (&ds1r::MAIN_FILES, ds1r::play_times, ds1r::detect_location),
+            LocationFormat::Ds2 => (&ds2::MAIN_FILES, ds2::play_times, ds2::detect_location),
+            LocationFormat::Ds2Sotfs => (
+                &ds2::SOTFS_MAIN_FILES,
+                ds2::sotfs_play_times,
+                ds2::detect_sotfs_location,
+            ),
+            LocationFormat::Ds3 => (&ds3::MAIN_FILES, ds3::play_times, ds3::detect_location),
+        };
+        Self {
+            main_files,
+            play_times,
+            detect,
+        }
+    }
+
+    /// The main save files in `files`, the first of each name ignoring
+    /// letter case, in the order [`location`] prefers them.
+    fn main_files<'a>(&self, files: &'a [(String, Vec<u8>)]) -> Vec<&'a (String, Vec<u8>)> {
+        self.main_files
+            .iter()
+            .filter_map(|main| {
+                files
+                    .iter()
+                    .find(|(path, _)| path.eq_ignore_ascii_case(main))
+            })
+            .collect()
+    }
+}
+
+/// A main save file in the game's previous snapshot, as [`location`] gets
+/// it.
+pub(crate) enum Previous {
+    /// Its play times, as the snapshot's metadata recorded them.
+    PlayTimes(PlayTimes),
+    /// Its contents, read from the snapshot's payload.
+    Contents(Vec<u8>),
+}
 
 /// Where the character being played is in a new snapshot's `files` (paths
 /// in the save directory, and contents), named for the snapshot's location.
@@ -23,52 +90,62 @@ type Detect = fn(&[u8], Option<&[u8]>) -> Option<String>;
 /// `ER0000.sl2` (Seamless Co-op's `.co2` when that's the one that changed),
 /// never `practicing/ER0000.sl2` or a backup. The game's previous snapshot
 /// tells which character was played: `unchanged` says whether a file, by its
-/// path, is the same as there, and `previous` reads it from there. Only the
-/// file that changed is read from the previous snapshot, so a main file that
-/// didn't change is never unzipped. `None` on any doubt.
+/// path, is the same as there, and `previous` gets it from there, as its
+/// recorded play times or its contents. Only the file that changed is asked
+/// for, so a main file that didn't change is never unzipped. `None` on any
+/// doubt.
 pub(crate) fn location(
     format: LocationFormat,
     files: &[(String, Vec<u8>)],
     unchanged: impl Fn(&str) -> bool,
-    previous: impl FnOnce(&str) -> Option<Vec<u8>>,
+    previous: impl FnOnce(&str) -> Option<Previous>,
 ) -> Option<String> {
-    let (main_files, detect): (&[&str], Detect) = match format {
-        LocationFormat::EldenRing => (&elden_ring::MAIN_FILES, elden_ring::detect_location),
-        LocationFormat::Sekiro => (&sekiro::MAIN_FILES, sekiro::detect_location),
-        LocationFormat::Ds1r => (&ds1r::MAIN_FILES, ds1r::detect_location),
-        LocationFormat::Ds2 => (&ds2::MAIN_FILES, ds2::detect_location),
-        LocationFormat::Ds2Sotfs => (&ds2::SOTFS_MAIN_FILES, ds2::detect_sotfs_location),
-        LocationFormat::Ds3 => (&ds3::MAIN_FILES, ds3::detect_location),
-    };
-    let candidates: Vec<_> = main_files
-        .iter()
-        .filter_map(|main| {
-            files
-                .iter()
-                .find(|(path, _)| path.eq_ignore_ascii_case(main))
-        })
-        .collect();
+    let game = Game::of(format);
+    let candidates = game.main_files(files);
     // The file that changed since the previous snapshot (or is new) is the
     // one being played; otherwise the first, which is as it was.
     match candidates.iter().find(|(path, _)| !unchanged(path)) {
-        Some((path, current)) => detect(current, previous(path).as_deref()),
+        Some((path, current)) => {
+            let previous = previous(path).and_then(|previous| match previous {
+                Previous::PlayTimes(play_times) => Some(play_times),
+                Previous::Contents(bytes) => (game.play_times)(&bytes),
+            });
+            (game.detect)(current, previous.as_ref())
+        }
         None => {
+            // Compared with itself, no slot changed: the same as having no
+            // previous snapshot.
             let (_, current) = candidates.first()?;
-            detect(current, Some(current))
+            (game.detect)(current, None)
         }
     }
 }
 
+/// The play times of the main save files in `files` (as [`location`] picks
+/// them), by path, for a new snapshot's metadata to record (see
+/// [`PlayTimes`]). A file that isn't a readable save has none.
+pub(crate) fn play_times(
+    format: LocationFormat,
+    files: &[(String, Vec<u8>)],
+) -> BTreeMap<String, PlayTimes> {
+    let game = Game::of(format);
+    game.main_files(files)
+        .into_iter()
+        .filter_map(|(path, bytes)| Some((path.clone(), (game.play_times)(bytes)?)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ds1r, ds2, ds3, sekiro};
+    use super::{Previous, ds1r, ds2, ds3, sekiro};
     use crate::{
-        api,
+        LocationFormat, api,
         characters::elden_ring::fake,
-        snapshot::{LocationSource, SnapshotMetadata},
+        snapshot::{LocationSource, METADATA_FILE, PAYLOAD_FILE, SnapshotMetadata},
         test_support::{Fixture, STEAM_ID},
         types::*,
     };
+    use camino::{Utf8Path, Utf8PathBuf};
     use std::fs;
 
     const ME: u64 = 76_561_198_000_000_000;
@@ -89,6 +166,321 @@ mod tests {
 
     fn located(metadata: &SnapshotMetadata) -> (Option<&str>, Option<LocationSource>) {
         (metadata.location.as_deref(), metadata.location_source)
+    }
+
+    /// [`back_up`], and the snapshot's directory.
+    fn back_up_into(
+        fixture: &Fixture,
+        game: &str,
+        location: Option<&str>,
+    ) -> (Utf8PathBuf, SnapshotMetadata) {
+        let backup = api::backup_game(
+            &fixture.ctx(),
+            &BackupRequest {
+                game_slug: game.into(),
+                location: location.map(str::to_string),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        (backup.snapshot_dir.into(), backup.metadata.unwrap())
+    }
+
+    /// Replaces a snapshot's `payload.zip` with a file that isn't a zip.
+    fn break_payload(dir: &Utf8Path) {
+        fs::write(dir.join(PAYLOAD_FILE), b"not a zip").unwrap();
+    }
+
+    /// Detection of the game's main file `main`, changed from `before` to
+    /// `after`, from `before`'s recorded play times. Detection from `before`
+    /// itself must say the same.
+    fn detected_after(
+        format: LocationFormat,
+        main: &str,
+        before: &[u8],
+        after: &[u8],
+    ) -> Option<String> {
+        let recorded = super::play_times(format, &[(main.to_string(), before.to_vec())]);
+        let files = [(main.to_string(), after.to_vec())];
+        let from_play_times = super::location(
+            format,
+            &files,
+            |_| false,
+            |path| recorded.get(path).copied().map(Previous::PlayTimes),
+        );
+        let from_contents = super::location(
+            format,
+            &files,
+            |_| false,
+            |_| Some(Previous::Contents(before.to_vec())),
+        );
+        assert_eq!(from_play_times, from_contents, "{format:?}, {main}");
+        from_play_times
+    }
+
+    #[test]
+    fn recorded_play_times_tell_the_same_location_as_the_previous_file() {
+        /// A save of the game with characters (slot, play time, place ID).
+        type Save = fn(&[(usize, u32, u32)]) -> Vec<u8>;
+        /// Two place IDs, and the names detection gives them.
+        type Places = [(u32, &'static str); 2];
+        let games: [(LocationFormat, &str, Save, Places); 6] = [
+            (
+                LocationFormat::Sekiro,
+                "S0000.sl2",
+                sekiro_characters,
+                [(1100, "Ashina Outskirts"), (1120, "Ashina Reservoir")],
+            ),
+            (
+                LocationFormat::Ds1r,
+                "DRAKS0005.sl2",
+                ds1r_save,
+                [(1020, "Firelink Shrine"), (1010, "Undead Burg")],
+            ),
+            (
+                LocationFormat::Ds2,
+                "DARKSII0000.sl2",
+                |characters| ds2_save(ds2::fake::ORIGINAL, characters),
+                [(10_040_000, "Majula"), (10_020_000, "Things Betwixt")],
+            ),
+            (
+                LocationFormat::Ds2Sotfs,
+                "DS2SOFS0000.sl2",
+                |characters| ds2_save(ds2::fake::SOTFS, characters),
+                [(10_150_000, "Aldia's Keep"), (10_040_000, "Majula")],
+            ),
+            (
+                LocationFormat::Ds3,
+                "DS30000.sl2",
+                ds3_save,
+                [(5100, "The Ringed City"), (4005, "Firelink Shrine")],
+            ),
+            (
+                LocationFormat::Ds3,
+                "DS30000.co2",
+                ds3_save,
+                [(5100, "The Ringed City"), (4005, "Firelink Shrine")],
+            ),
+        ];
+        for (format, main, save, [(first_place, first), (second_place, second)]) in games {
+            let most_played = (0, 100_000, first_place);
+            let other = |seconds| (3, seconds, second_place);
+            let cases = [
+                // The other character was played.
+                (
+                    vec![most_played, other(500)],
+                    vec![most_played, other(560)],
+                    Some(second),
+                ),
+                // Neither was: the most played.
+                (
+                    vec![most_played, other(500)],
+                    vec![most_played, other(500)],
+                    Some(first),
+                ),
+                // Both were: which last is unknown.
+                (
+                    vec![most_played, other(500)],
+                    vec![(0, 100_001, first_place), other(560)],
+                    None,
+                ),
+                // The other is new, at no play time.
+                (vec![most_played], vec![most_played, other(0)], Some(second)),
+                // The other was deleted.
+                (
+                    vec![most_played, other(500)],
+                    vec![most_played],
+                    Some(first),
+                ),
+            ];
+            for (before, after, expected) in cases {
+                assert_eq!(
+                    detected_after(format, main, &save(&before), &save(&after)).as_deref(),
+                    expected,
+                    "{main}: {before:?} → {after:?}"
+                );
+            }
+            // A previous file that isn't a readable save records nothing,
+            // and is no previous file.
+            let after = save(&[most_played, other(560)]);
+            assert!(super::play_times(format, &[(main.into(), b"BND4".to_vec())]).is_empty());
+            assert_eq!(
+                detected_after(format, main, b"BND4", &after).as_deref(),
+                Some(first),
+                "{main}"
+            );
+        }
+    }
+
+    #[test]
+    fn recorded_elden_ring_play_times_tell_the_same_location_as_the_previous_file() {
+        let base = fake::fixture("played-before.sl2");
+        let [zero, six, nine] = [0, 6, 9].map(|slot| fake::seconds_played(&base, slot));
+        let six_played = fake::with_play_time(&base, 6, true, six + 73);
+        let cases = [
+            // Slot 6 was played.
+            (base.clone(), six_played.clone(), Some("Limgrave")),
+            // None was: the most played.
+            (base.clone(), base.clone(), Some("Roundtable Hold")),
+            // Slots 0 and 6 were.
+            (
+                base.clone(),
+                fake::with_play_time(&six_played, 0, true, zero + 1),
+                None,
+            ),
+            // Slot 6 is new.
+            (
+                fake::with_play_time(&base, 6, false, six),
+                base.clone(),
+                Some("Limgrave"),
+            ),
+            // Slot 9 isn't in use, and its play time changed: no character
+            // was played.
+            (
+                base.clone(),
+                fake::with_play_time(&base, 9, false, nine + 60),
+                Some("Roundtable Hold"),
+            ),
+            // Slot 9 is new, at the play time it had while not in use (its
+            // summary is in Limgrave).
+            (
+                base.clone(),
+                fake::with_play_time(&base, 9, true, nine),
+                Some("Limgrave"),
+            ),
+            // Another account's save: as if there were no previous one.
+            (
+                fake::with_account(&base, fake::FIXTURE_ID + 1),
+                six_played.clone(),
+                Some("Roundtable Hold"),
+            ),
+        ];
+        for main in crate::characters::elden_ring::MAIN_FILES {
+            for (index, (before, after, expected)) in cases.iter().enumerate() {
+                assert_eq!(
+                    detected_after(LocationFormat::EldenRing, main, before, after).as_deref(),
+                    *expected,
+                    "{main}, case {index}"
+                );
+            }
+        }
+        let recorded = super::play_times(
+            LocationFormat::EldenRing,
+            &[("ER0000.sl2".into(), base.clone())],
+        )["ER0000.sl2"];
+        assert_eq!(recorded.steam_id64, Some(fake::FIXTURE_ID));
+        assert_eq!(recorded.seconds_played[6], Some(six));
+        // Not in use: no play time, though the save has one.
+        assert!(nine > 0);
+        assert_eq!(recorded.seconds_played[9], None);
+    }
+
+    #[test]
+    fn a_previous_snapshot_s_play_times_spare_unzipping_it() {
+        let fixture = Fixture::elden_ring(&fake::played_with_graces("played-before.sl2"));
+        // A typed location: nothing is detected, but the play times are
+        // recorded, for the main save only.
+        let (dir, typed) = back_up_into(&fixture, "elden-ring", Some("Margit"));
+        assert_eq!(
+            located(&typed),
+            (Some("Margit"), Some(LocationSource::Player))
+        );
+        assert_eq!(typed.play_times.keys().collect::<Vec<_>>(), ["ER0000.sl2"]);
+        // The payload can't be read now: only the play times can tell that
+        // slot 6 was played since.
+        break_payload(&dir);
+        fs::write(
+            fixture.save_dir.join("ER0000.sl2"),
+            fake::played_with_graces("played-after.sl2"),
+        )
+        .unwrap();
+        assert_eq!(
+            located(&back_up(&fixture, "elden-ring", None)),
+            (
+                Some("Limgrave — Agheel Lake North"),
+                Some(LocationSource::Detected)
+            )
+        );
+    }
+
+    #[test]
+    fn without_play_times_for_the_changed_file_the_previous_snapshot_is_unzipped() {
+        // Which recorded play times the previous snapshot loses (`None`:
+        // the whole field, as when an older version rewrote its metadata),
+        // whether its payload can still be read, and the location found
+        // when the co-op save changed.
+        let cases = [
+            (None, true, "Limgrave"),
+            (None, false, "Roundtable Hold"),
+            (Some("ER0000.co2"), true, "Limgrave"),
+            (Some("ER0000.co2"), false, "Roundtable Hold"),
+            // Only the unchanged file's: the changed file's are used.
+            (Some("ER0000.sl2"), false, "Limgrave"),
+        ];
+        for (lost, readable, expected) in cases {
+            let before = fake::fixture("played-before.sl2");
+            let fixture = Fixture::elden_ring(&before);
+            let co2 = fixture.save_dir.join("ER0000.co2");
+            fs::write(&co2, &before).unwrap();
+            let (dir, previous) = back_up_into(&fixture, "elden-ring", None);
+            assert_eq!(previous.play_times.len(), 2);
+            let path = dir.join(METADATA_FILE);
+            let mut metadata: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            match lost {
+                None => metadata.as_object_mut().unwrap().remove("play_times"),
+                Some(file) => metadata["play_times"].as_object_mut().unwrap().remove(file),
+            }
+            .unwrap();
+            fs::write(&path, serde_json::to_vec_pretty(&metadata).unwrap()).unwrap();
+            if !readable {
+                break_payload(&dir);
+            }
+            fs::write(&co2, fake::fixture("played-after.sl2")).unwrap();
+            assert_eq!(
+                back_up(&fixture, "elden-ring", None).location.as_deref(),
+                Some(expected),
+                "{lost:?} lost, readable: {readable}"
+            );
+        }
+    }
+
+    #[test]
+    fn rewriting_a_snapshot_s_metadata_keeps_its_play_times() {
+        let fixture = Fixture::elden_ring(&fake::fixture("played-before.sl2"));
+        let ctx = fixture.ctx();
+        let id = api::quicksave(&ctx, &QuickRequest::new("elden-ring"))
+            .unwrap()
+            .backup
+            .snapshot_id
+            .unwrap();
+        let snapshot_id = crate::store::SnapshotId::parse(&id).unwrap();
+        let load = || ctx.snapshots().load(&snapshot_id).unwrap().metadata;
+        let recorded = load().play_times;
+        assert_eq!(recorded.len(), 1);
+
+        api::label_snapshot(&ctx, &id, Some("before Margit")).unwrap();
+        api::move_snapshot(&ctx, &id, Some("Stormveil")).unwrap();
+        api::rename_folder(&ctx, "elden-ring", "Stormveil", "Limgrave").unwrap();
+        api::set_location(&ctx, &[&id], Some("Gatefront")).unwrap();
+        api::set_snapshot_attempts(&ctx, &id, 3).unwrap();
+        api::quickload(&ctx, &QuickRequest::new("elden-ring")).unwrap();
+        // Renaming a location reaches snapshots in the trash too.
+        api::delete_snapshot(&ctx, &id).unwrap();
+        api::rename_location(&ctx, "elden-ring", "Gatefront", "Gatefront Ruins").unwrap();
+        api::restore_from_trash(&ctx, &id).unwrap();
+        api::remove_folder(&ctx, "elden-ring", "Limgrave").unwrap();
+
+        let metadata = load();
+        assert_eq!(
+            (
+                metadata.label.as_deref(),
+                metadata.location.as_deref(),
+                metadata.attempts
+            ),
+            (Some("before Margit"), Some("Gatefront Ruins"), 4)
+        );
+        assert_eq!(metadata.play_times, recorded);
     }
 
     #[test]
@@ -173,6 +565,12 @@ mod tests {
         let metadata = back_up(&fixture, "elden-ring", None);
         assert_eq!(metadata.files.len(), 3);
         assert_eq!(located(&metadata), (None, None));
+        // Its play times are recorded, as no slot in use.
+        assert_eq!(
+            metadata.play_times.keys().collect::<Vec<_>>(),
+            ["ER0000.sl2"]
+        );
+        assert_eq!(metadata.play_times["ER0000.sl2"].seconds_played, [None; 10]);
     }
 
     #[test]
@@ -191,7 +589,7 @@ mod tests {
             |path| path == "ER0000.sl2",
             |path| {
                 read.borrow_mut().push(path.to_string());
-                Some(before.clone())
+                Some(Previous::Contents(before.clone()))
             },
         );
         assert_eq!(location.as_deref(), Some("Limgrave"));
@@ -225,19 +623,22 @@ mod tests {
         );
     }
 
+    fn sekiro_characters(characters: &[(usize, u32, u32)]) -> Vec<u8> {
+        let characters: Vec<_> = characters
+            .iter()
+            .map(
+                |&(slot, seconds_played, place_id)| sekiro::fake::Character {
+                    slot,
+                    seconds_played,
+                    place_id,
+                },
+            )
+            .collect();
+        sekiro::fake::save(&characters)
+    }
+
     fn sekiro_save(slot_3_seconds: u32) -> Vec<u8> {
-        sekiro::fake::save(&[
-            sekiro::fake::Character {
-                slot: 0,
-                seconds_played: 310_765,
-                place_id: 1100,
-            },
-            sekiro::fake::Character {
-                slot: 3,
-                seconds_played: slot_3_seconds,
-                place_id: 1120,
-            },
-        ])
+        sekiro_characters(&[(0, 310_765, 1100), (3, slot_3_seconds, 1120)])
     }
 
     #[test]

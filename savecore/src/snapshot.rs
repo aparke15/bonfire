@@ -8,14 +8,15 @@
 
 use crate::{
     archive,
+    detect::summary::SLOT_COUNT,
     stable::FileContents,
     store::{SnapshotId, sidecar},
     types::{SnapshotIntegrity, SnapshotSummary, SnapshotWarning},
 };
 use anyhow::bail;
 use camino::{Utf8Path, Utf8PathBuf};
-use serde::{Deserialize, Serialize};
-use std::{fs, io};
+use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
+use std::{collections::BTreeMap, fs, io};
 
 pub const FORMAT_VERSION: u32 = 1;
 pub const METADATA_FILE: &str = "metadata.json";
@@ -83,8 +84,76 @@ pub struct SnapshotMetadata {
     /// The save directory the files were copied from (informational).
     pub source_path: String,
     pub files: Vec<SnapshotFile>,
+    /// The play times of the main save files of a game whose location
+    /// Bonfire reads, by path (see [`PlayTimes`]). Each describes the file
+    /// in `files` with the same path, read at the same time. Older versions
+    /// drop them when they rewrite the metadata; the game's next snapshot
+    /// then reads the file from `payload.zip` instead.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "readable_play_times"
+    )]
+    pub play_times: BTreeMap<String, PlayTimes>,
     pub archive_sha256: String,
     pub app_version: String,
+}
+
+/// A main save file's load-menu play times, which tell the game's next
+/// snapshot which character was played since (see [`crate::detect`]), so
+/// it needn't unzip the file to compare them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayTimes {
+    /// The account the file's menu block records, for Elden Ring, whose
+    /// detection ignores another account's save.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "steam_id")]
+    pub steam_id64: Option<u64>,
+    /// Each slot's play time in seconds, or `None` for a slot the load menu
+    /// doesn't list, whose play time detection never compares.
+    pub seconds_played: [Option<u32>; SLOT_COUNT],
+}
+
+/// A SteamID64 as a string, as [`SnapshotMetadata::steam_id64`] has it.
+mod steam_id {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(id: &Option<u64>, serializer: S) -> Result<S::Ok, S::Error> {
+        id.map(|id| id.to_string()).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<u64>, D::Error> {
+        Option::<String>::deserialize(deserializer)?
+            .map(|id| id.parse().map_err(D::Error::custom))
+            .transpose()
+    }
+}
+
+/// [`SnapshotMetadata::play_times`], without the entries that can't be
+/// read: they only spare unzipping, so they never make the metadata
+/// unreadable.
+fn readable_play_times<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, PlayTimes>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Readable<T> {
+        Yes(T),
+        No(IgnoredAny),
+    }
+    Ok(
+        match Readable::<BTreeMap<String, Readable<PlayTimes>>>::deserialize(deserializer)? {
+            Readable::Yes(entries) => entries
+                .into_iter()
+                .filter_map(|(path, times)| match times {
+                    Readable::Yes(times) => Some((path, times)),
+                    Readable::No(_) => None,
+                })
+                .collect(),
+            Readable::No(_) => BTreeMap::new(),
+        },
+    )
 }
 
 /// A snapshot that is complete enough to restore from.
@@ -358,10 +427,120 @@ mod tests {
                 valid.to_string().replacen('{', r#"{"label":"first","#, 1),
                 label(),
             ),
+            // Play times, readable or not, never make the metadata
+            // unreadable (see `play_times_that_can_t_be_read_are_left_out`).
+            (
+                with(
+                    "play_times",
+                    serde_json::json!({"DS30000.sl2": {"seconds_played": vec![1; 10]}}),
+                ),
+                label(),
+            ),
+            (with("play_times", "DS30000.sl2".into()), label()),
+            (with("play_times", serde_json::Value::Null), label()),
+            (
+                with("play_times", serde_json::json!({"DS30000.sl2": [1, 2]})),
+                label(),
+            ),
         ];
         for (case, (json, expected)) in cases.into_iter().enumerate() {
             assert_eq!(read(case, &json), expected, "{json}");
         }
+    }
+
+    fn metadata_json() -> serde_json::Value {
+        serde_json::json!({
+            "format_version": FORMAT_VERSION,
+            "game_slug": "elden-ring",
+            "game_name": "ELDEN RING",
+            "created_at": "2026-12-22T10:15:00.000Z",
+            "kind": "quick",
+            "label": null,
+            "notes": null,
+            "attempts": 0,
+            "steam_id64": "76561198000000000",
+            "source_path": "/saves",
+            "files": [
+                {"path": "ER0000.sl2", "size": 9, "sha256": "sha256:00"},
+                {"path": "ER0000.sl2.bak", "size": 9, "sha256": "sha256:01"}
+            ],
+            "archive_sha256": "sha256:02",
+            "app_version": "0.1.0-beta.4"
+        })
+    }
+
+    #[test]
+    fn play_times_round_trip_by_file_with_empty_slots_as_null() {
+        let mut metadata: SnapshotMetadata = serde_json::from_value(metadata_json()).unwrap();
+        // Metadata without them, as older versions write it, has none, and
+        // writes none.
+        assert!(metadata.play_times.is_empty());
+        assert_eq!(serde_json::to_value(&metadata).unwrap(), metadata_json());
+
+        let mut seconds_played = [None; SLOT_COUNT];
+        seconds_played[0] = Some(310_765);
+        seconds_played[6] = Some(0);
+        let recorded = PlayTimes {
+            steam_id64: Some(76_561_198_000_000_000),
+            seconds_played,
+        };
+        metadata.play_times.insert("ER0000.sl2".into(), recorded);
+        metadata.play_times.insert(
+            "ER0000.co2".into(),
+            PlayTimes {
+                steam_id64: None,
+                ..recorded
+            },
+        );
+        let json = serde_json::to_value(&metadata).unwrap();
+        assert_eq!(
+            json["play_times"],
+            serde_json::json!({
+                "ER0000.co2": {
+                    "seconds_played": [310_765, null, null, null, null, null, 0, null, null, null]
+                },
+                "ER0000.sl2": {
+                    "steam_id64": "76561198000000000",
+                    "seconds_played": [310_765, null, null, null, null, null, 0, null, null, null]
+                }
+            })
+        );
+        let read: SnapshotMetadata = serde_json::from_value(json).unwrap();
+        assert_eq!(read, metadata);
+
+        // Written to disk and read back, as every rewrite of the metadata is.
+        let root = crate::test_support::temp_dir();
+        write_metadata(&root, &metadata).unwrap();
+        assert_eq!(read_metadata(&root).unwrap(), metadata);
+    }
+
+    #[test]
+    fn play_times_that_can_t_be_read_are_left_out() {
+        let seconds = |count: usize| serde_json::Value::from(vec![60; count]);
+        let mut json = metadata_json();
+        json["play_times"] = serde_json::json!({
+            "ER0000.sl2": {"steam_id64": "76561198000000000", "seconds_played": seconds(10)},
+            "too-few.sl2": {"seconds_played": seconds(9)},
+            "too-many.sl2": {"seconds_played": seconds(11)},
+            "negative.sl2": {"seconds_played": [-1, null, null, null, null, null, null, null, null, null]},
+            "account.sl2": {"steam_id64": "me", "seconds_played": seconds(10)},
+            "number.sl2": {"steam_id64": 76_561_198_000_000_000_u64, "seconds_played": seconds(10)},
+            "missing.sl2": {"steam_id64": "76561198000000000"},
+            "list.sl2": [60, 60],
+        });
+        let root = crate::test_support::temp_dir();
+        fs::write(root.join(METADATA_FILE), json.to_string()).unwrap();
+        let metadata = read_metadata(&root).unwrap();
+        assert_eq!(
+            metadata.play_times,
+            BTreeMap::from([(
+                "ER0000.sl2".to_string(),
+                PlayTimes {
+                    steam_id64: Some(76_561_198_000_000_000),
+                    seconds_played: [Some(60); SLOT_COUNT],
+                }
+            )])
+        );
     }
 
     #[test]
@@ -412,6 +591,7 @@ mod tests {
             ),
             (&None, &None, None, 0)
         );
+        assert!(loaded.metadata.play_times.is_empty());
         assert_eq!(
             (&loaded.summary.location, loaded.summary.attempts),
             (&None, 0)

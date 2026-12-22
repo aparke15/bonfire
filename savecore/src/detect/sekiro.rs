@@ -25,6 +25,7 @@ mod places;
 
 use super::summary::{InUse, Layout, Menu};
 use crate::characters::layout::{Container, Plain, SaveLayout, u32_at};
+use crate::snapshot::PlayTimes;
 
 /// The main save file. The game's backup (`S0000.sl2.bak`) is another copy.
 pub const MAIN_FILES: [&str; 1] = ["S0000.sl2"];
@@ -54,13 +55,13 @@ pub(crate) const SAVE: SaveLayout = SaveLayout {
 
 /// Where the character being played is (see [`Menu::played`]) in the main
 /// save file `current`, named with the game's own text ([`places`]).
-/// `previous` is the same file from the game's previous snapshot, if any.
+/// `previous` holds the [`play_times`] of the same file in the game's
+/// previous snapshot, if any.
 /// `None` on any doubt: a file that isn't a Sekiro save, a damaged menu
 /// block, no clear character, or a place the game's text doesn't name.
-pub fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
+pub fn detect_location(current: &[u8], previous: Option<&PlayTimes>) -> Option<String> {
     let menu = read_menu(current)?;
-    let previous = previous.and_then(read_menu);
-    let index = menu.played(previous.as_ref())?;
+    let index = menu.played(previous)?;
     places::name(menu.slots[index].place_id).map(str::to_string)
 }
 
@@ -68,6 +69,13 @@ pub fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String
 /// matches its MD5.
 fn read_menu(bytes: &[u8]) -> Option<Menu> {
     LAYOUT.read(&SAVE.menu(bytes)?)
+}
+
+/// The play times the game's next snapshot compares with this file's (see
+/// [`PlayTimes`]), when `bytes` is a Sekiro save whose menu block
+/// matches its MD5.
+pub fn play_times(bytes: &[u8]) -> Option<PlayTimes> {
+    read_menu(bytes).map(|menu| menu.recorded())
 }
 
 #[cfg(test)]
@@ -154,6 +162,11 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::{self, Character, ME, save};
     use super::*;
+
+    /// [`super::detect_location`], given the previous file itself.
+    fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
+        super::detect_location(current, previous.and_then(play_times).as_ref())
+    }
 
     fn two(seconds: [u32; 2]) -> Vec<u8> {
         save(&[

@@ -4,6 +4,9 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Changed
+- Checking whether a game is running takes less CPU on Windows: Bonfire reads each process's full path once instead of on every check, taking about 20 ms instead of 32 ms with 380 processes running. The desktop app checks every 2 seconds, and once more for each game with auto-backup on.
+
 ## [0.1.0-beta.4] - 2026-12-19
 
 Instant quitout, detected locations and moving characters for Sekiro and the Dark Souls games, and Elden Ring locations that cover the whole map and name the last rested Site of Grace.

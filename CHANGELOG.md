@@ -5,6 +5,9 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 ## [Unreleased]
 
 ### Changed
+- Taking a snapshot (a quicksave, backup, auto-backup or the safety snapshot before a restore) reads the save files faster and with half the memory. Bonfire still reads them twice, 100 ms apart, to be sure the game isn't writing them, but the second read now compares as it goes instead of keeping a second copy, and the first is hashed during the pause. For Elden Ring's two 29 MB files, reading takes about 140 ms instead of 170 ms and uses about 60 MB instead of 115 MB.
+- The desktop app starts with less work: it reads settings and looks for Steam games once at startup instead of three times. Finding Steam games reads only the Steam manifests of the games Bonfire supports, including ones added in `games.json`, instead of every installed game's, so a Steam library with hundreds of other games no longer slows it down, and an unreadable manifest of another game no longer stops Bonfire from finding its own.
+- Snapshots of Dark Souls Remastered, Dark Souls II, Scholar of the First Sin, Dark Souls III and Nightreign are written about ten times faster: about 35 ms instead of 400 ms for Dark Souls III's save and its `.bak`, and 70 ms instead of 800 ms for Nightreign's. These saves are encrypted, so compressing them never made `payload.zip` smaller; Bonfire now stores them uncompressed. Elden Ring snapshots are written in about 170 ms instead of 240 ms, for an archive about 2% bigger. This speeds up quicksaves, backups and the safety snapshot taken before a restore or quickload. Existing snapshots restore as before.
 - Checking whether a game is running takes less CPU on Windows: Bonfire reads each process's full path once instead of on every check, taking about 20 ms instead of 32 ms with 380 processes running. The desktop app checks every 2 seconds, and once more for each game with auto-backup on.
 
 ## [0.1.0-beta.4] - 2026-12-19

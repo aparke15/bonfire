@@ -104,9 +104,7 @@ pub(crate) fn write(
     contents: &FileContents,
     mut metadata: SnapshotMetadata,
 ) -> anyhow::Result<SnapshotMetadata> {
-    let archive_path = dir.join(PAYLOAD_FILE);
-    archive::write(&archive_path, contents)?;
-    metadata.archive_sha256 = archive::sha256_file(&archive_path)?;
+    metadata.archive_sha256 = archive::write(&dir.join(PAYLOAD_FILE), contents)?;
     write_metadata(dir, &metadata)?;
     Ok(metadata)
 }

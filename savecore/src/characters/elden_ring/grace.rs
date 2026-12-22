@@ -115,10 +115,13 @@ fn find(slot: &[u8]) -> Option<(usize, u32)> {
     // The terminator has to be inside the slot, which bounds the scan.
     let end = slot.len().checked_sub(TO_TERMINATOR)?;
     let mut found = None;
-    for at in CHARACTER_TYPE_ONLINE.len()..end {
-        if slot[at - 4..at] != CHARACTER_TYPE_ONLINE {
-            continue;
-        }
+    // Every value starting before `end` that has `character_type_online`
+    // just before it, in order. `find_iter` skips overlapping matches, but
+    // 8 0 0 0 can't overlap itself, so these are all of them.
+    let values = memchr::memmem::find_iter(&slot[..end], &CHARACTER_TYPE_ONLINE)
+        .map(|before| before + CHARACTER_TYPE_ONLINE.len())
+        .filter(|at| *at < end);
+    for at in values {
         let value = u32::from_le_bytes(slot[at..at + 4].try_into().expect("4 bytes"));
         let Some(entity_id) = value
             .checked_sub(STORED_OFFSET)
@@ -173,6 +176,44 @@ mod tests {
     fn plant(slot: &mut [u8], entity_id: u32, at: usize) {
         slot[at - 4..at].copy_from_slice(&CHARACTER_TYPE_ONLINE);
         slot[at..at + 4].copy_from_slice(&(entity_id + STORED_OFFSET).to_le_bytes());
+    }
+
+    /// [`find`] as it was before it used `memmem` (#130), checking every
+    /// offset: what `find` has to agree with.
+    fn find_byte_by_byte(slot: &[u8]) -> Option<(usize, u32)> {
+        let end = slot.len().checked_sub(TO_TERMINATOR)?;
+        let mut found = None;
+        for at in CHARACTER_TYPE_ONLINE.len()..end {
+            if slot[at - 4..at] != CHARACTER_TYPE_ONLINE {
+                continue;
+            }
+            let value = u32::from_le_bytes(slot[at..at + 4].try_into().expect("4 bytes"));
+            let Some(entity_id) = value
+                .checked_sub(STORED_OFFSET)
+                .filter(|entity_id| is_grace_shaped(*entity_id))
+            else {
+                continue;
+            };
+            if slot[at + TO_TERMINATOR] != 0 {
+                continue;
+            }
+            if found.replace((at, entity_id)).is_some() {
+                return None;
+            }
+        }
+        found
+    }
+
+    /// xorshift64: the same noise on every run.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
     }
 
     #[test]
@@ -257,6 +298,71 @@ mod tests {
         slot[0x100 - 4..0x100].copy_from_slice(&CHARACTER_TYPE_ONLINE);
         slot[0x100..0x104].copy_from_slice(&999u32.to_le_bytes());
         assert_eq!(scan(&slot), None);
+    }
+
+    /// `find` takes `find_iter`'s matches, which never overlap. That finds
+    /// every `character_type_online` only because one can't start inside
+    /// another.
+    #[test]
+    fn character_type_online_cannot_overlap_itself() {
+        let pattern = CHARACTER_TYPE_ONLINE;
+        for shift in 1..pattern.len() {
+            assert_ne!(
+                pattern[shift..],
+                pattern[..pattern.len() - shift],
+                "{shift}"
+            );
+        }
+    }
+
+    #[test]
+    fn finds_what_the_byte_by_byte_scan_found() {
+        let save = fixture("locations.sl2");
+        for index in 0..SLOT_COUNT {
+            let slot = &save[slot_data(index)];
+            assert_eq!(find(slot), find_byte_by_byte(slot), "slot {index}");
+        }
+
+        // Short scans full of near misses: 8s and 0s everywhere, values
+        // planted anywhere one could start (and one past), some terminators
+        // set. `memmem` searches a few dozen bytes differently from more, so
+        // the scans run from 0 bytes to about 4 KB.
+        let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+        let graces = [11101950, 21011954, 1043531951, 2054391950];
+        let (mut none, mut one) = (0, 0);
+        for case in 0..1_500 {
+            let end = if case % 2 == 0 {
+                rng.below(64)
+            } else {
+                64 + rng.below(4_000)
+            };
+            let mut slot = vec![0u8; end + TO_TERMINATOR];
+            // The value read at the last offset ends 3 bytes past `end`.
+            let read = (end + 3).min(slot.len());
+            for byte in &mut slot[..read] {
+                *byte = [0, 0, 8, 8, 1, 0xFF][rng.below(6)];
+            }
+            for byte in &mut slot[TO_TERMINATOR..] {
+                if rng.below(4) == 0 {
+                    *byte = 1;
+                }
+            }
+            if end >= 4 {
+                for _ in 0..rng.below(4) {
+                    let at = 4 + rng.below(end - 3);
+                    plant(&mut slot, graces[rng.below(graces.len())], at);
+                }
+            }
+            let found = find(&slot);
+            assert_eq!(found, find_byte_by_byte(&slot), "case {case}, end {end}");
+            if found.is_some() {
+                one += 1;
+            } else {
+                none += 1;
+            }
+        }
+        // Both outcomes came up plenty.
+        assert!(none > 300 && one > 300, "{none} none, {one} found");
     }
 
     #[test]

@@ -122,6 +122,17 @@ fn read_metadata(dir: &Utf8Path) -> Result<SnapshotMetadata, SnapshotWarning> {
         }
         Err(_) => return Err(SnapshotWarning::InvalidMetadata),
     };
+    // Metadata of this version, the usual case, parses in one pass. Only an
+    // object, as the version check below never lets an array through.
+    if bytes.trim_ascii_start().starts_with(b"{") {
+        match serde_json::from_slice::<SnapshotMetadata>(&bytes) {
+            Ok(metadata) if metadata.format_version == FORMAT_VERSION => return Ok(metadata),
+            Ok(_) => return Err(SnapshotWarning::UnsupportedFormatVersion),
+            Err(_) => {}
+        }
+    }
+    // Otherwise the version is checked before the fields, so metadata from
+    // another version isn't reported as unreadable.
     let value: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|_| SnapshotWarning::InvalidMetadata)?;
     match value
@@ -272,6 +283,85 @@ mod tests {
                 .to_string()
                 .contains("incompatible version")
         );
+    }
+
+    #[test]
+    fn metadata_from_another_version_is_told_apart_from_unreadable_metadata() {
+        let root = crate::test_support::temp_dir();
+        let valid = serde_json::json!({
+            "format_version": FORMAT_VERSION,
+            "game_slug": "ds3",
+            "game_name": "Dark Souls III",
+            "created_at": "2026-11-29T10:15:00.000Z",
+            "kind": "quick",
+            "label": "before Pontiff",
+            "notes": null,
+            "steam_id64": null,
+            "source_path": "/saves",
+            "files": [],
+            "archive_sha256": "sha256:00",
+            "app_version": "0.1.0-beta.4"
+        });
+        let with = |key: &str, value: serde_json::Value| {
+            let mut metadata = valid.clone();
+            metadata[key] = value;
+            metadata.to_string()
+        };
+        let without = |key: &str| {
+            let mut metadata = valid.clone();
+            metadata.as_object_mut().unwrap().remove(key);
+            metadata.to_string()
+        };
+        let read = |case: usize, json: &str| {
+            let dir = root.join(format!("ds3/{case}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(METADATA_FILE), json).unwrap();
+            read_metadata(&dir).map(|metadata| metadata.label)
+        };
+        use SnapshotWarning::{InvalidMetadata as Invalid, UnsupportedFormatVersion as Other};
+        let label = || Ok(Some("before Pontiff".to_string()));
+        let cases = [
+            (valid.to_string(), label()),
+            (format!("  \n{valid}"), label()),
+            // Another version, whether or not its fields fit this one's.
+            (with("format_version", 2.into()), Err(Other)),
+            (
+                r#"{"format_version":2,"layout":"different"}"#.into(),
+                Err(Other),
+            ),
+            (with("format_version", "1".into()), Err(Other)),
+            (with("format_version", 1.5.into()), Err(Other)),
+            (with("format_version", u64::MAX.into()), Err(Other)),
+            (without("format_version"), Err(Other)),
+            // Arrays never had a version to check, even with every field
+            // in order.
+            (format!("[{valid}]"), Err(Other)),
+            (
+                concat!(
+                    r#"[1,"ds3","Dark Souls III","2026-11-29T10:15:00.000Z","quick","#,
+                    r#""before Pontiff",null,null,null,null,0,null,"/saves",[],"#,
+                    r#""sha256:00","0.1.0-beta.4"]"#
+                )
+                .into(),
+                Err(Other),
+            ),
+            // This version, but unreadable.
+            (with("kind", "nightly".into()), Err(Invalid)),
+            (with("files", "DS30000.sl2".into()), Err(Invalid)),
+            (without("game_slug"), Err(Invalid)),
+            (r#"{"format_version":1}"#.into(), Err(Invalid)),
+            (valid.to_string()[..40].into(), Err(Invalid)),
+            (format!("{valid} trailing"), Err(Invalid)),
+            (String::new(), Err(Invalid)),
+            // A repeated key keeps its last value, as before.
+            (
+                valid.to_string().replacen('{', r#"{"label":"first","#, 1),
+                label(),
+            ),
+        ];
+        for (case, (json, expected)) in cases.into_iter().enumerate() {
+            assert_eq!(read(case, &json), expected, "{json}");
+        }
     }
 
     #[test]

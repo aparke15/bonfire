@@ -233,26 +233,6 @@ impl<'a> SnapshotStore<'a> {
         }
     }
 
-    /// The newest complete live snapshot of `game` whose files are exactly
-    /// `files` (same paths, sizes and hashes).
-    pub fn find_matching(
-        &self,
-        game: &str,
-        files: &[SnapshotFile],
-    ) -> anyhow::Result<Option<SnapshotId>> {
-        Ok(self
-            .list(Some(game), Location::Live)?
-            .into_iter()
-            .find(|entry| {
-                entry.summary.archive_size.is_some()
-                    && entry
-                        .metadata
-                        .as_ref()
-                        .is_some_and(|meta| meta.files == files)
-            })
-            .map(|entry| entry.id))
-    }
-
     /// The ID [`Self::create`] would give a snapshot of `game` made at `now`,
     /// without creating anything. It ignores clashes within the same
     /// millisecond.
@@ -463,6 +443,31 @@ impl<'a> LockedSnapshotStore<'a> {
     }
 }
 
+/// The newest complete snapshot in `live` (a game's live snapshots, as
+/// [`SnapshotStore::list`] gives them) whose files are exactly `files` (same
+/// paths, sizes and hashes).
+pub(crate) fn find_matching<'a>(
+    live: &'a [StoredSnapshot],
+    files: &[SnapshotFile],
+) -> Option<&'a SnapshotId> {
+    live.iter()
+        .find(|entry| {
+            entry.summary.archive_size.is_some()
+                && entry
+                    .metadata
+                    .as_ref()
+                    .is_some_and(|meta| meta.files == files)
+        })
+        .map(|entry| &entry.id)
+}
+
+/// Adds the snapshot `entry` to `live` (a listing, as
+/// [`SnapshotStore::list`] gives it), keeping it newest first.
+pub(crate) fn insert_listed(live: &mut Vec<StoredSnapshot>, entry: StoredSnapshot) {
+    let at = live.partition_point(|listed| listed.id > entry.id);
+    live.insert(at, entry);
+}
+
 /// A snapshot name: `now` as a zero-padded timestamp, plus `-NN` for the
 /// `attempt`th clash. Zero-padding makes string order creation order.
 fn name_for(now: DateTime<Utc>, attempt: u32) -> String {
@@ -584,6 +589,31 @@ mod tests {
         let preview = store.preview_id("ds3", now).unwrap();
         assert!(!root.join("ds3").exists(), "preview creates nothing");
         assert_eq!(create(&store, now), preview);
+    }
+
+    #[test]
+    fn a_listing_with_new_snapshots_added_is_the_listing_of_the_store() {
+        let root = crate::test_support::temp_dir();
+        let store = lock(&root);
+        let start = Utc::now();
+        create(&store, start);
+        create(&store, start + chrono::Duration::seconds(20));
+        let mut live = store.list(Some("ds3"), Location::Live).unwrap();
+        // Newer, older, between and in the same millisecond as the others.
+        for seconds in [30, -10, 10, 20] {
+            let id = create(&store, start + chrono::Duration::seconds(seconds));
+            insert_listed(&mut live, store.get(&id, Location::Live).unwrap());
+        }
+        let ids = |listing: &[StoredSnapshot]| {
+            listing
+                .iter()
+                .map(|entry| entry.summary.id.clone())
+                .collect::<Vec<_>>()
+        };
+        let fresh = store.list(Some("ds3"), Location::Live).unwrap();
+        assert_eq!(ids(&live), ids(&fresh));
+        assert_eq!(live.len(), 6);
+        assert_eq!(find_matching(&live, &[]), Some(&fresh[0].id));
     }
 
     #[test]

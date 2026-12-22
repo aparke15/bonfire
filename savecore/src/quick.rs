@@ -85,6 +85,21 @@ pub(crate) fn current(
         .map(|entry| entry.id))
 }
 
+/// [`current`] given the game's live snapshots, newest first.
+pub(crate) fn current_of(
+    store: &SnapshotStore<'_>,
+    game_slug: &str,
+    live: &[StoredSnapshot],
+) -> anyhow::Result<Option<SnapshotId>> {
+    if let Some(id) = read_slot(store, game_slug)? {
+        return Ok(Some(id));
+    }
+    Ok(live
+        .iter()
+        .find(|entry| is_quicksave(entry))
+        .map(|entry| entry.id.clone()))
+}
+
 /// Forgets the quick slot if it is `id` (which is going away), so
 /// quickload falls back to the newest quicksave.
 pub(crate) fn clear_if_current(

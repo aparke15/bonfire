@@ -6,7 +6,7 @@ use super::{
     dialogs::Dialog,
     empty_state,
     snapshot_menu::{MenuContext, WAIT},
-    snapshot_table::{self, QuickSlotState, SnapshotTable, Sort, TableEvent},
+    snapshot_table::{self, QuickSlotState, RowsInput, SnapshotTable, Sort, TableEvent},
 };
 use crate::{
     app_config::{self, AppSettings},
@@ -32,13 +32,15 @@ enum SnapshotEmpty {
     NoMatches,
 }
 
+/// What the table shows instead of rows, when `visible` (how many rows the
+/// filters leave) is 0.
 fn snapshot_empty_state(
-    visible: &[SnapshotSummary],
+    visible: usize,
     snapshots: &[SnapshotSummary],
     view: &FolderView,
     has_save_folder: bool,
 ) -> Option<SnapshotEmpty> {
-    if !visible.is_empty() {
+    if visible > 0 {
         None
     } else if snapshots.iter().any(|snapshot| view.shows(snapshot)) {
         Some(SnapshotEmpty::NoMatches)
@@ -327,30 +329,8 @@ impl SaveUiApp {
         }
 
         let show_folder = self.folder_view.spans_folders();
-        let now = chrono::Local::now().naive_local();
-        let after_kind = self
-            .snapshots
-            .iter()
-            .filter(|snapshot| self.filter.shows(snapshot) && self.folder_view.shows(snapshot))
-            .cloned()
-            .collect::<Vec<_>>();
-        let total_in_view = after_kind.len();
+        let now = chrono::Local::now();
         let filter_active = !self.text_filter.trim().is_empty();
-        let visible = if filter_active {
-            after_kind
-                .into_iter()
-                .filter(|snapshot| {
-                    snapshot_table::matches_text_filter(
-                        snapshot,
-                        snapshot_table::local_created(snapshot),
-                        now,
-                        &self.text_filter,
-                    )
-                })
-                .collect::<Vec<_>>()
-        } else {
-            after_kind
-        };
         let columns = snapshot_table::columns(show_folder);
         let sort = self.sort_for_game(&game.slug);
         let writing = self.jobs.writing() || self.deps.hub.state.lock().unwrap().busy;
@@ -360,20 +340,22 @@ impl SaveUiApp {
             .map(|folders| folders.folders.clone())
             .unwrap_or_default();
 
-        // The rows in table order, for the selection and the keys.
-        let order: Vec<&str> = {
-            let quick = QuickSlotState {
-                current: self
-                    .quick
-                    .as_ref()
-                    .and_then(|quick| quick.current.as_deref()),
-                pending: None,
-            };
-            snapshot_table::rows(&visible, quick, sort, &folders)
-                .iter()
-                .map(|row| row.snapshot.id.as_str())
-                .collect()
+        // The rows in table order, for the selection and the keys. They are
+        // filtered and sorted again only when something they come from
+        // changed.
+        let (ids, visible, total_in_view) = {
+            let rows = self.table_rows.update(RowsInput {
+                snapshots: &self.snapshots,
+                kinds: self.filter,
+                view: &self.folder_view,
+                text: &self.text_filter,
+                sort,
+                folders: &folders,
+                now,
+            });
+            (rows.ids(), rows.len(), rows.in_view())
         };
+        let order: Vec<&str> = ids.iter().map(String::as_str).collect();
         self.sync_selection(&order);
         let mut menu_selection = self.multi_selection();
         let context = MenuContext {
@@ -382,21 +364,20 @@ impl SaveUiApp {
             writing,
             selection: &menu_selection,
         };
-        self.table_keys(ui, game, &order, context);
-        // The keys may have changed the selection.
-        menu_selection = self.multi_selection();
+        // The keys may have changed the selection. (It copies every selected
+        // snapshot, so only then.)
+        if self.table_keys(ui, game, &order, context) {
+            menu_selection = self.multi_selection();
+        }
         let keys = !self.modal_open();
 
         let mut actions = Vec::new();
         let mut selection_events = Vec::new();
         let mut sort_changed = None;
         let mut clear_filter = false;
-        if let Some(state) = snapshot_empty_state(
-            &visible,
-            &self.snapshots,
-            &self.folder_view,
-            has_save_folder,
-        ) {
+        if let Some(state) =
+            snapshot_empty_state(visible, &self.snapshots, &self.folder_view, has_save_folder)
+        {
             if self.folders.is_none() && self.jobs.busy() {
                 ui.spinner();
             } else {
@@ -412,9 +393,7 @@ impl SaveUiApp {
                         ui.horizontal(|ui| {
                             ui.label(
                                 egui::RichText::new(format!(
-                                    "Showing {} of {} ·",
-                                    visible.len(),
-                                    total_in_view
+                                    "Showing {visible} of {total_in_view} ·"
                                 ))
                                 .small()
                                 .color(tokens.dim),
@@ -432,17 +411,30 @@ impl SaveUiApp {
                         });
                     });
             }
-            let table = SnapshotTable {
-                snapshots: &visible,
-                columns: &columns,
-                sort,
-                quick: QuickSlotState {
+            // The same input as above: the rows are built again only if the
+            // keys changed something they come from.
+            let rows = self.table_rows.rows(
+                RowsInput {
+                    snapshots: &self.snapshots,
+                    kinds: self.filter,
+                    view: &self.folder_view,
+                    text: &self.text_filter,
+                    sort,
+                    folders: &folders,
+                    now,
+                },
+                QuickSlotState {
                     current: self
                         .quick
                         .as_ref()
                         .and_then(|quick| quick.current.as_deref()),
                     pending: self.quick_change.pending(&game.slug),
                 },
+            );
+            let table = SnapshotTable {
+                rows: &rows,
+                columns: &columns,
+                sort,
                 marker_icon: marker_for_game(&game.slug),
                 selected: self.selected_snapshot.as_deref(),
                 reveal: self.pending_reveal.as_deref(),
@@ -690,11 +682,11 @@ mod tests {
     #[test]
     fn an_empty_game_prompts_for_a_save_folder_or_a_first_quicksave() {
         assert_eq!(
-            snapshot_empty_state(&[], &[], &FolderView::All, false),
+            snapshot_empty_state(0, &[], &FolderView::All, false),
             Some(SnapshotEmpty::NoSaveFolder)
         );
         assert_eq!(
-            snapshot_empty_state(&[], &[], &FolderView::All, true),
+            snapshot_empty_state(0, &[], &FolderView::All, true),
             Some(SnapshotEmpty::NoSnapshots)
         );
     }
@@ -719,24 +711,21 @@ mod tests {
             warnings: Vec::new(),
         }];
         assert_eq!(
-            snapshot_empty_state(&[], &snapshots, &FolderView::Unfiled, true),
+            snapshot_empty_state(0, &snapshots, &FolderView::Unfiled, true),
             Some(SnapshotEmpty::EmptyFolder)
         );
         assert_eq!(
-            snapshot_empty_state(&[], &snapshots, &folder, true),
+            snapshot_empty_state(0, &snapshots, &folder, true),
             Some(SnapshotEmpty::NoMatches)
         );
         assert_eq!(
-            snapshot_empty_state(&[], &snapshots, &FolderView::All, false),
+            snapshot_empty_state(0, &snapshots, &FolderView::All, false),
             Some(SnapshotEmpty::NoMatches)
         );
-        assert_eq!(
-            snapshot_empty_state(&snapshots, &snapshots, &folder, false),
-            None
-        );
+        assert_eq!(snapshot_empty_state(1, &snapshots, &folder, false), None);
         assert_eq!(
             snapshot_empty_state(
-                &[],
+                0,
                 &snapshots,
                 &FolderView::Location("Stormhill".into()),
                 true

@@ -2,7 +2,9 @@
 //! marker in a gutter on the left and day separators between days.
 //!
 //! The pieces later changes build on:
-//! - [`Row`] and [`rows`]: the row model, sorted by a [`Sort`].
+//! - [`Row`] and [`rows`]: the row model, sorted by a [`Sort`]. The window
+//!   keeps its rows in a [`RowCache`], which filters and sorts them only
+//!   when the snapshots, the filters or the sort change.
 //! - [`Column`] and [`Layout`]: which columns show and where they are, shared
 //!   by the header and every row so they line up.
 //! - [`TableEvent`]: what the user did. Row actions are [`SnapshotAction`]s
@@ -15,8 +17,10 @@
 //!   cell ([`InlineRename`]); the keys themselves are read by the window.
 
 use super::{
+    FolderView, KindFilter,
     format::{kind_name, kind_title, when as absolute_when},
     selection::InlineRename,
+    snapshot_list::SnapshotList,
     snapshot_menu::{self, MenuContext, MenuTarget, move_menu, snapshot_menu},
     snapshots::SnapshotAction,
 };
@@ -36,7 +40,7 @@ use savecore::{
     snapshot::SnapshotKind,
     types::{FolderInfo, QuickSelection, SnapshotSummary, SnapshotWarning, TrashEntry},
 };
-use std::{cmp::Ordering, collections::HashSet};
+use std::{cmp::Ordering, collections::HashSet, rc::Rc};
 
 /// Every row, separators included, is this tall.
 pub(super) const ROW_HEIGHT: f32 = 26.0;
@@ -497,6 +501,9 @@ pub(super) struct Row<'a> {
     pub snapshot: &'a SnapshotSummary,
     /// When it was made, from its metadata or else its ID.
     pub time: Option<DateTime<Utc>>,
+    /// The local day the row comes under for the day separators (see
+    /// [`row_day`]).
+    pub day: Option<NaiveDate>,
     pub marker: Marker,
     /// When it was moved to the Trash (Trash view only).
     pub deleted_at: Option<DateTime<Utc>>,
@@ -504,7 +511,36 @@ pub(super) struct Row<'a> {
     pub expires_at: Option<DateTime<Utc>>,
 }
 
-/// The rows for `snapshots`, in `sort` order.
+/// The local day a row comes under: the day it was deleted when the Trash
+/// is sorted by Deleted, otherwise the day it was made.
+fn row_day(
+    sort: Sort,
+    time: Option<DateTime<Utc>>,
+    deleted_at: Option<DateTime<Utc>>,
+) -> Option<NaiveDate> {
+    let at = match sort.column {
+        Column::Deleted => deleted_at,
+        _ => time,
+    };
+    at.map(|at| at.with_timezone(&Local).date_naive())
+}
+
+/// A live snapshot's row, with `marker` still to be set.
+fn live_row(snapshot: &SnapshotSummary, sort: Sort) -> Row<'_> {
+    let time = created(snapshot);
+    Row {
+        snapshot,
+        time,
+        day: row_day(sort, time, None),
+        marker: Marker::None,
+        deleted_at: None,
+        expires_at: None,
+    }
+}
+
+/// The rows for `snapshots`, in `sort` order. The window's own rows come
+/// from a [`RowCache`], which sorts the same way.
+#[cfg(test)]
 pub(super) fn rows<'a>(
     snapshots: &'a [SnapshotSummary],
     quick: QuickSlotState<'_>,
@@ -514,15 +550,186 @@ pub(super) fn rows<'a>(
     let mut rows: Vec<Row> = snapshots
         .iter()
         .map(|snapshot| Row {
-            snapshot,
-            time: created(snapshot),
             marker: quick.marker(snapshot),
-            deleted_at: None,
-            expires_at: None,
+            ..live_row(snapshot, sort)
         })
         .collect();
     rows.sort_by(|a, b| sort.compare(folder_order, a, b));
     rows
+}
+
+/// What the snapshot table's rows are made from: the snapshots, which of
+/// them the window shows and in what order.
+#[derive(Clone, Copy)]
+pub(super) struct RowsInput<'a> {
+    pub snapshots: &'a SnapshotList,
+    pub kinds: KindFilter,
+    pub view: &'a FolderView,
+    /// The text filter as typed.
+    pub text: &'a str,
+    pub sort: Sort,
+    /// The game's folders, in the order the Folder column sorts by.
+    pub folders: &'a [FolderInfo],
+    /// The text filter names days relative to today ("yesterday"), and
+    /// times are shown and grouped by day in local time.
+    pub now: DateTime<Local>,
+}
+
+/// Everything [`RowCache`] built its rows from. When any of it differs, the
+/// rows are built again.
+#[derive(Debug, Clone, PartialEq)]
+struct RowsKey {
+    snapshots: u64,
+    kinds: KindFilter,
+    view: FolderView,
+    text: String,
+    sort: Sort,
+    folders: Vec<String>,
+    today: NaiveDate,
+    /// Local times change with the time zone.
+    utc_offset: i32,
+}
+
+impl RowsKey {
+    fn new(input: &RowsInput) -> Self {
+        // Every field, with no `..`: an input added to `RowsInput` doesn't
+        // compile until it is part of the key.
+        let RowsInput {
+            snapshots,
+            kinds,
+            view,
+            text,
+            sort,
+            folders,
+            now,
+        } = *input;
+        Self {
+            snapshots: snapshots.generation(),
+            kinds,
+            view: view.clone(),
+            text: text.to_owned(),
+            sort,
+            folders: folders.iter().map(|folder| folder.name.clone()).collect(),
+            today: now.date_naive(),
+            utc_offset: now.offset().local_minus_utc(),
+        }
+    }
+}
+
+/// A row of [`RowCache`]: where its snapshot is in the list, and the times
+/// worked out from it.
+#[derive(Debug, Clone)]
+struct CachedRow {
+    index: usize,
+    time: Option<DateTime<Utc>>,
+    day: Option<NaiveDate>,
+}
+
+/// The snapshot table's rows, filtered and sorted once and kept until
+/// anything they're made from changes ([`RowsInput`]), instead of every
+/// frame. Markers aren't kept: they follow the quick slot each frame.
+#[derive(Default)]
+pub(super) struct RowCache {
+    key: Option<RowsKey>,
+    rows: Vec<CachedRow>,
+    /// The rows' snapshot IDs, in table order.
+    ids: Rc<[String]>,
+    /// How many snapshots the kind filter and the view show, before the
+    /// text filter.
+    in_view: usize,
+}
+
+impl RowCache {
+    /// Builds the rows again if anything in `input` changed since.
+    pub fn update(&mut self, input: RowsInput<'_>) -> &Self {
+        let key = RowsKey::new(&input);
+        if self.key.as_ref() != Some(&key) {
+            self.build(input);
+            self.key = Some(key);
+        }
+        self
+    }
+
+    fn build(&mut self, input: RowsInput<'_>) {
+        let RowsInput {
+            snapshots,
+            kinds,
+            view,
+            text,
+            sort,
+            folders,
+            now,
+        } = input;
+        let mut in_view = 0;
+        let text_active = !text.trim().is_empty();
+        let now = now.naive_local();
+        let mut rows: Vec<(usize, Row)> = snapshots
+            .iter()
+            .enumerate()
+            .filter(|(_, snapshot)| kinds.shows(snapshot) && view.shows(snapshot))
+            .inspect(|_| in_view += 1)
+            .map(|(index, snapshot)| (index, live_row(snapshot, sort)))
+            .filter(|(_, row)| {
+                !text_active
+                    || matches_text_filter(
+                        row.snapshot,
+                        row.time.map(|at| at.with_timezone(&Local).naive_local()),
+                        now,
+                        text,
+                    )
+            })
+            .collect();
+        rows.sort_by(|(_, a), (_, b)| sort.compare(folders, a, b));
+        self.ids = rows
+            .iter()
+            .map(|(_, row)| row.snapshot.id.clone())
+            .collect();
+        self.rows = rows
+            .into_iter()
+            .map(|(index, row)| CachedRow {
+                index,
+                time: row.time,
+                day: row.day,
+            })
+            .collect();
+        self.in_view = in_view;
+    }
+
+    /// The rows' snapshot IDs, in table order.
+    pub fn ids(&self) -> Rc<[String]> {
+        self.ids.clone()
+    }
+
+    /// How many rows the table shows.
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// How many snapshots the kind filter and the view show, before the
+    /// text filter.
+    pub fn in_view(&self) -> usize {
+        self.in_view
+    }
+
+    /// The rows of `input`, built again first if anything changed, with
+    /// their markers for `quick`.
+    pub fn rows<'a>(&mut self, input: RowsInput<'a>, quick: QuickSlotState<'_>) -> Vec<Row<'a>> {
+        self.update(input);
+        self.rows
+            .iter()
+            .map(|row| {
+                let snapshot = &input.snapshots[row.index];
+                Row {
+                    snapshot,
+                    time: row.time,
+                    day: row.day,
+                    marker: quick.marker(snapshot),
+                    deleted_at: None,
+                    expires_at: None,
+                }
+            })
+            .collect()
+    }
 }
 
 fn parse_rfc3339(raw: &str) -> Option<DateTime<Utc>> {
@@ -569,12 +776,17 @@ pub(super) fn trash_rows<'a>(
 ) -> Vec<Row<'a>> {
     let mut rows: Vec<Row> = entries
         .iter()
-        .map(|entry| Row {
-            snapshot: &entry.summary,
-            time: created(&entry.summary),
-            marker: trash_marker(&entry.summary, ghost_quick_slots),
-            deleted_at: entry.trashed_at.as_deref().and_then(parse_rfc3339),
-            expires_at: trash_expires_at(entry, trash_days),
+        .map(|entry| {
+            let time = created(&entry.summary);
+            let deleted_at = entry.trashed_at.as_deref().and_then(parse_rfc3339);
+            Row {
+                snapshot: &entry.summary,
+                time,
+                day: row_day(sort, time, deleted_at),
+                marker: trash_marker(&entry.summary, ghost_quick_slots),
+                deleted_at,
+                expires_at: trash_expires_at(entry, trash_days),
+            }
         })
         .collect();
     rows.sort_by(|a, b| sort.compare(&[], a, b));
@@ -868,11 +1080,11 @@ pub(super) enum TableEvent {
 
 /// The table for one view of a game's snapshots.
 pub(super) struct SnapshotTable<'a> {
-    /// The snapshots in view, already filtered.
-    pub snapshots: &'a [SnapshotSummary],
+    /// The rows in view, already filtered and in `sort` order, with their
+    /// markers ([`RowCache::rows`]).
+    pub rows: &'a [Row<'a>],
     pub columns: &'a [Column],
     pub sort: Sort,
-    pub quick: QuickSlotState<'a>,
     /// The game's quick slot marker glyph.
     pub marker_icon: Icon,
     pub selected: Option<&'a str>,
@@ -969,7 +1181,6 @@ struct TableCore<'a> {
 
 impl SnapshotTable<'_> {
     pub fn show(self, ui: &mut Ui) -> Vec<TableEvent> {
-        let rows = rows(self.snapshots, self.quick, self.sort, self.menu.folders);
         let core = TableCore {
             columns: self.columns,
             sort: self.sort,
@@ -982,7 +1193,7 @@ impl SnapshotTable<'_> {
             scroll_id: "snapshot_table",
             mode: TableMode::Live { menu: self.menu },
         };
-        core.show(ui, &rows, self.rename)
+        core.show(ui, self.rows, self.rename)
             .into_iter()
             .filter_map(|event| match event {
                 AnyEvent::Select(id) => Some(TableEvent::Select(id)),
@@ -1048,14 +1259,7 @@ impl TableCore<'_> {
         let now_utc = Utc::now();
         let now = now_utc.with_timezone(&Local).naive_local();
         let local = |at: Option<DateTime<Utc>>| at.map(|at| at.with_timezone(&Local).naive_local());
-        let day_time = |row: &Row| match self.sort.column {
-            Column::Deleted => row.deleted_at,
-            _ => row.time,
-        };
-        let days: Vec<_> = rows
-            .iter()
-            .map(|row| local(day_time(row)).map(|at| at.date()))
-            .collect();
+        let days: Vec<_> = rows.iter().map(|row| row.day).collect();
         let separate = self.sort.separates_days();
         let lines = lines(&days, separate);
 
@@ -2254,6 +2458,227 @@ mod tests {
         assert!(!matches_text_filter(&broken, None, now, "today"));
     }
 
+    /// The rows' IDs as the window worked them out every frame before
+    /// [`RowCache`]: filter the snapshots, then sort them.
+    fn fresh_ids(input: RowsInput) -> Vec<String> {
+        let now = input.now.naive_local();
+        let shown: Vec<SnapshotSummary> = input
+            .snapshots
+            .iter()
+            .filter(|s| input.kinds.shows(s) && input.view.shows(s))
+            .filter(|s| matches_text_filter(s, local_created(s), now, input.text))
+            .cloned()
+            .collect();
+        rows(&shown, QuickSlotState::default(), input.sort, input.folders)
+            .iter()
+            .map(|row| row.snapshot.id.clone())
+            .collect()
+    }
+
+    fn cache_fixture() -> Vec<SnapshotSummary> {
+        let mut boss = snapshot(
+            "20261210T100000.000Z",
+            Some("2026-12-10T10:00:00Z"),
+            Some(SnapshotKind::Quick),
+        );
+        boss.label = Some("Attempt 10".into());
+        boss.folder = Some("Bosses".into());
+        boss.location = Some("Stormhill".into());
+        let mut route = snapshot(
+            "20261211T100000.000Z",
+            Some("2026-12-11T10:00:00Z"),
+            Some(SnapshotKind::Manual),
+        );
+        route.label = Some("Attempt 2".into());
+        route.folder = Some("Any%".into());
+        let mut safety = snapshot(
+            "20261212T100000.000Z",
+            Some("2026-12-12T10:00:00Z"),
+            Some(SnapshotKind::Safety),
+        );
+        safety.location = Some("Limgrave".into());
+        // Its time comes from its ID.
+        let auto = snapshot("20261212T110000.000Z", None, Some(SnapshotKind::Auto));
+        let broken = snapshot("broken", None, None);
+        vec![boss, route, safety, auto, broken]
+    }
+
+    fn folder_order(names: &[&str]) -> Vec<FolderInfo> {
+        names
+            .iter()
+            .map(|name| FolderInfo {
+                name: (*name).into(),
+                snapshot_count: 1,
+            })
+            .collect()
+    }
+
+    fn ids_of(rows: &[Row]) -> Vec<String> {
+        rows.iter().map(|row| row.snapshot.id.clone()).collect()
+    }
+
+    #[test]
+    fn cached_rows_are_rebuilt_after_every_change_they_come_from() {
+        use chrono::TimeZone;
+        let mut snapshots = SnapshotList::from(cache_fixture());
+        let mut kinds = KindFilter::default();
+        let mut view = FolderView::All;
+        let mut text = String::new();
+        let mut sort = Sort::default();
+        let mut folders = folder_order(&["Any%", "Bosses"]);
+        let mut now = Local.with_ymd_and_hms(2026, 12, 12, 15, 0, 0).unwrap();
+        let mut cache = RowCache::default();
+        macro_rules! input {
+            () => {
+                RowsInput {
+                    snapshots: &snapshots,
+                    kinds,
+                    view: &view,
+                    text: &text,
+                    sort,
+                    folders: &folders,
+                    now,
+                }
+            };
+        }
+        let mut previous = Vec::new();
+        // The rows are what a fresh build gives, the IDs agree with them,
+        // and (where `changes`) they differ from the step before, so the
+        // step tests something.
+        let mut check = |cache: &mut RowCache, input: RowsInput, step: &str, changes: bool| {
+            let got = ids_of(&cache.rows(input, QuickSlotState::default()));
+            assert_eq!(got, fresh_ids(input), "{step}");
+            assert_eq!(*cache.update(input).ids(), *got, "{step}: IDs");
+            assert_eq!(cache.len(), got.len(), "{step}: count");
+            if changes {
+                assert_ne!(got, previous, "{step}: should change the rows");
+            }
+            previous = got;
+        };
+
+        check(&mut cache, input!(), "first build", true);
+        kinds.safety = true;
+        check(&mut cache, input!(), "kind filter", true);
+        text = "attempt".into();
+        check(&mut cache, input!(), "text filter", true);
+        text = "yesterday".into();
+        check(&mut cache, input!(), "text filter by day", true);
+        now += chrono::Duration::days(1);
+        check(&mut cache, input!(), "the next day", true);
+        text.clear();
+        sort = Sort::default_for(Column::Label);
+        check(&mut cache, input!(), "sort column", true);
+        sort = sort.toggle(Column::Label);
+        check(&mut cache, input!(), "sort direction", true);
+        sort = Sort::default_for(Column::Folder);
+        check(&mut cache, input!(), "sort by folder", true);
+        folders = folder_order(&["Bosses", "Any%"]);
+        check(&mut cache, input!(), "folder order", true);
+        view = FolderView::Folder("Bosses".into());
+        check(&mut cache, input!(), "folder view", true);
+        view = FolderView::Location("limgrave".into());
+        check(&mut cache, input!(), "location view", true);
+
+        // The snapshots change in place: a location set from the dialog
+        // and a label from the table show at once.
+        if let Some(snapshot) = snapshots.iter_mut().find(|s| s.location.is_none()) {
+            snapshot.location = Some("Limgrave".into());
+        }
+        check(&mut cache, input!(), "location set", true);
+        view = FolderView::All;
+        sort = Sort::default_for(Column::Label);
+        check(&mut cache, input!(), "label sort", true);
+        if let Some(snapshot) = snapshots.iter_mut().find(|s| s.label.is_none()) {
+            snapshot.label = Some("Attempt 1".into());
+        }
+        check(&mut cache, input!(), "rename", true);
+
+        // A reload with a new snapshot, then another game.
+        let mut reloaded = snapshots.to_vec();
+        reloaded.push(quick("20261213T090000.000Z"));
+        snapshots = reloaded.into();
+        check(&mut cache, input!(), "new snapshot", true);
+        snapshots.clear();
+        check(&mut cache, input!(), "game switch", true);
+        assert_eq!(cache.len(), 0);
+    }
+
+    #[test]
+    fn cached_rows_are_reused_while_nothing_changes_and_markers_stay_live() {
+        let snapshots = SnapshotList::from(cache_fixture());
+        let view = FolderView::All;
+        let now = Local::now();
+        let input = RowsInput {
+            snapshots: &snapshots,
+            kinds: KindFilter::default(),
+            view: &view,
+            text: "",
+            sort: Sort::default(),
+            folders: &[],
+            now,
+        };
+        let mut cache = RowCache::default();
+        let first = cache.update(input).ids();
+        assert!(
+            Rc::ptr_eq(&first, &cache.update(input).ids()),
+            "the same input doesn't build the rows again"
+        );
+
+        // The quick slot isn't part of what's kept: the marker follows it.
+        let boss = &snapshots[0].id;
+        let route = &snapshots[1].id;
+        let marker_of = |rows: &[Row], id: &str| {
+            rows.iter()
+                .find(|row| row.snapshot.id == id)
+                .map(|row| row.marker)
+        };
+        let quick = |current| QuickSlotState {
+            current: Some(current),
+            pending: None,
+        };
+        let rows = cache.rows(input, quick(boss));
+        assert_eq!(marker_of(&rows, boss), Some(Marker::QuickSlot));
+        assert_eq!(marker_of(&rows, route), Some(Marker::Available));
+        assert_eq!(marker_of(&rows, "ds3/broken"), Some(Marker::Incomplete));
+        let rows = cache.rows(input, quick(route));
+        assert_eq!(marker_of(&rows, boss), Some(Marker::Available));
+        assert_eq!(marker_of(&rows, route), Some(Marker::QuickSlot));
+        assert!(Rc::ptr_eq(&first, &cache.update(input).ids()));
+
+        // Each row's day is its local creation day, as the separators
+        // need it.
+        for row in &rows {
+            assert_eq!(
+                row.day,
+                local_created(row.snapshot).map(|at| at.date()),
+                "{}",
+                row.snapshot.id
+            );
+        }
+    }
+
+    #[test]
+    fn the_counts_are_before_and_after_the_text_filter() {
+        let snapshots = SnapshotList::from(cache_fixture());
+        let view = FolderView::All;
+        let mut cache = RowCache::default();
+        let input = |text| RowsInput {
+            snapshots: &snapshots,
+            kinds: KindFilter::ALL,
+            view: &view,
+            text,
+            sort: Sort::default(),
+            folders: &[],
+            now: Local::now(),
+        };
+        let rows = cache.update(input(""));
+        assert_eq!((rows.len(), rows.in_view()), (5, 5));
+        let rows = cache.update(input("attempt"));
+        assert_eq!((rows.len(), rows.in_view()), (2, 5));
+        let rows = cache.update(input("   "));
+        assert_eq!((rows.len(), rows.in_view()), (5, 5), "a blank filter");
+    }
+
     #[test]
     fn markers_follow_the_confirmed_quick_slot() {
         let a = quick("20261210T100000.000Z");
@@ -2447,6 +2872,11 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(pixels_per_point);
         let columns = columns(true);
+        let quick = QuickSlotState {
+            current: Some(current),
+            pending: None,
+        };
+        let rows = rows(snapshots, quick, Sort::default(), &[]);
         let frame = |events: Vec<egui::Event>| {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(700.0, 400.0))),
@@ -2456,13 +2886,9 @@ mod tests {
             let mut reported = Vec::new();
             let mut output = ctx.run_ui(input, |ui| {
                 reported = SnapshotTable {
-                    snapshots,
+                    rows: &rows,
                     columns: &columns,
                     sort: Sort::default(),
-                    quick: QuickSlotState {
-                        current: Some(current),
-                        pending: None,
-                    },
                     marker_icon: Icon::Flame,
                     selected: None,
                     reveal: None,
@@ -2507,6 +2933,7 @@ mod tests {
     ) -> (Vec<TableEvent>, Option<InlineRename>) {
         let ctx = egui::Context::default();
         let columns = columns(true);
+        let rows = rows(snapshots, QuickSlotState::default(), Sort::default(), &[]);
         let mut reported = Vec::new();
         let mut ended = None;
         for events in frames {
@@ -2518,10 +2945,9 @@ mod tests {
             let mut output = ctx.run_ui(input, |ui| {
                 reported.extend(
                     SnapshotTable {
-                        snapshots,
+                        rows: &rows,
                         columns: &columns,
                         sort: Sort::default(),
-                        quick: QuickSlotState::default(),
                         marker_icon: Icon::Flame,
                         selected: setup.selected,
                         reveal: None,

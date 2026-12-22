@@ -14,6 +14,7 @@ use super::{
 use crate::jobs::Job;
 use eframe::egui;
 use savecore::types::{DetectGame, QuickSelection, SnapshotSummary};
+use std::collections::HashMap;
 
 impl SaveUiApp {
     /// The configured quicksave, quickload and quitout keys. The window
@@ -90,10 +91,14 @@ impl SaveUiApp {
             return Vec::new();
         }
         let order: Vec<&str> = self.table_order.iter().map(String::as_str).collect();
+        let mut by_id: HashMap<&str, &SnapshotSummary> = HashMap::new();
+        for snapshot in self.snapshots.iter() {
+            by_id.entry(snapshot.id.as_str()).or_insert(snapshot);
+        }
         self.selection
             .in_order(&order)
             .iter()
-            .filter_map(|id| self.snapshots.iter().find(|snapshot| &snapshot.id == id))
+            .filter_map(|id| by_id.get(id.as_str()).copied())
             .cloned()
             .collect()
     }
@@ -101,7 +106,9 @@ impl SaveUiApp {
     /// Keeps the selection to rows the table shows (and the primary), after
     /// a sort, filter or reload. Ends a rename whose row is gone.
     pub(super) fn sync_selection(&mut self, order: &[&str]) {
-        self.table_order = order.iter().map(|id| (*id).to_owned()).collect();
+        if self.table_order != order {
+            self.table_order = order.iter().map(|id| (*id).to_owned()).collect();
+        }
         self.selection
             .retain(order, self.selected_snapshot.as_deref());
         if self
@@ -115,21 +122,22 @@ impl SaveUiApp {
 
     /// The snapshot table's keys: moving and extending the selection, and
     /// the shortcuts of the snapshot menu's items, which are enabled as the
-    /// menu's are. Call it after the toolbar, before the table.
+    /// menu's are. Call it after the toolbar, before the table. Returns
+    /// whether it took any key; when it didn't, it changed nothing.
     pub(super) fn table_keys(
         &mut self,
         ui: &egui::Ui,
         game: &DetectGame,
         order: &[&str],
         context: MenuContext,
-    ) {
+    ) -> bool {
         if !self.keys_free(ui.ctx()) {
-            return;
+            return false;
         }
         let reserved = self.reserved_keys();
         let commands = ui.input_mut(|input| take_commands(input, Scope::Table, &reserved));
         if commands.is_empty() {
-            return;
+            return false;
         }
         let page = ((ui.available_height() / ROW_HEIGHT).floor() as usize).saturating_sub(1);
         for command in commands {
@@ -190,6 +198,7 @@ impl SaveUiApp {
                 | KeyCommand::SwitchGame(_) => {}
             }
         }
+        true
     }
 
     /// A shortcut of a snapshot menu item, on the primary selected snapshot

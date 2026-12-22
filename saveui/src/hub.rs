@@ -269,6 +269,19 @@ impl Hub {
             .unwrap_or_default()
     }
 
+    /// The Steam account `[steam_ids]` picks for `game` in the current
+    /// context (`None` if none is picked or loading failed). Unlike
+    /// [`Self::context`] it copies only the one ID, so the window can ask
+    /// every frame.
+    pub fn configured_steam_id64(&self, game: &str) -> Option<String> {
+        let context = self.context.lock().unwrap();
+        context
+            .as_ref()
+            .ok()?
+            .configured_steam_id64(game)
+            .map(str::to_owned)
+    }
+
     /// The slug and blocked state of the target from the last running-game poll.
     pub fn hotkey_target_slug(&self, active: Option<&str>) -> Option<(String, bool)> {
         let state = self.state.lock().unwrap();
@@ -1197,6 +1210,32 @@ mod tests {
             let after = setup.hub.context().unwrap().settings().backup_root.clone();
             assert_ne!(after, before);
             assert!(after.ends_with("elsewhere"), "{after}");
+        }
+
+        #[test]
+        fn the_configured_steam_account_follows_the_reloaded_context() {
+            let setup = setup();
+            let mut worker = Worker::new(setup.hub.clone());
+            assert_eq!(setup.hub.configured_steam_id64("ds3"), None);
+
+            let account = "76561198000000042";
+            setup
+                .fixture
+                .write_config(&format!("[steam_ids]\nds3 = \"{account}\"\n"));
+            // Until the hub reloads, it answers from the context it has.
+            assert_eq!(setup.hub.configured_steam_id64("ds3"), None);
+            worker.handle(HubCommand::ReloadSettings);
+
+            assert_eq!(
+                setup.hub.configured_steam_id64("ds3").as_deref(),
+                Some(account)
+            );
+            assert_eq!(
+                setup.hub.configured_steam_id64("ds3").as_deref(),
+                setup.hub.context().unwrap().configured_steam_id64("ds3"),
+                "the same answer as a cloned context"
+            );
+            assert_eq!(setup.hub.configured_steam_id64("elden-ring"), None);
         }
 
         #[test]

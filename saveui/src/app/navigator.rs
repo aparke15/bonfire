@@ -8,10 +8,7 @@ use crate::{
     theme,
 };
 use eframe::egui::{self, AtomExt as _, RichText};
-use savecore::{
-    locations,
-    types::{ListFoldersResult, LocationInfo},
-};
+use savecore::types::{ListFoldersResult, LocationInfo};
 
 impl SaveUiApp {
     pub(super) fn navigator(&mut self, ui: &mut egui::Ui) {
@@ -187,7 +184,8 @@ impl SaveUiApp {
         );
         // Trash comes last, after the locations.
         let trash = rows.pop();
-        let locations = location_rows(&locations::summarize(&self.snapshots));
+        // Summarized once for each change of the snapshots, not every frame.
+        let locations = location_rows(self.snapshots.locations());
         egui::ScrollArea::vertical()
             .id_salt(("folder_list", self.selected_game.as_deref()))
             .show(ui, |ui| {

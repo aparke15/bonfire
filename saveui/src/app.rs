@@ -40,6 +40,7 @@ mod navigator;
 mod restore;
 mod selection;
 mod settings;
+mod snapshot_list;
 mod snapshot_menu;
 mod snapshot_table;
 mod snapshots;
@@ -125,7 +126,9 @@ pub struct SaveUiApp {
     games: Vec<DetectGame>,
     core_settings: Option<EffectiveSettingsResult>,
     selected_game: Option<String>,
-    snapshots: Vec<SnapshotSummary>,
+    /// Changed only through its methods, so what is worked out from it
+    /// (see `table_rows`) can tell when it changed.
+    snapshots: snapshot_list::SnapshotList,
     snapshot_request: u64,
     quick: Option<QuickSlotsResult>,
     /// A quick slot change the core hasn't confirmed yet.
@@ -153,6 +156,9 @@ pub struct SaveUiApp {
     selection: selection::Selection,
     /// The snapshot table's rows, by ID, in the order last drawn.
     table_order: Vec<String>,
+    /// The snapshot table's rows, filtered and sorted once for each change
+    /// of the snapshots, the filters or the sort rather than every frame.
+    table_rows: snapshot_table::RowCache,
     /// The label being edited in its table cell.
     rename: Option<selection::InlineRename>,
     /// A snapshot the table keeps in view after the keyboard moved to it.
@@ -226,7 +232,7 @@ impl SaveUiApp {
             games: Vec::new(),
             core_settings: None,
             selected_game: active_game,
-            snapshots: Vec::new(),
+            snapshots: Default::default(),
             snapshot_request: 0,
             quick: None,
             quick_change: Default::default(),
@@ -246,6 +252,7 @@ impl SaveUiApp {
             selected_snapshot: None,
             selection: Default::default(),
             table_order: Vec::new(),
+            table_rows: Default::default(),
             rename: None,
             follow: None,
             open_move_menu: false,
@@ -285,10 +292,9 @@ impl SaveUiApp {
     }
 
     /// The Steam account `[steam_ids]` picks for `game`, as the hub's
-    /// context read it.
+    /// context read it. Asked every frame, so it doesn't clone the context.
     fn steam_id_for(&self, game: &str) -> Option<String> {
-        let ctx = self.deps.hub.context().ok()?;
-        ctx.configured_steam_id64(game).map(str::to_string)
+        self.deps.hub.configured_steam_id64(game)
     }
 
     /// Picks (or, with `None`, clears) the Steam account for `game` in the
@@ -584,7 +590,7 @@ impl SaveUiApp {
                     }
                     match result {
                         Ok(loaded) => {
-                            self.snapshots = loaded.snapshots;
+                            self.snapshots = loaded.snapshots.into();
                             self.quick = Some(loaded.quick);
                             if let FolderView::Folder(name) = &self.folder_view
                                 && !loaded

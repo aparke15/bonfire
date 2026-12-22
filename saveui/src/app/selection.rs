@@ -11,11 +11,17 @@
 //! - [`InlineRename`]: the label being edited in its table cell.
 
 use eframe::egui;
+use std::collections::HashSet;
 
 /// The selected snapshots, by ID, in the order they were selected.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Selection {
+    /// In the order they were selected, which actions on them keep.
     ids: Vec<String>,
+    /// The same IDs, to look them up: the table asks about every row every
+    /// frame. Set only by [`Self::set_ids`], [`Self::push`] and
+    /// [`Self::remove`].
+    lookup: HashSet<String>,
     /// Where Shift-click and Shift+arrows extend from.
     anchor: Option<String>,
 }
@@ -27,7 +33,7 @@ impl Selection {
     }
 
     pub fn contains(&self, id: &str) -> bool {
-        self.ids.iter().any(|selected| selected == id)
+        self.lookup.contains(id)
     }
 
     /// More than one snapshot is selected.
@@ -35,9 +41,27 @@ impl Selection {
         self.ids.len() > 1
     }
 
+    fn set_ids(&mut self, ids: Vec<String>) {
+        self.lookup = ids.iter().cloned().collect();
+        self.ids = ids;
+    }
+
+    fn push(&mut self, id: &str) {
+        if !self.lookup.contains(id) {
+            self.lookup.insert(id.to_owned());
+            self.ids.push(id.to_owned());
+        }
+    }
+
+    fn remove(&mut self, id: &str) {
+        if self.lookup.remove(id) {
+            self.ids.retain(|selected| selected != id);
+        }
+    }
+
     /// Selects just `id`, or nothing.
     pub fn reset(&mut self, id: Option<&str>) {
-        self.ids = id.map(str::to_owned).into_iter().collect();
+        self.set_ids(id.map(str::to_owned).into_iter().collect());
         self.anchor = id.map(str::to_owned);
     }
 
@@ -47,7 +71,7 @@ impl Selection {
     pub fn toggle(&mut self, id: &str, primary: Option<&str>) -> Option<String> {
         self.anchor = Some(id.to_owned());
         if self.contains(id) {
-            self.ids.retain(|selected| selected != id);
+            self.remove(id);
             match primary {
                 Some(primary) if primary != id && self.contains(primary) => {
                     Some(primary.to_owned())
@@ -55,7 +79,7 @@ impl Selection {
                 _ => self.ids.last().cloned(),
             }
         } else {
-            self.ids.push(id.to_owned());
+            self.push(id);
             Some(id.to_owned())
         }
     }
@@ -72,16 +96,18 @@ impl Selection {
             return;
         };
         let (from, to) = (anchor.min(to), anchor.max(to));
-        self.ids = order[from..=to]
-            .iter()
-            .map(|row| (*row).to_owned())
-            .collect();
+        self.set_ids(
+            order[from..=to]
+                .iter()
+                .map(|row| (*row).to_owned())
+                .collect(),
+        );
     }
 
     /// Ctrl+A: every row in `order`. Returns the new primary: `primary` if it
     /// is in view, otherwise the first row.
     pub fn select_all(&mut self, order: &[&str], primary: Option<&str>) -> Option<String> {
-        self.ids = order.iter().map(|row| (*row).to_owned()).collect();
+        self.set_ids(order.iter().map(|row| (*row).to_owned()).collect());
         let primary = primary
             .filter(|primary| order.contains(primary))
             .or_else(|| order.first().copied())
@@ -98,14 +124,23 @@ impl Selection {
 
     /// After a sort, filter or reload: drops the selected snapshots that are
     /// no longer in `order`, except the primary, which the details panel
-    /// still shows.
+    /// still shows. It runs every frame, so it changes nothing when every
+    /// selected snapshot is still shown.
     pub fn retain(&mut self, order: &[&str], primary: Option<&str>) {
-        self.ids
-            .retain(|id| Some(id.as_str()) == primary || order.contains(&id.as_str()));
-        if let Some(primary) = primary
-            && !self.contains(primary)
-        {
-            self.ids.push(primary.to_owned());
+        if !self.ids.is_empty() {
+            let shown = self.shown(order);
+            if shown.len() < self.ids.len() {
+                let kept = self
+                    .ids
+                    .iter()
+                    .filter(|id| Some(id.as_str()) == primary || shown.contains(id.as_str()))
+                    .cloned()
+                    .collect();
+                self.set_ids(kept);
+            }
+        }
+        if let Some(primary) = primary {
+            self.push(primary);
         }
         if self
             .anchor
@@ -116,19 +151,33 @@ impl Selection {
         }
     }
 
-    /// The selected IDs in table `order`, then any the table doesn't show.
+    /// The selected IDs that are in `order`.
+    fn shown<'a>(&self, order: &[&'a str]) -> HashSet<&'a str> {
+        order
+            .iter()
+            .copied()
+            .filter(|row| self.contains(row))
+            .collect()
+    }
+
+    /// The selected IDs in table `order`, then any the table doesn't show,
+    /// in the order they were selected.
     pub fn in_order(&self, order: &[&str]) -> Vec<String> {
         let mut ids: Vec<String> = order
             .iter()
             .filter(|row| self.contains(row))
             .map(|row| (*row).to_owned())
             .collect();
-        ids.extend(
-            self.ids
+        if ids.len() < self.ids.len() {
+            let shown: HashSet<&str> = ids.iter().map(String::as_str).collect();
+            let hidden: Vec<String> = self
+                .ids
                 .iter()
-                .filter(|id| !order.contains(&id.as_str()))
-                .cloned(),
-        );
+                .filter(|id| !shown.contains(id.as_str()))
+                .cloned()
+                .collect();
+            ids.extend(hidden);
+        }
         ids
     }
 }
@@ -473,6 +522,48 @@ mod tests {
         let mut selection = Selection::default();
         selection.retain(&ORDER, Some("c"));
         assert_eq!(selection.ids(), ["c"]);
+    }
+
+    /// `contains` answers from a set kept beside the ordered IDs; it must
+    /// agree with them after every change, and the order must stay the one
+    /// the snapshots were selected in.
+    #[test]
+    fn lookups_agree_with_the_selection_order_after_every_change() {
+        fn agrees(selection: &Selection, step: &str) {
+            for id in ORDER.iter().chain(&["hidden"]) {
+                assert_eq!(
+                    selection.contains(id),
+                    selection.ids().iter().any(|selected| selected == id),
+                    "{step}: {id}"
+                );
+            }
+        }
+        let mut selection = Selection::default();
+        agrees(&selection, "empty");
+        selection.reset(Some("d"));
+        agrees(&selection, "reset");
+        selection.toggle("b", Some("d"));
+        selection.toggle("e", Some("b"));
+        assert_eq!(selection.ids(), ["d", "b", "e"], "in the order selected");
+        agrees(&selection, "toggle on");
+        selection.toggle("b", Some("e"));
+        assert_eq!(selection.ids(), ["d", "e"]);
+        agrees(&selection, "toggle off");
+        selection.extend("a", &ORDER);
+        agrees(&selection, "extend");
+        selection.select_all(&ORDER, Some("a"));
+        agrees(&selection, "select all");
+        // A filter hides b and d; the primary d stays, after the rest.
+        selection.retain(&["a", "c", "e"], Some("d"));
+        assert_eq!(selection.ids(), ["a", "c", "d", "e"]);
+        agrees(&selection, "retain");
+        assert_eq!(selection.in_order(&["e", "c", "a"]), ["e", "c", "a", "d"]);
+        // Every row still shown changes nothing.
+        let before = selection.clone();
+        selection.retain(&ORDER, Some("d"));
+        assert_eq!(selection, before);
+        selection.reset(None);
+        agrees(&selection, "cleared");
     }
 
     #[test]

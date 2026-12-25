@@ -4,6 +4,9 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Changed
+- The desktop app uses less CPU in the tray: with its window closed it checks which games are running every 10 seconds instead of every 2. Hotkeys and quick actions still check at the moment you use them, and auto-backup checks as before. The warning that a game started as administrator hides hotkeys can come up to 10 seconds after it starts.
+
 ## [0.1.0-beta.5] - 2026-12-22
 
 Faster snapshots, quicksaves, restores and quickloads, a faster Characters tab and startup, and a smoother snapshot table with many snapshots.

@@ -181,6 +181,7 @@ fn run_windows(runtime: &Runtime, start_hidden: bool) -> anyhow::Result<()> {
     let mut show =
         !start_hidden || !wait_for_tray(&runtime.shared, std::time::Duration::from_secs(3));
     let mut first = true;
+    runtime.hub.set_window_shown(show);
     // Only a window opened now can use the context the hub just built; one
     // opened later from the tray rebuilds it.
     let mut fresh_context = show;
@@ -260,11 +261,13 @@ fn open_window(
         },
         fresh_context,
     };
+    runtime.hub.set_window_shown(visible);
     let result = eframe::run_native(
         APP_NAME,
         options,
         Box::new(move |cc| Ok(Box::new(app::SaveUiApp::new(cc, deps)))),
     );
     *runtime.shared.ctx.lock().unwrap() = None;
+    runtime.hub.set_window_shown(false);
     result.map_err(|error| anyhow::anyhow!("window failed: {error}"))
 }

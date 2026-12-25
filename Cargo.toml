@@ -19,9 +19,36 @@ panic = "abort"
 [profile.dev]
 debug = "line-tables-only"
 
-# Hashing and compressing 26 MB Elden Ring saves is slow unoptimized; build
-# dependencies optimized in dev and test builds too (our own code stays
-# quick to compile).
-[profile.dev.package."*"]
-opt-level = 2
-debug = false
+# Hashing, decrypting and compressing 26 MB Elden Ring saves, and decoding game
+# art, are slow unoptimized, so dev and test builds optimize the crates that do
+# it. Optimizing every dependency instead more than doubles the cost of a cold
+# build. Add a crate here when a test or the dev app spends its time in it.
+[profile.dev.package]
+"*".debug = false
+aes.opt-level = 2
+block-buffer.opt-level = 2
+cbc.opt-level = 2
+cipher.opt-level = 2
+crc32fast.opt-level = 2
+crypto-common.opt-level = 2
+digest.opt-level = 2
+fdeflate.opt-level = 2
+flate2.opt-level = 2
+hybrid-array.opt-level = 2
+image.opt-level = 2
+inout.opt-level = 2
+md-5.opt-level = 2
+memchr.opt-level = 2
+miniz_oxide.opt-level = 2
+png.opt-level = 2
+sha2.opt-level = 2
+simd-adler32.opt-level = 2
+zip.opt-level = 2
+zlib-rs.opt-level = 2
+zune-jpeg.opt-level = 2
+# Keeps the window smooth in dev builds.
+ecolor.opt-level = 2
+egui.opt-level = 2
+egui_glow.opt-level = 2
+emath.opt-level = 2
+epaint.opt-level = 2

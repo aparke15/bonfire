@@ -3,7 +3,11 @@ name: CI
 on:
   push:
     branches: [main]
+    # No code or test reads these files. If CI becomes a required check, remove
+    # both filters: a skipped workflow leaves a required check pending.
+    paths-ignore: ["**.md", "docs/**", "LICENSE-*"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**", "LICENSE-*"]
 
 permissions:
   contents: read

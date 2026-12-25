@@ -13,3 +13,7 @@ Default five-role vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root (created lazily). See `docs/agents/domain.md`.
+
+## Benchmarks
+
+Time work in progress with `cargo test --profile bench-fast` (or `cargo run --profile bench-fast`), not `--release`: after an edit it rebuilds `savecore` in a few seconds, where `--release` takes 40 or more. Build both sides of a comparison with the same profile. Use `--release` for numbers you publish, and for differences of a few percent or code that runs in under a millisecond.

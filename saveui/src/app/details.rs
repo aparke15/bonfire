@@ -273,12 +273,7 @@ impl SaveUiApp {
                     ui.label(summary.attempts.to_string());
                     ui.end_row();
                 }
-                let account = details
-                    .as_ref()
-                    .and_then(|details| details.metadata.as_ref())
-                    .and_then(|metadata| metadata.steam_id64.clone())
-                    .or_else(|| summary.steam_id64.clone());
-                if let Some(account) = account {
+                if let Some(account) = &summary.steam_id64 {
                     ui.label(RichText::new("Steam account").color(colors.dim));
                     ui.label(account);
                     ui.end_row();

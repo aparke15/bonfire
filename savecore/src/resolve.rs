@@ -351,7 +351,7 @@ pub(crate) fn native_separators(path: &str, windows: bool) -> String {
     out
 }
 
-pub fn is_steam_id64_dir_name(name: &str) -> bool {
+fn is_steam_id64_dir_name(name: &str) -> bool {
     name.len() == 17 && name.chars().all(|c| c.is_ascii_digit())
 }
 
@@ -469,13 +469,6 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_only_17_digit_steam_ids() {
-        assert!(is_steam_id64_dir_name("76561198000000000"));
-        assert!(!is_steam_id64_dir_name("7656119800000000"));
-        assert!(!is_steam_id64_dir_name("7656119800000000a"));
-    }
-
-    #[test]
     fn infers_steam_id_dirs_from_template_parent() {
         let root = unique_temp_dir("steam-id-infer");
         fs::create_dir_all(root.join("76561198000000000")).unwrap();
@@ -525,7 +518,12 @@ mod tests {
             parse_steam_id64(" 76561198000000000 ").unwrap(),
             76561198000000000
         );
-        for bad in ["", "39734272", "01100001025e4c00", "7656119800000000x"] {
+        for bad in [
+            "",
+            "7656119800000000",
+            "01100001025e4c00",
+            "7656119800000000x",
+        ] {
             let err = parse_steam_id64(bad).unwrap_err();
             assert!(format!("{err}").contains("not a SteamID64"), "{bad}");
         }

@@ -118,15 +118,10 @@ fn validate_template(template: &str) -> anyhow::Result<()> {
     }
     let steam_tokens = SteamIdToken::ALL
         .iter()
-        .filter(|token| template.contains(token.placeholder()))
-        .count();
+        .map(|token| template.matches(token.placeholder()).count())
+        .sum::<usize>();
     if steam_tokens > 1 {
         bail!("uses more than one Steam account token");
-    }
-    if let Some(token) = SteamIdToken::find(template)
-        && template.matches(token.placeholder()).count() > 1
-    {
-        bail!("uses {} more than once", token.placeholder());
     }
     Ok(())
 }

@@ -93,7 +93,7 @@ impl SteamIdToken {
     }
 
     /// The account token in `template`, if any.
-    pub(crate) fn find(template: &str) -> Option<Self> {
+    fn find(template: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
             .find(|token| template.contains(token.placeholder()))

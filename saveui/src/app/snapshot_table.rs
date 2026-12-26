@@ -2704,68 +2704,11 @@ mod tests {
         assert!(incomplete_reason(&unreadable).contains("can't be read"));
     }
 
-    /// Clicks at `pos` in a table of `snapshots` and returns what it reported.
-    fn click(snapshots: &[SnapshotSummary], current: &str, pos: egui::Pos2) -> Vec<TableEvent> {
-        click_with(snapshots, current, pos, egui::PointerButton::Primary)
-    }
-
-    /// Clicks `button` at `pos` and returns what the table reported.
-    fn click_with(
-        snapshots: &[SnapshotSummary],
-        current: &str,
-        pos: egui::Pos2,
-        button: egui::PointerButton,
-    ) -> Vec<TableEvent> {
-        let ctx = egui::Context::default();
-        let columns = columns(true);
-        let quick = QuickSlotState {
-            current: Some(current),
-            pending: None,
-        };
-        let snapshots = snapshots.to_vec().into();
-        let rows = rows(&snapshots, quick, Sort::default(), &[]);
-        let frame = |events: Vec<egui::Event>| {
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(700.0, 400.0))),
-                events,
-                ..Default::default()
-            };
-            let mut reported = Vec::new();
-            let mut output = ctx.run_ui(input, |ui| {
-                reported = SnapshotTable {
-                    rows: &rows,
-                    columns: &columns,
-                    sort: Sort::default(),
-                    marker_icon: Icon::Flame,
-                    selected: None,
-                    reveal: None,
-                    menu: MenuContext::default(),
-                    keys: true,
-                    rename: None,
-                    follow: None,
-                    move_menu: false,
-                }
-                .show(ui);
-            });
-            output.textures_delta.clear();
-            reported
-        };
-        let button = |pressed| egui::Event::PointerButton {
-            pos,
-            button,
-            pressed,
-            modifiers: Default::default(),
-        };
-        let mut reported = frame(vec![egui::Event::PointerMoved(pos)]);
-        reported.extend(frame(vec![button(true)]));
-        reported.extend(frame(vec![button(false)]));
-        reported.extend(frame(Vec::new()));
-        reported
-    }
-
-    /// What a table test sets up: the selection and the label being edited.
+    /// What a table test sets up: the quick slot, the selection and the
+    /// label being edited.
     #[derive(Default)]
     struct Setup<'a> {
+        current: Option<&'a str>,
         selected: Option<&'a str>,
         selection: &'a [SnapshotSummary],
         rename: Option<InlineRename>,
@@ -2780,8 +2723,12 @@ mod tests {
     ) -> (Vec<TableEvent>, Option<InlineRename>) {
         let ctx = egui::Context::default();
         let columns = columns(true);
+        let quick = QuickSlotState {
+            current: setup.current,
+            pending: None,
+        };
         let snapshots = snapshots.to_vec().into();
-        let rows = rows(&snapshots, QuickSlotState::default(), Sort::default(), &[]);
+        let rows = rows(&snapshots, quick, Sort::default(), &[]);
         let mut reported = Vec::new();
         let mut ended = None;
         for events in frames {
@@ -2849,6 +2796,21 @@ mod tests {
         frames
     }
 
+    /// Clicks at `pos` in a table of `snapshots` and returns what it reported.
+    fn click(snapshots: &[SnapshotSummary], current: &str, pos: egui::Pos2) -> Vec<TableEvent> {
+        let setup = Setup {
+            current: Some(current),
+            ..Setup::default()
+        };
+        let button = egui::PointerButton::Primary;
+        run_frames(
+            snapshots,
+            setup,
+            click_frames(pos, button, egui::Modifiers::NONE, 1),
+        )
+        .0
+    }
+
     fn key_frames(key: egui::Key) -> Vec<Vec<egui::Event>> {
         let event = |pressed| egui::Event::Key {
             key,
@@ -2911,7 +2873,7 @@ mod tests {
             Setup {
                 selected: Some(&snapshots[0].id),
                 selection: &snapshots,
-                rename: None,
+                ..Setup::default()
             },
             click_frames(
                 pos2(200.0, newer_y),
@@ -2969,8 +2931,8 @@ mod tests {
     fn editing(id: &str) -> Setup<'_> {
         Setup {
             selected: Some(id),
-            selection: &[],
             rename: Some(InlineRename::new("ds3", id, Some("Boss"), 0)),
+            ..Setup::default()
         }
     }
 
@@ -3019,20 +2981,16 @@ mod tests {
 
     #[test]
     fn a_gutter_click_makes_the_quick_slot_without_selecting_the_row() {
-        let newer = quick("20261210T120001.000Z");
-        let older = quick("20261210T120000.000Z");
-        let snapshots = [older.clone(), newer.clone()];
-        // Header, then a day separator, then the newer row.
-        let row_y =
-            HEADER_HEIGHT + egui::Style::default().spacing.item_spacing.y + ROW_HEIGHT * 1.5;
-        let events = click(&snapshots, &older.id, pos2(GUTTER / 2.0, row_y));
+        let (snapshots, newer_y, _) = two_rows();
+        let [older, newer] = &snapshots;
+        let events = click(&snapshots, &older.id, pos2(GUTTER / 2.0, newer_y));
         assert!(matches!(
             events.as_slice(),
             [TableEvent::Action(SnapshotAction::MakeQuickSlot { id })] if *id == newer.id
         ));
 
         // The quick slot's own marker doesn't ask again.
-        let events = click(&snapshots, &newer.id, pos2(GUTTER / 2.0, row_y));
+        let events = click(&snapshots, &newer.id, pos2(GUTTER / 2.0, newer_y));
         assert!(
             !events
                 .iter()
@@ -3042,18 +3000,18 @@ mod tests {
 
     #[test]
     fn a_right_click_selects_the_row() {
-        let newer = quick("20261210T120001.000Z");
-        let older = quick("20261210T120000.000Z");
-        let snapshots = [older.clone(), newer.clone()];
-        let row_y =
-            HEADER_HEIGHT + egui::Style::default().spacing.item_spacing.y + ROW_HEIGHT * 1.5;
-        let events = click_with(
+        let (snapshots, newer_y, _) = two_rows();
+        let (events, _) = run_frames(
             &snapshots,
-            &older.id,
-            pos2(200.0, row_y),
-            egui::PointerButton::Secondary,
+            Setup::default(),
+            click_frames(
+                pos2(200.0, newer_y),
+                egui::PointerButton::Secondary,
+                egui::Modifiers::NONE,
+                1,
+            ),
         );
-        assert!(matches!(events.as_slice(), [TableEvent::Select(id)] if *id == newer.id));
+        assert!(matches!(events.as_slice(), [TableEvent::Select(id)] if *id == snapshots[1].id));
     }
 
     #[test]
@@ -3362,17 +3320,10 @@ mod tests {
             output.textures_delta.clear();
             reported
         };
-        let click = |pressed| egui::Event::PointerButton {
-            pos,
-            button,
-            pressed,
-            modifiers: Default::default(),
-        };
-        let mut reported = frame(vec![egui::Event::PointerMoved(pos)]);
-        reported.extend(frame(vec![click(true)]));
-        reported.extend(frame(vec![click(false)]));
-        reported.extend(frame(Vec::new()));
-        reported
+        click_frames(pos, button, egui::Modifiers::NONE, 1)
+            .into_iter()
+            .flat_map(frame)
+            .collect()
     }
 
     #[test]

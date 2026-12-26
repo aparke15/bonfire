@@ -32,16 +32,8 @@ use windows_sys::Win32::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Binding {
     vk: u16,
-    mods: Mods,
+    mods: Modifiers,
     action: QuickAction,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct Mods {
-    ctrl: bool,
-    alt: bool,
-    shift: bool,
-    win: bool,
 }
 
 struct State {
@@ -64,12 +56,7 @@ pub fn set_bindings(hub: Sender<HubCommand>, hotkeys: &[(HotKey, QuickAction)]) 
         .filter_map(|(hotkey, action)| match vk(hotkey.key) {
             Some(vk) => Some(Binding {
                 vk,
-                mods: Mods {
-                    ctrl: hotkey.mods.contains(Modifiers::CONTROL),
-                    alt: hotkey.mods.contains(Modifiers::ALT),
-                    shift: hotkey.mods.contains(Modifiers::SHIFT),
-                    win: hotkey.mods.contains(Modifiers::META),
-                },
+                mods: hotkey.mods,
                 action: *action,
             }),
             None => {
@@ -155,15 +142,15 @@ fn key_down(vk: u32) {
     }
 }
 
-fn current_mods() -> Mods {
+fn current_mods() -> Modifiers {
     // SAFETY: GetAsyncKeyState only reads key state.
     let down = |vk: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
-    Mods {
-        ctrl: down(VK_CONTROL),
-        alt: down(VK_MENU),
-        shift: down(VK_SHIFT),
-        win: down(VK_LWIN) || down(VK_RWIN),
-    }
+    let mut mods = Modifiers::empty();
+    mods.set(Modifiers::CONTROL, down(VK_CONTROL));
+    mods.set(Modifiers::ALT, down(VK_MENU));
+    mods.set(Modifiers::SHIFT, down(VK_SHIFT));
+    mods.set(Modifiers::META, down(VK_LWIN) || down(VK_RWIN));
+    mods
 }
 
 /// The virtual-key code for the keys people use as hotkeys.

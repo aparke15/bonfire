@@ -359,7 +359,7 @@ fn is_steam_id64_dir_name(name: &str) -> bool {
 mod tests {
     use super::*;
     use camino::Utf8Path;
-    use std::{fs, time::SystemTime};
+    use std::fs;
 
     fn env_for(os: Os, vars: &[(&str, &str)]) -> Environment {
         Environment {
@@ -614,44 +614,6 @@ mod tests {
         assert!(candidates.is_empty());
     }
 
-    #[test]
-    fn resolves_proton_save_from_detected_steam_library() {
-        let steamapps = unique_temp_dir("steam-library-token").join("steamapps");
-        let save_dir = steamapps.join("compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII/76561198000000000");
-        fs::create_dir_all(&save_dir).unwrap();
-        fs::write(save_dir.join("DS30000.sl2"), b"fake save").unwrap();
-        let manifest = GameManifest {
-            name: "dark souls iii".to_string(),
-            slug: "ds3".to_string(),
-            ids: None,
-            save_locations: crate::SaveLocations {
-                windows: Vec::new(),
-                linux: vec!["{steamLibrary}/compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII/{steamId64}".to_string()],
-            },
-            patterns: vec!["DS*.sl2".to_string()],
-            characters: None,
-            locations: None,
-        };
-        let app = SteamApp {
-            appid: 374320,
-            name: "DARK SOULS III".to_string(),
-            steamapps_dir: steamapps.clone(),
-            install_dir: steamapps.join("common/DARK SOULS III"),
-        };
-
-        let candidates =
-            resolve_save_candidates(&manifest, Some(&app), None, &env_for(Os::Linux, &[])).unwrap();
-
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(
-            candidates[0].steam_id64.as_deref(),
-            Some("76561198000000000")
-        );
-        assert_eq!(candidates[0].matched_patterns, vec!["DS*.sl2"]);
-
-        fs::remove_dir_all(steamapps.parent().unwrap()).unwrap();
-    }
-
     /// Where each built-in game keeps a save for [`test_support::STEAM_ID`]
     /// (account ID 39734272, hex 01100001025e4c00): Windows path relative to
     /// the user profile, path inside the Proton prefix's user folder, and a
@@ -794,14 +756,5 @@ mod tests {
             select_best_candidate(&candidates).unwrap().path,
             "/tmp/match"
         );
-    }
-
-    fn unique_temp_dir(name: &str) -> Utf8PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        Utf8PathBuf::from_path_buf(std::env::temp_dir().join(format!("savecore-{name}-{nanos}")))
-            .unwrap()
     }
 }

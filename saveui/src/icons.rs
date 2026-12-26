@@ -311,6 +311,10 @@ impl<'a> Pen<'a> {
             .add(Shape::convex_polygon(points, self.color(), Stroke::NONE));
     }
 
+    fn polygon(&self, points: &[(f32, f32)]) {
+        self.fill(points.iter().map(|&p| self.at(p)).collect());
+    }
+
     /// Points along a cubic Bézier curve in grid units, without the first.
     fn cubic(&self, from: (f32, f32), c1: (f32, f32), c2: (f32, f32), to: (f32, f32)) -> Vec<Pos2> {
         const STEPS: usize = 10;
@@ -476,11 +480,8 @@ impl<'a> Pen<'a> {
         self.painter.add(Shape::line(arch, self.stroke));
 
         self.dot((8.0, 5.75), 2.0);
-        let polygon = |points: &[(f32, f32)]| {
-            self.fill(points.iter().map(|&p| self.at(p)).collect());
-        };
-        polygon(&[(6.75, 8.0), (9.25, 8.0), (11.0, 11.75), (5.0, 11.75)]);
-        polygon(&[
+        self.polygon(&[(6.75, 8.0), (9.25, 8.0), (11.0, 11.75), (5.0, 11.75)]);
+        self.polygon(&[
             (3.0, 11.25),
             (13.0, 11.25),
             (15.0, 13.5),
@@ -492,14 +493,11 @@ impl<'a> Pen<'a> {
 
     /// A lantern with a flame behind its tapered glass.
     fn lantern(&self) {
-        let polygon = |points: &[(f32, f32)]| {
-            self.fill(points.iter().map(|&p| self.at(p)).collect());
-        };
         self.segment((8.0, 1.0), (8.0, 3.0));
-        polygon(&[(6.5, 2.25), (9.5, 2.25), (14.0, 5.75), (2.0, 5.75)]);
+        self.polygon(&[(6.5, 2.25), (9.5, 2.25), (14.0, 5.75), (2.0, 5.75)]);
         self.polyline(&[(3.75, 5.5), (5.25, 13.0), (10.75, 13.0), (12.25, 5.5)]);
-        polygon(&[(8.0, 6.75), (9.75, 9.75), (8.0, 11.25), (6.25, 9.75)]);
-        polygon(&[(5.0, 12.75), (11.0, 12.75), (12.25, 15.0), (3.75, 15.0)]);
+        self.polygon(&[(8.0, 6.75), (9.75, 9.75), (8.0, 11.25), (6.25, 9.75)]);
+        self.polygon(&[(5.0, 12.75), (11.0, 12.75), (12.25, 15.0), (3.75, 15.0)]);
     }
 
     /// An outlined diamond around a solid one.
@@ -507,8 +505,7 @@ impl<'a> Pen<'a> {
         let outer = [(8.0, 1.25), (14.75, 8.0), (8.0, 14.75), (1.25, 8.0)];
         let outline = outer.map(|p| self.at(p)).to_vec();
         self.painter.add(Shape::closed_line(outline, self.stroke));
-        let inner = [(8.0, 4.75), (11.25, 8.0), (8.0, 11.25), (4.75, 8.0)];
-        self.fill(inner.map(|p| self.at(p)).to_vec());
+        self.polygon(&[(8.0, 4.75), (11.25, 8.0), (8.0, 11.25), (4.75, 8.0)]);
     }
 }
 

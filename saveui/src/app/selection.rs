@@ -10,6 +10,7 @@
 //!   configured quicksave/quickload keys.
 //! - [`InlineRename`]: the label being edited in its table cell.
 
+use super::snapshot_menu::Item;
 use eframe::egui;
 use std::collections::HashSet;
 
@@ -245,18 +246,8 @@ pub(super) enum KeyCommand {
     Move { nav: Nav, extend: bool },
     /// Ctrl+A.
     SelectAll,
-    /// Enter.
-    MakeQuickSlot,
-    /// Ctrl+R.
-    Restore,
-    /// F2.
-    Rename,
-    /// M: the Move to menu at the row.
-    MoveTo,
-    /// L: Set location….
-    SetLocation,
-    /// Del.
-    Delete,
+    /// Enter, Ctrl+R, F2, M, L and Del: an item of the snapshot menu.
+    Menu(Item),
     /// Space: show or hide the details panel.
     ToggleDetails,
     /// Esc: close details, then clear the selection (then the filter clears).
@@ -325,12 +316,12 @@ pub(super) fn key_command(key: egui::Key, modifiers: egui::Modifiers) -> Option<
     .iter()
     .position(|number| *number == key);
     match key {
-        Key::Enter if none => Some(KeyCommand::MakeQuickSlot),
-        Key::R if command => Some(KeyCommand::Restore),
-        Key::F2 if none => Some(KeyCommand::Rename),
-        Key::M if none => Some(KeyCommand::MoveTo),
-        Key::L if none => Some(KeyCommand::SetLocation),
-        Key::Delete if none => Some(KeyCommand::Delete),
+        Key::Enter if none => Some(KeyCommand::Menu(Item::MakeQuickSlot)),
+        Key::R if command => Some(KeyCommand::Menu(Item::Restore)),
+        Key::F2 if none => Some(KeyCommand::Menu(Item::Rename)),
+        Key::M if none => Some(KeyCommand::Menu(Item::MoveTo)),
+        Key::L if none => Some(KeyCommand::Menu(Item::SetLocation)),
+        Key::Delete if none => Some(KeyCommand::Menu(Item::Delete)),
         Key::Space if none => Some(KeyCommand::ToggleDetails),
         Key::Escape if none => Some(KeyCommand::Escape),
         Key::A if command => Some(KeyCommand::SelectAll),
@@ -630,20 +621,32 @@ mod tests {
         assert_eq!(key_command(Key::ArrowDown, Modifiers::CTRL), None);
         assert_eq!(
             key_command(Key::Enter, none),
-            Some(KeyCommand::MakeQuickSlot)
+            Some(KeyCommand::Menu(Item::MakeQuickSlot))
         );
         assert_eq!(key_command(Key::Enter, Modifiers::SHIFT), None);
         assert_eq!(
             key_command(Key::R, Modifiers::COMMAND),
-            Some(KeyCommand::Restore)
+            Some(KeyCommand::Menu(Item::Restore))
         );
         assert_eq!(key_command(Key::R, none), None);
-        assert_eq!(key_command(Key::F2, none), Some(KeyCommand::Rename));
-        assert_eq!(key_command(Key::M, none), Some(KeyCommand::MoveTo));
+        assert_eq!(
+            key_command(Key::F2, none),
+            Some(KeyCommand::Menu(Item::Rename))
+        );
+        assert_eq!(
+            key_command(Key::M, none),
+            Some(KeyCommand::Menu(Item::MoveTo))
+        );
         assert_eq!(key_command(Key::M, Modifiers::COMMAND), None);
-        assert_eq!(key_command(Key::L, none), Some(KeyCommand::SetLocation));
+        assert_eq!(
+            key_command(Key::L, none),
+            Some(KeyCommand::Menu(Item::SetLocation))
+        );
         assert_eq!(key_command(Key::L, Modifiers::COMMAND), None);
-        assert_eq!(key_command(Key::Delete, none), Some(KeyCommand::Delete));
+        assert_eq!(
+            key_command(Key::Delete, none),
+            Some(KeyCommand::Menu(Item::Delete))
+        );
         assert_eq!(
             key_command(Key::Space, none),
             Some(KeyCommand::ToggleDetails)
@@ -731,7 +734,7 @@ mod tests {
             Scope::Table,
             &["F2", "F9"],
         );
-        assert_eq!(taken, [KeyCommand::Delete]);
+        assert_eq!(taken, [KeyCommand::Menu(Item::Delete)]);
         assert_eq!(left, 1, "F2 stays for the global hotkey");
     }
 
@@ -747,7 +750,7 @@ mod tests {
             extend: false,
         };
         let (taken, left) = take(events.clone(), Scope::Table, &[]);
-        assert_eq!(taken, [down, KeyCommand::Delete]);
+        assert_eq!(taken, [down, KeyCommand::Menu(Item::Delete)]);
         assert_eq!(left, 1, "only the game-wide Ctrl+2 is left");
         let (taken, left) = take(events, Scope::Game, &[]);
         assert_eq!(taken, [KeyCommand::SwitchGame(1)]);

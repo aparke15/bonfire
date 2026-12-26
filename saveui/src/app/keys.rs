@@ -187,12 +187,7 @@ impl SaveUiApp {
                         self.select_snapshot(None);
                     }
                 }
-                KeyCommand::MakeQuickSlot
-                | KeyCommand::Restore
-                | KeyCommand::Rename
-                | KeyCommand::MoveTo
-                | KeyCommand::SetLocation
-                | KeyCommand::Delete => self.menu_key(ui.ctx(), game, order, context, command),
+                KeyCommand::Menu(item) => self.menu_key(ui.ctx(), game, order, context, item),
                 KeyCommand::OlderQuickSlot
                 | KeyCommand::NewerQuickSlot
                 | KeyCommand::SwitchGame(_) => {}
@@ -209,7 +204,7 @@ impl SaveUiApp {
         game: &DetectGame,
         order: &[&str],
         context: MenuContext,
-        command: KeyCommand,
+        item: Item,
     ) {
         let Some(snapshot) = self
             .selected_snapshot
@@ -227,14 +222,6 @@ impl SaveUiApp {
             snapshot: &snapshot,
             quick_slot,
             context,
-        };
-        let item = match command {
-            KeyCommand::MakeQuickSlot => Item::MakeQuickSlot,
-            KeyCommand::Restore => Item::Restore,
-            KeyCommand::Rename => Item::Rename,
-            KeyCommand::MoveTo => Item::MoveTo,
-            KeyCommand::SetLocation => Item::SetLocation,
-            _ => Item::Delete,
         };
         if snapshot_menu::state(&target, item) != State::Enabled {
             return;

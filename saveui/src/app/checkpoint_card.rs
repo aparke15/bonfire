@@ -56,14 +56,6 @@ pub struct CardInput<'a> {
     pub today: NaiveDate,
 }
 
-/// Configured hotkey labels shown as keycaps on the Quicksave and Quickload
-/// buttons when global hotkeys currently route to this game.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Keycaps {
-    pub quicksave: String,
-    pub quickload: String,
-}
-
 /// State of the `‹ Older · n of N · Newer › · ⤒ Newest` stepper.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stepper {
@@ -103,7 +95,8 @@ pub struct CheckpointCardModel {
     pub stepper: Stepper,
     pub can_quicksave: bool,
     pub can_quickload: bool,
-    pub keycaps: Option<Keycaps>,
+    /// Global hotkeys route to this game, so the buttons show their keys.
+    pub show_keycaps: bool,
     pub quicksave_key: String,
     pub quickload_key: String,
     pub running: bool,
@@ -234,11 +227,6 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
         )
     };
 
-    let keycaps = input.hotkeys_route_to_game.then(|| Keycaps {
-        quicksave: input.quicksave_key.trim().to_string(),
-        quickload: input.quickload_key.trim().to_string(),
-    });
-
     let can_quickload = !input.hub_busy && matches!(state, CardState::Ready(_));
 
     CheckpointCardModel {
@@ -247,7 +235,7 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
         stepper,
         can_quicksave: !input.hub_busy,
         can_quickload,
-        keycaps,
+        show_keycaps: input.hotkeys_route_to_game,
         quicksave_key: input.quicksave_key.trim().to_string(),
         quickload_key: input.quickload_key.trim().to_string(),
         running: input.running,
@@ -344,7 +332,7 @@ pub fn show(
         let ui = &mut prepared.content_ui;
         ui.set_width(ui.available_width());
 
-        let buttons_width = measure_buttons_width(ui, model.keycaps.as_ref());
+        let buttons_width = measure_buttons_width(ui, model);
         let narrow = ui.available_width() < WRAP_WIDTH.max(buttons_width + MIN_INFO_WIDTH);
 
         if narrow {
@@ -908,7 +896,7 @@ fn draw_quicksave_button(
     width: f32,
     tokens: &Tokens,
 ) -> Option<CardAction> {
-    let keycap = model.keycaps.as_ref().map(|k| k.quicksave.as_str());
+    let keycap = model.show_keycaps.then_some(model.quicksave_key.as_str());
     let hover = if model.quicksave_key.is_empty() {
         "Take a quicksave now".to_string()
     } else {
@@ -934,7 +922,7 @@ fn draw_quickload_button(
     width: f32,
     tokens: &Tokens,
 ) -> Option<CardAction> {
-    let keycap = model.keycaps.as_ref().map(|k| k.quickload.as_str());
+    let keycap = model.show_keycaps.then_some(model.quickload_key.as_str());
     let hover = if model.quickload_key.is_empty() {
         "Restore the quick slot. Quit to the title screen first, then Continue.".to_string()
     } else {
@@ -962,17 +950,17 @@ fn draw_quickload_button(
     response.clicked().then_some(CardAction::Quickload)
 }
 
-fn measure_buttons_width(ui: &Ui, keycaps: Option<&Keycaps>) -> f32 {
+fn measure_buttons_width(ui: &Ui, model: &CheckpointCardModel) -> f32 {
     let label_font = TextStyle::Button.resolve(ui.style());
     let keycap_font = TextStyle::Small.resolve(ui.style());
-    let measure = |label: &str, keycap: Option<&str>| -> f32 {
+    let measure = |label: &str, key: &str| -> f32 {
         let label_w = ui.fonts_mut(|fonts| {
             fonts
                 .layout_no_wrap(label.to_string(), label_font.clone(), Color32::WHITE)
                 .size()
                 .x
         });
-        let keycap_w = keycap.map_or(0.0, |key| {
+        let keycap_w = if model.show_keycaps {
             let text_w = ui.fonts_mut(|fonts| {
                 fonts
                     .layout_no_wrap(key.to_string(), keycap_font.clone(), Color32::WHITE)
@@ -981,11 +969,13 @@ fn measure_buttons_width(ui: &Ui, keycaps: Option<&Keycaps>) -> f32 {
             });
             // Gap + keycap horizontal padding + border.
             10.0 + text_w + 12.0
-        });
+        } else {
+            0.0
+        };
         24.0 + label_w + keycap_w
     };
-    let qs = measure("Quicksave", keycaps.map(|k| k.quicksave.as_str()));
-    let ql = measure("Quickload", keycaps.map(|k| k.quickload.as_str()));
+    let qs = measure("Quicksave", &model.quicksave_key);
+    let ql = measure("Quickload", &model.quickload_key);
     MIN_BUTTON_WIDTH.max(qs).max(ql).ceil()
 }
 
@@ -1578,17 +1568,11 @@ mod tests {
         input.quickload_key = "Ctrl+F9";
         input.hotkeys_route_to_game = true;
         let routed = build_model(&input);
-        assert_eq!(
-            routed.keycaps,
-            Some(Keycaps {
-                quicksave: "F6".into(),
-                quickload: "Ctrl+F9".into(),
-            })
-        );
+        assert!(routed.show_keycaps);
 
         input.hotkeys_route_to_game = false;
         let not_routed = build_model(&input);
-        assert_eq!(not_routed.keycaps, None);
+        assert!(!not_routed.show_keycaps);
         // Configured keys are still preserved for tooltips.
         assert_eq!(not_routed.quicksave_key, "F6");
         assert_eq!(not_routed.quickload_key, "Ctrl+F9");

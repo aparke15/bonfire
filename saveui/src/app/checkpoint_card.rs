@@ -12,9 +12,9 @@ use crate::{
 };
 use chrono::NaiveDate;
 use eframe::egui::{
-    self, Align, Atom, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Mesh,
-    Pos2, Rect, Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, Vec2,
-    WidgetInfo, pos2, vec2,
+    self, Align, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Mesh, Rect,
+    Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, Vec2, WidgetInfo,
+    pos2, vec2,
 };
 use savecore::{
     snapshot::SnapshotKind,
@@ -904,7 +904,7 @@ fn draw_stepper(ui: &mut Ui, stepper: &Stepper, tokens: &Tokens) -> Option<CardA
         let newest = ui
             .add_enabled(
                 newest_enabled,
-                egui::Button::new((newest_atom(), "Newest")).small(),
+                egui::Button::new((icons::atom(Icon::Newest), "Newest")).small(),
             )
             .on_hover_text("Jump to the newest quicksave")
             .on_disabled_hover_text(if stepper.busy {
@@ -1174,36 +1174,6 @@ fn action_button(
     response
 }
 
-/// Painted upward-arrow-to-bar glyph (`⤒`) for the Newest button, snapped to
-/// the physical pixel grid like [`crate::icons`].
-fn newest_atom<'a>() -> Atom<'a> {
-    Atom::paint(Vec2::splat(icons::SIZE), |ui, args| {
-        let painter = ui.painter();
-        let ppp = painter.pixels_per_point();
-        let side = args.rect.width().min(args.rect.height());
-        let unit = side / 16.0;
-        let to_pixel = |v: f32| (v * ppp).round() / ppp;
-        let corner = args.rect.center() - Vec2::splat(side * 0.5);
-        let origin = pos2(to_pixel(corner.x), to_pixel(corner.y));
-        let pixels = (1.5 * unit * ppp + 1e-3).round().max(1.0);
-        let stroke = Stroke::new(pixels / ppp, args.fallback_text_color);
-        let snap_offset = if pixels as u32 % 2 == 1 { 0.5 } else { 0.0 };
-        let snap = |(x, y): (f32, f32)| -> Pos2 {
-            let p = origin + vec2(x, y) * unit;
-            let s = |v: f32| ((v * ppp - snap_offset).round() + snap_offset) / ppp;
-            pos2(s(p.x), s(p.y))
-        };
-        // Top bar.
-        painter.line_segment([snap((3.0, 2.75)), snap((13.0, 2.75))], stroke);
-        // Upward shaft + arrowhead.
-        painter.line_segment([snap((8.0, 13.5)), snap((8.0, 5.25))], stroke);
-        painter.add(Shape::line(
-            vec![snap((4.5, 8.5)), snap((8.0, 5.0)), snap((11.5, 8.5))],
-            stroke,
-        ));
-    })
-}
-
 /// Visual preview of the checkpoint card across themes and widths, used by
 /// `cargo run -p saveui --example checkpoint_card`.
 pub fn preview_models(today: NaiveDate) -> Vec<(&'static str, CheckpointCardModel, f32)> {
@@ -1348,6 +1318,7 @@ pub fn preview_models(today: NaiveDate) -> Vec<(&'static str, CheckpointCardMode
 mod tests {
     use super::*;
     use chrono::{Local, TimeZone};
+    use eframe::egui::Pos2;
     use savecore::types::SnapshotIntegrity;
 
     fn today() -> NaiveDate {

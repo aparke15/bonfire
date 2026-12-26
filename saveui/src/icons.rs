@@ -52,6 +52,8 @@ pub enum Icon {
     ChevronRight,
     ChevronUp,
     ChevronDown,
+    /// An arrow up to a bar (⤒), for the newest quicksave.
+    Newest,
     Check,
     /// A cross (✕), for closing a panel.
     Close,
@@ -68,7 +70,7 @@ impl Icon {
         Icon::Checkpoint,
     ];
 
-    pub const ALL: [Icon; 20] = [
+    pub const ALL: [Icon; 21] = [
         Icon::Flame,
         Icon::Bonfire,
         Icon::Grace,
@@ -87,6 +89,7 @@ impl Icon {
         Icon::ChevronRight,
         Icon::ChevronUp,
         Icon::ChevronDown,
+        Icon::Newest,
         Icon::Check,
         Icon::Close,
     ];
@@ -113,6 +116,7 @@ impl Icon {
             Icon::ChevronRight => "chevron-right",
             Icon::ChevronUp => "chevron-up",
             Icon::ChevronDown => "chevron-down",
+            Icon::Newest => "newest",
             Icon::Check => "check",
             Icon::Close => "close",
         }
@@ -192,6 +196,11 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::ChevronRight => pen.chevron(0.0),
         Icon::ChevronUp => pen.chevron(-PI / 2.0),
         Icon::ChevronDown => pen.chevron(PI / 2.0),
+        Icon::Newest => {
+            pen.segment((3.0, 2.75), (13.0, 2.75));
+            pen.segment((8.0, 13.5), (8.0, 5.25));
+            pen.polyline(&[(4.5, 8.5), (8.0, 5.0), (11.5, 8.5)]);
+        }
         Icon::Check => pen.polyline(&[(2.75, 8.5), (6.25, 12.0), (13.25, 4.25)]),
         Icon::Close => {
             pen.segment((4.0, 4.0), (12.0, 12.0));

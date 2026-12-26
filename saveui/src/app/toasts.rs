@@ -40,9 +40,6 @@ pub(super) enum ToastKind {
 }
 
 /// What a toast's Undo button (or Ctrl+Z) reverts.
-///
-/// Future actions (such as Remove folder) can add variants here and a branch in [`SaveUiApp::run_undo`] without changing the
-/// toast queue or UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum UndoAction {
     /// Restore deleted snapshot(s) from Trash, and (if one was the quick

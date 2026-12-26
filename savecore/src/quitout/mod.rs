@@ -476,7 +476,6 @@ pub mod fake {
     /// What the fake game looks like, and what was written to it.
     #[derive(Debug, Clone, Default)]
     pub struct FakeGame {
-        pub exe: String,
         /// `(address, bytes)` regions.
         pub regions: BTreeMap<u64, Vec<u8>>,
         pub modules: Vec<Module>,
@@ -525,10 +524,7 @@ pub mod fake {
                 heap[0x1080..0x1088].copy_from_slice(&player.to_le_bytes());
             }
 
-            let mut game = Self {
-                exe: "DarkSoulsIII.exe".into(),
-                ..Self::default()
-            };
+            let mut game = Self::default();
             game.regions.insert(BASE, headers());
             game.regions.insert(BASE + u64::from(TEXT_RVA), text);
             game.regions.insert(BASE + u64::from(DATA_RVA), data);
@@ -539,7 +535,7 @@ pub mod fake {
                     base: 0x7FF0_0000_0000,
                 },
                 Module {
-                    name: game.exe.clone(),
+                    name: "DarkSoulsIII.exe".into(),
                     base: BASE,
                 },
             ];

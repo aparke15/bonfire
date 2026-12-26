@@ -671,7 +671,7 @@ impl SaveUiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use savecore::{snapshot::SnapshotKind, types::SnapshotIntegrity};
+    use savecore::snapshot::SnapshotKind;
 
     const ID: &str = "ds3/20000101T000000.000Z";
 
@@ -691,20 +691,9 @@ mod tests {
     fn a_folder_with_no_snapshots_and_a_filter_with_no_matches_are_distinct() {
         let folder = FolderView::Folder("Practice".into());
         let snapshots = [SnapshotSummary {
-            id: ID.into(),
-            dir: String::new(),
-            game_slug: "ds3".into(),
-            created_at: None,
             kind: Some(SnapshotKind::Quick),
-            label: None,
             folder: Some("Practice".into()),
-            location: None,
-            attempts: 0,
-            steam_id64: None,
-            file_count: None,
-            archive_size: None,
-            integrity: SnapshotIntegrity::Unchecked,
-            warnings: Vec::new(),
+            ..crate::test_support::snapshot(ID)
         }];
         assert_eq!(
             snapshot_empty_state(0, &snapshots, &FolderView::Unfiled, true),

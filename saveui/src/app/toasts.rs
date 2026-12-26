@@ -1077,7 +1077,6 @@ impl SaveUiApp {
 mod tests {
     use super::*;
     use chrono::TimeZone;
-    use savecore::types::SnapshotIntegrity;
 
     fn snapshot(
         id: &str,
@@ -1086,20 +1085,10 @@ mod tests {
         created_at: Option<&str>,
     ) -> SnapshotSummary {
         SnapshotSummary {
-            id: id.into(),
-            dir: String::new(),
-            game_slug: "er".into(),
             created_at: created_at.map(str::to_owned),
             kind: Some(kind),
             label: label.map(str::to_owned),
-            folder: None,
-            steam_id64: None,
-            file_count: None,
-            archive_size: None,
-            integrity: SnapshotIntegrity::Unchecked,
-            warnings: Vec::new(),
-            attempts: 0,
-            location: None,
+            ..crate::test_support::snapshot(id)
         }
     }
 

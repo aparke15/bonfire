@@ -101,7 +101,6 @@ pub(super) fn counted(count: usize, noun: &str) -> String {
 mod tests {
     use super::*;
     use chrono::TimeZone;
-    use savecore::types::SnapshotIntegrity;
 
     #[test]
     fn short_ids_drop_the_game() {
@@ -117,20 +116,9 @@ mod tests {
             .unwrap();
         let today = local.date_naive();
         let base = SnapshotSummary {
-            id: "er/20261213T143200.000Z".into(),
-            dir: String::new(),
-            game_slug: "er".into(),
             created_at: Some(local.to_rfc3339()),
             kind: Some(SnapshotKind::Quick),
-            label: None,
-            folder: None,
-            steam_id64: None,
-            file_count: None,
-            archive_size: None,
-            integrity: SnapshotIntegrity::Unchecked,
-            warnings: Vec::new(),
-            attempts: 0,
-            location: None,
+            ..crate::test_support::snapshot("er/20261213T143200.000Z")
         };
         assert_eq!(short_snapshot_name(&base, today), "Quicksave · 14:32");
         assert_eq!(

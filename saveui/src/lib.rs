@@ -24,6 +24,8 @@ mod jobs;
 #[cfg(windows)]
 mod keyhook;
 pub mod notify;
+#[cfg(test)]
+mod test_support;
 pub mod theme;
 mod theme_settings;
 pub mod tray;

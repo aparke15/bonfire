@@ -1249,7 +1249,6 @@ mod tests {
     use super::*;
     use chrono::{Local, TimeZone};
     use eframe::egui::Pos2;
-    use savecore::types::SnapshotIntegrity;
 
     fn today() -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 12, 12).unwrap()
@@ -1291,20 +1290,13 @@ mod tests {
         created_at: Option<String>,
     ) -> SnapshotSummary {
         SnapshotSummary {
-            id: id.into(),
-            dir: String::new(),
-            game_slug: "elden-ring".into(),
             created_at,
             kind,
             label: label.map(str::to_string),
             folder: folder.map(str::to_string),
-            location: None,
-            attempts: 0,
-            steam_id64: None,
             file_count: Some(1),
             archive_size: Some(2048),
-            integrity: SnapshotIntegrity::Unchecked,
-            warnings: Vec::new(),
+            ..crate::test_support::snapshot(id)
         }
     }
 

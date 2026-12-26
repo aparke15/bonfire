@@ -1410,20 +1410,8 @@ mod tests {
     #[test]
     fn only_quick_auto_and_safety_snapshots_need_the_retention_note() {
         let with = |kind| SnapshotSummary {
-            id: "er/20000101T000000.000Z".into(),
-            dir: String::new(),
-            game_slug: "er".into(),
-            created_at: None,
             kind,
-            label: None,
-            folder: None,
-            location: None,
-            attempts: 0,
-            steam_id64: None,
-            file_count: None,
-            archive_size: None,
-            integrity: savecore::types::SnapshotIntegrity::Unchecked,
-            warnings: Vec::new(),
+            ..crate::test_support::snapshot("er/20000101T000000.000Z")
         };
         let manual = with(Some(SnapshotKind::Manual));
         let incomplete = with(None);

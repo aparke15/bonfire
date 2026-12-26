@@ -161,26 +161,10 @@ impl SaveUiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use savecore::types::{SnapshotIntegrity, SnapshotSummary};
 
     fn entry(id: &str) -> TrashEntry {
         TrashEntry {
-            summary: SnapshotSummary {
-                id: id.into(),
-                dir: String::new(),
-                game_slug: id.split('/').next().unwrap_or("ds3").into(),
-                created_at: None,
-                kind: None,
-                label: None,
-                folder: None,
-                location: None,
-                attempts: 0,
-                steam_id64: None,
-                file_count: None,
-                archive_size: None,
-                integrity: SnapshotIntegrity::Unchecked,
-                warnings: Vec::new(),
-            },
+            summary: crate::test_support::snapshot(id),
             trashed_at: None,
             expires_at: None,
         }

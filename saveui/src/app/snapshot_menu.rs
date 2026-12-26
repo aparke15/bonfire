@@ -350,27 +350,13 @@ pub(super) fn move_menu(ui: &mut Ui, target: &MenuTarget) -> Option<SnapshotActi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use savecore::{
-        snapshot::SnapshotKind,
-        types::{SnapshotIntegrity, SnapshotWarning},
-    };
+    use savecore::{snapshot::SnapshotKind, types::SnapshotWarning};
 
     fn snapshot() -> SnapshotSummary {
         SnapshotSummary {
-            id: "er/20000101T000000.000Z".into(),
             dir: "/backups/er/20000101T000000.000Z".into(),
-            game_slug: "er".into(),
-            created_at: None,
             kind: Some(SnapshotKind::Manual),
-            label: None,
-            folder: None,
-            location: None,
-            attempts: 0,
-            steam_id64: None,
-            file_count: None,
-            archive_size: None,
-            integrity: SnapshotIntegrity::Unchecked,
-            warnings: Vec::new(),
+            ..crate::test_support::snapshot("er/20000101T000000.000Z")
         }
     }
 

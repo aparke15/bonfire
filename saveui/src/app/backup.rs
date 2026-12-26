@@ -348,7 +348,7 @@ impl SaveUiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use savecore::{snapshot::SnapshotKind, types::SnapshotIntegrity};
+    use savecore::snapshot::SnapshotKind;
 
     #[test]
     fn only_named_folder_views_file_new_snapshots() {
@@ -408,20 +408,10 @@ mod tests {
     #[test]
     fn selecting_the_new_snapshot_respects_all_table_filters() {
         let snapshot = SnapshotSummary {
-            id: "ds3/20261213T000000.000Z".into(),
-            dir: String::new(),
-            game_slug: "ds3".into(),
-            created_at: None,
             kind: Some(SnapshotKind::Manual),
             label: Some("Before the bridge".into()),
             folder: Some("Practice".into()),
-            location: None,
-            attempts: 0,
-            steam_id64: None,
-            file_count: None,
-            archive_size: None,
-            integrity: SnapshotIntegrity::Unchecked,
-            warnings: Vec::new(),
+            ..crate::test_support::snapshot("ds3/20261213T000000.000Z")
         };
         let kinds = KindFilter::default();
         let now = chrono::Local::now().naive_local();

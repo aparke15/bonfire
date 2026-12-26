@@ -106,24 +106,13 @@ impl SnapshotList {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use savecore::{snapshot::SnapshotKind, types::SnapshotIntegrity};
+    use savecore::snapshot::SnapshotKind;
 
     fn summary(id: &str, location: Option<&str>) -> SnapshotSummary {
         SnapshotSummary {
-            id: format!("ds3/{id}"),
-            dir: String::new(),
-            game_slug: "ds3".into(),
-            created_at: None,
             kind: Some(SnapshotKind::Quick),
-            label: None,
-            folder: None,
             location: location.map(str::to_owned),
-            attempts: 0,
-            steam_id64: None,
-            file_count: None,
-            archive_size: None,
-            integrity: SnapshotIntegrity::Unchecked,
-            warnings: Vec::new(),
+            ..crate::test_support::snapshot(&format!("ds3/{id}"))
         }
     }
 

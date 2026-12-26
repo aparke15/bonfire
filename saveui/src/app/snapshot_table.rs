@@ -1862,24 +1862,13 @@ fn row_description(row: &Row, when: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use savecore::{snapshot::SnapshotKind, types::SnapshotIntegrity};
+    use savecore::snapshot::SnapshotKind;
 
     fn snapshot(id: &str, created_at: Option<&str>, kind: Option<SnapshotKind>) -> SnapshotSummary {
         SnapshotSummary {
-            id: format!("ds3/{id}"),
-            dir: String::new(),
-            game_slug: "ds3".into(),
             created_at: created_at.map(str::to_owned),
             kind,
-            label: None,
-            folder: None,
-            location: None,
-            attempts: 0,
-            steam_id64: None,
-            file_count: None,
-            archive_size: None,
-            integrity: SnapshotIntegrity::Unchecked,
-            warnings: Vec::new(),
+            ..crate::test_support::snapshot(&format!("ds3/{id}"))
         }
     }
 

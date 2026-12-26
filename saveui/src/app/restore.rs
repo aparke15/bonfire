@@ -376,20 +376,8 @@ mod tests {
         RestorePlanResult {
             target_game_slug: "ds3".into(),
             snapshot: SnapshotSummary {
-                id: ID.into(),
-                dir: String::new(),
-                game_slug: "ds3".into(),
-                created_at: None,
-                kind: None,
-                label: None,
-                folder: None,
-                steam_id64: None,
-                file_count: None,
-                archive_size: None,
                 integrity: SnapshotIntegrity::Verified,
-                warnings: Vec::new(),
-                attempts: 0,
-                location: None,
+                ..crate::test_support::snapshot(ID)
             },
             restore_destination_path: Some("/saves".into()),
             target_exists: true,

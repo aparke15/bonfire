@@ -799,24 +799,12 @@ fn follow_system_theme(ctx: &egui::Context, shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use savecore::{snapshot::SnapshotKind, types::SnapshotIntegrity};
+    use savecore::snapshot::SnapshotKind;
 
     fn summary(kind: Option<SnapshotKind>) -> SnapshotSummary {
         SnapshotSummary {
-            id: "ds3/20000101T000000.000Z".into(),
-            dir: String::new(),
-            game_slug: "ds3".into(),
-            created_at: None,
             kind,
-            label: None,
-            folder: None,
-            location: None,
-            attempts: 0,
-            steam_id64: None,
-            file_count: None,
-            archive_size: None,
-            integrity: SnapshotIntegrity::Unchecked,
-            warnings: Vec::new(),
+            ..crate::test_support::snapshot("ds3/20000101T000000.000Z")
         }
     }
 

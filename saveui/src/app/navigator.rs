@@ -177,13 +177,7 @@ impl SaveUiApp {
                 }
             });
         });
-        let mut rows = folder_rows(
-            self.folders.as_ref(),
-            self.snapshots.len(),
-            self.trash.len(),
-        );
-        // Trash comes last, after the locations.
-        let trash = rows.pop();
+        let rows = folder_rows(self.folders.as_ref(), self.snapshots.len());
         // Summarized once for each change of the snapshots, not every frame.
         let locations = location_rows(self.snapshots.locations());
         egui::ScrollArea::vertical()
@@ -200,9 +194,7 @@ impl SaveUiApp {
                     }
                     ui.add_space(4.0);
                 }
-                if let Some((view, count)) = trash {
-                    self.folder_row(ui, view, count);
-                }
+                self.folder_row(ui, FolderView::Trash, self.trash.len());
             });
     }
 
@@ -296,11 +288,7 @@ fn location_rows(locations: &[LocationInfo]) -> Vec<(FolderView, usize)> {
         .collect()
 }
 
-fn folder_rows(
-    folders: Option<&ListFoldersResult>,
-    all: usize,
-    trash: usize,
-) -> Vec<(FolderView, usize)> {
+fn folder_rows(folders: Option<&ListFoldersResult>, all: usize) -> Vec<(FolderView, usize)> {
     let mut rows = vec![
         (FolderView::All, all),
         (
@@ -316,7 +304,6 @@ fn folder_rows(
             )
         }));
     }
-    rows.push((FolderView::Trash, trash));
     rows
 }
 
@@ -342,13 +329,12 @@ mod tests {
             unfiled_count: 5,
         };
         assert_eq!(
-            folder_rows(Some(&folders), 7, 3),
+            folder_rows(Some(&folders), 7),
             [
                 (FolderView::All, 7),
                 (FolderView::Unfiled, 5),
                 (FolderView::Folder("Trash".into()), 2),
                 (FolderView::Folder("Bosses".into()), 0),
-                (FolderView::Trash, 3),
             ]
         );
     }
@@ -378,12 +364,8 @@ mod tests {
     #[test]
     fn built_in_views_are_visible_before_folders_load() {
         assert_eq!(
-            folder_rows(None, 0, 0),
-            [
-                (FolderView::All, 0),
-                (FolderView::Unfiled, 0),
-                (FolderView::Trash, 0),
-            ]
+            folder_rows(None, 0),
+            [(FolderView::All, 0), (FolderView::Unfiled, 0)]
         );
     }
 }

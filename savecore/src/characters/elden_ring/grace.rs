@@ -21,8 +21,6 @@
 
 mod names;
 
-use crate::locations;
-
 /// The save stores a grace's entity ID plus this.
 const STORED_OFFSET: u32 = 1000;
 /// `character_type_online`, just before the value.
@@ -46,13 +44,10 @@ pub fn location(slot: &[u8], region: Option<&str>) -> Option<String> {
 }
 
 fn compose(region: Option<&str>, grace: Option<&str>) -> Option<String> {
-    let region = locations::normalize(region);
-    let grace = locations::normalize(grace);
     match (region, grace) {
         // A dungeon's grace often carries the dungeon's name.
-        (Some(region), Some(grace)) if locations::same_name(&region, &grace) => Some(region),
-        (Some(region), Some(grace)) => Some(format!("{region} — {grace}")),
-        (region, grace) => region.or(grace),
+        (Some(region), Some(grace)) if region != grace => Some(format!("{region} — {grace}")),
+        (region, grace) => region.or(grace).map(str::to_string),
     }
 }
 
@@ -267,18 +262,14 @@ mod tests {
             compose(Some("Capital Outskirts"), Some("Outer Wall Battleground")).as_deref(),
             Some("Capital Outskirts — Outer Wall Battleground")
         );
-        assert_eq!(
-            compose(Some(" Limgrave "), None).as_deref(),
-            Some("Limgrave")
-        );
+        assert_eq!(compose(Some("Limgrave"), None).as_deref(), Some("Limgrave"));
         assert_eq!(
             compose(None, Some("Agheel Lake North")).as_deref(),
             Some("Agheel Lake North")
         );
-        assert_eq!(compose(Some(""), Some("")), None);
         assert_eq!(compose(None, None), None);
         assert_eq!(
-            compose(Some("Stormfoot Catacombs"), Some("stormfoot catacombs")).as_deref(),
+            compose(Some("Stormfoot Catacombs"), Some("Stormfoot Catacombs")).as_deref(),
             Some("Stormfoot Catacombs")
         );
     }

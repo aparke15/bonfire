@@ -1,14 +1,13 @@
-use crate::config::Environment;
+use crate::{
+    config::Environment,
+    resolve::{SteamIdToken, parse_steam_id64},
+};
 use camino::{Utf8Path, Utf8PathBuf};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
     io::{BufReader, Read},
 };
-
-/// SteamID64 of the individual account with account ID 0 in the public
-/// universe; 32-bit account IDs are offsets from it.
-const STEAM_ID64_BASE: u64 = 76_561_197_960_265_728;
 
 /// Steam library heroes are 1920×620 (≈ 3.10:1), while library headers are
 /// 460×215 (≈ 2.14:1) and capsules are 300×450 (0.67:1). Accept only images
@@ -165,8 +164,8 @@ pub fn find_hero_art(
     appid: u32,
     steam_id64: Option<&str>,
 ) -> Option<HeroArt> {
-    if let Some(account_id) = steam_id64.and_then(account_id_from_steam_id64) {
-        let account_dir = account_id.to_string();
+    if let Some(id) = steam_id64.and_then(|id| parse_steam_id64(id).ok()) {
+        let account_dir = SteamIdToken::AccountId.format(id);
         for root in roots {
             let grid_dir = root.join("userdata").join(&account_dir).join("config/grid");
             for ext in ["png", "jpg"] {
@@ -209,12 +208,6 @@ pub fn find_hero_art(
     }
 
     None
-}
-
-fn account_id_from_steam_id64(steam_id64: &str) -> Option<u32> {
-    let id = steam_id64.trim().parse::<u64>().ok()?;
-    let offset = id.checked_sub(STEAM_ID64_BASE)?;
-    u32::try_from(offset).ok()
 }
 
 fn library_hero_in_dir(dir: &Utf8Path) -> Option<HeroArt> {

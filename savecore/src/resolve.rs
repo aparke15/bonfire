@@ -84,7 +84,7 @@ impl SteamIdToken {
         }
     }
 
-    fn format(self, steam_id64: u64) -> String {
+    pub(crate) fn format(self, steam_id64: u64) -> String {
         match self {
             Self::Decimal => steam_id64.to_string(),
             Self::Hex => format!("{steam_id64:016x}"),

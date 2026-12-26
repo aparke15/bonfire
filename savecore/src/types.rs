@@ -45,7 +45,6 @@ pub struct BackupRequest {
     pub game_slug: String,
     /// Pick the save directory for this Steam account when several exist.
     pub steam_id64: Option<String>,
-    pub kind: SnapshotKind,
     pub label: Option<String>,
     pub notes: Option<String>,
     /// File the snapshot in this folder (created if needed).

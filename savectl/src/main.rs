@@ -366,7 +366,6 @@ fn run(cli: Cli) -> Result<()> {
                     location,
                     out_dir: out.map(|path| path.to_string()),
                     dry_run,
-                    ..Default::default()
                 },
             )?;
             if json {

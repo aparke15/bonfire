@@ -11,7 +11,7 @@ use crate::{
     trash,
     types::*,
 };
-use anyhow::{Context as _, bail};
+use anyhow::Context as _;
 use camino::Utf8Path;
 
 /// Lists the installed games: those whose Steam app is installed, and every
@@ -68,14 +68,12 @@ pub fn backup_game(ctx: &Context, request: &BackupRequest) -> anyhow::Result<Bac
     match (request.dry_run, out) {
         (true, Some(out)) => Ok(reading.preview_loose(out)),
         (true, None) => reading.preview(&ctx.snapshots(), now),
-        (false, Some(out)) => reading.write_loose(out, request.kind, details, now),
+        (false, Some(out)) => reading.write_loose(out, details, now),
         (false, None) => {
             let store = ctx.lock_backup_root()?;
-            match reading.take(&store, request.kind, details, now)? {
+            match reading.take(&store, SnapshotKind::Manual, details, now)? {
                 Taken::Created { backup, .. } => Ok(backup),
-                Taken::Unchanged { matches } => {
-                    bail!("the save files already match snapshot {matches}")
-                }
+                Taken::Unchanged { .. } => unreachable!("manual snapshots are always written"),
             }
         }
     }

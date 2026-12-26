@@ -267,12 +267,11 @@ impl SaveReading<'_> {
         })
     }
 
-    /// Writes the reading as a loose snapshot into `dir` (`--out`), outside
+    /// Writes the reading as a loose manual snapshot into `dir` (`--out`), outside
     /// the store. A folder is recorded but not created.
     pub fn write_loose(
         self,
         dir: &Utf8Path,
-        kind: SnapshotKind,
         details: Details,
         now: DateTime<Utc>,
     ) -> anyhow::Result<BackupResult> {
@@ -289,7 +288,7 @@ impl SaveReading<'_> {
                 .unwrap_or_default();
             self.detected_location(format, &store, &live)
         });
-        let metadata = self.metadata(kind, details, folder, detected, now);
+        let metadata = self.metadata(SnapshotKind::Manual, details, folder, detected, now);
         let metadata = snapshot::write(&dir, &self.current.contents, metadata)?;
         let mut result = self.result(false);
         result.snapshot_dir = dir.to_string();
@@ -603,7 +602,7 @@ mod tests {
         assert!(!out.exists());
 
         let loose = reading(&ctx)
-            .write_loose(&out, SnapshotKind::Manual, Details::default(), now)
+            .write_loose(&out, Details::default(), now)
             .unwrap();
         assert_eq!(loose.snapshot_id, None);
         assert!(out.join(snapshot::METADATA_FILE).is_file());

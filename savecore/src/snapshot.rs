@@ -22,11 +22,10 @@ pub const FORMAT_VERSION: u32 = 1;
 pub const METADATA_FILE: &str = "metadata.json";
 pub const PAYLOAD_FILE: &str = "payload.zip";
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SnapshotKind {
     /// Made on request.
-    #[default]
     Manual,
     /// Made by quicksave.
     Quick,

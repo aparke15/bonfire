@@ -136,7 +136,6 @@ impl SaveUiApp {
     /// Opens Characters with snapshot `id` as the source.
     pub(super) fn copy_character_from(&mut self, id: String) {
         self.tab = GameTab::Characters;
-        self.characters.from = None;
         if self.characters.source.as_deref() != Some(&id) {
             self.characters.source = Some(id);
             self.characters.source_file = None;

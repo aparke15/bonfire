@@ -338,25 +338,17 @@ pub fn show(
         if narrow {
             draw_eyebrow(ui, model, &tokens);
             ui.add_space(4.0);
-            if let Some(a) = draw_headline(ui, model, &tokens) {
-                action = Some(a);
-            }
+            draw_headline(ui, model, &tokens, &mut action);
             ui.add_space(2.0);
             draw_meta(ui, model, &tokens);
             ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-                if let Some(a) = draw_quicksave_button(ui, model, buttons_width, &tokens) {
-                    action = Some(a);
-                }
-                if let Some(a) = draw_quickload_button(ui, model, buttons_width, &tokens) {
-                    action = Some(a);
-                }
+                draw_quicksave_button(ui, model, buttons_width, &tokens, &mut action);
+                draw_quickload_button(ui, model, buttons_width, &tokens, &mut action);
             });
             ui.add_space(8.0);
-            if let Some(a) = draw_stepper(ui, &model.stepper, &tokens) {
-                action = Some(a);
-            }
+            draw_stepper(ui, &model.stepper, &tokens, &mut action);
         } else {
             let info_width = (ui.available_width() - buttons_width - COLUMN_GAP).max(160.0);
             text_right = Some(ui.min_rect().left() + info_width);
@@ -369,15 +361,11 @@ pub fn show(
                         ui.set_width(info_width);
                         draw_eyebrow(ui, model, &tokens);
                         ui.add_space(4.0);
-                        if let Some(a) = draw_headline(ui, model, &tokens) {
-                            action = Some(a);
-                        }
+                        draw_headline(ui, model, &tokens, &mut action);
                         ui.add_space(2.0);
                         draw_meta(ui, model, &tokens);
                         ui.add_space(10.0);
-                        if let Some(a) = draw_stepper(ui, &model.stepper, &tokens) {
-                            action = Some(a);
-                        }
+                        draw_stepper(ui, &model.stepper, &tokens, &mut action);
                     },
                 );
                 ui.allocate_ui_with_layout(
@@ -385,13 +373,9 @@ pub fn show(
                     Layout::top_down(Align::LEFT),
                     |ui| {
                         ui.add_space(6.0);
-                        if let Some(a) = draw_quicksave_button(ui, model, buttons_width, &tokens) {
-                            action = Some(a);
-                        }
+                        draw_quicksave_button(ui, model, buttons_width, &tokens, &mut action);
                         ui.add_space(6.0);
-                        if let Some(a) = draw_quickload_button(ui, model, buttons_width, &tokens) {
-                            action = Some(a);
-                        }
+                        draw_quickload_button(ui, model, buttons_width, &tokens, &mut action);
                     },
                 );
             });
@@ -728,7 +712,12 @@ fn draw_eyebrow(ui: &mut Ui, model: &CheckpointCardModel, tokens: &Tokens) {
     });
 }
 
-fn draw_headline(ui: &mut Ui, model: &CheckpointCardModel, tokens: &Tokens) -> Option<CardAction> {
+fn draw_headline(
+    ui: &mut Ui,
+    model: &CheckpointCardModel,
+    tokens: &Tokens,
+    action: &mut Option<CardAction>,
+) {
     match &model.state {
         CardState::Ready(slot) => {
             if slot.clickable {
@@ -757,7 +746,7 @@ fn draw_headline(ui: &mut Ui, model: &CheckpointCardModel, tokens: &Tokens) -> O
                     WidgetInfo::labeled(Role::Button, true, format!("Jump to {}", slot.headline))
                 });
                 if response.clicked() {
-                    return Some(CardAction::RevealSnapshot(slot.snapshot_id.clone()));
+                    *action = Some(CardAction::RevealSnapshot(slot.snapshot_id.clone()));
                 }
             } else {
                 ui.add(
@@ -770,7 +759,6 @@ fn draw_headline(ui: &mut Ui, model: &CheckpointCardModel, tokens: &Tokens) -> O
                     .truncate(),
                 );
             }
-            None
         }
         CardState::Problem { detail, .. } => {
             ui.add(
@@ -783,7 +771,6 @@ fn draw_headline(ui: &mut Ui, model: &CheckpointCardModel, tokens: &Tokens) -> O
                 .wrap(),
             )
             .on_hover_text(detail);
-            None
         }
         CardState::Empty { .. } => {
             ui.add(
@@ -795,7 +782,6 @@ fn draw_headline(ui: &mut Ui, model: &CheckpointCardModel, tokens: &Tokens) -> O
                 )
                 .wrap(),
             );
-            None
         }
     }
 }
@@ -821,8 +807,7 @@ fn draw_meta(ui: &mut Ui, model: &CheckpointCardModel, tokens: &Tokens) {
     }
 }
 
-fn draw_stepper(ui: &mut Ui, stepper: &Stepper, tokens: &Tokens) -> Option<CardAction> {
-    let mut action = None;
+fn draw_stepper(ui: &mut Ui, stepper: &Stepper, tokens: &Tokens, action: &mut Option<CardAction>) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
 
@@ -839,7 +824,7 @@ fn draw_stepper(ui: &mut Ui, stepper: &Stepper, tokens: &Tokens) -> Option<CardA
                 "No older quicksave"
             });
         if older.clicked() {
-            action = Some(CardAction::Step(QuickSelection::Older));
+            *action = Some(CardAction::Step(QuickSelection::Older));
         }
 
         if let Some((n, total)) = stepper.position {
@@ -863,7 +848,7 @@ fn draw_stepper(ui: &mut Ui, stepper: &Stepper, tokens: &Tokens) -> Option<CardA
                 "No newer quicksave"
             });
         if newer.clicked() {
-            action = Some(CardAction::Step(QuickSelection::Newer));
+            *action = Some(CardAction::Step(QuickSelection::Newer));
         }
 
         let newest_enabled = stepper.can_newest && !stepper.busy;
@@ -879,7 +864,7 @@ fn draw_stepper(ui: &mut Ui, stepper: &Stepper, tokens: &Tokens) -> Option<CardA
                 "Already at the newest quicksave"
             });
         if newest.clicked() {
-            action = Some(CardAction::Step(QuickSelection::Newest));
+            *action = Some(CardAction::Step(QuickSelection::Newest));
         }
 
         if stepper.busy {
@@ -887,7 +872,6 @@ fn draw_stepper(ui: &mut Ui, stepper: &Stepper, tokens: &Tokens) -> Option<CardA
                 .on_hover_text("Updating quick slot…");
         }
     });
-    action
 }
 
 fn draw_quicksave_button(
@@ -895,7 +879,8 @@ fn draw_quicksave_button(
     model: &CheckpointCardModel,
     width: f32,
     tokens: &Tokens,
-) -> Option<CardAction> {
+    action: &mut Option<CardAction>,
+) {
     let keycap = model.show_keycaps.then_some(model.quicksave_key.as_str());
     let hover = if model.quicksave_key.is_empty() {
         "Take a quicksave now".to_string()
@@ -913,7 +898,9 @@ fn draw_quicksave_button(
     )
     .on_hover_text(hover)
     .on_disabled_hover_text("Wait for the current operation to finish.");
-    response.clicked().then_some(CardAction::Quicksave)
+    if response.clicked() {
+        *action = Some(CardAction::Quicksave);
+    }
 }
 
 fn draw_quickload_button(
@@ -921,7 +908,8 @@ fn draw_quickload_button(
     model: &CheckpointCardModel,
     width: f32,
     tokens: &Tokens,
-) -> Option<CardAction> {
+    action: &mut Option<CardAction>,
+) {
     let keycap = model.show_keycaps.then_some(model.quickload_key.as_str());
     let hover = if model.quickload_key.is_empty() {
         "Restore the quick slot. Quit to the title screen first, then Continue.".to_string()
@@ -947,7 +935,9 @@ fn draw_quickload_button(
     )
     .on_hover_text(hover)
     .on_disabled_hover_text(disabled_hover);
-    response.clicked().then_some(CardAction::Quickload)
+    if response.clicked() {
+        *action = Some(CardAction::Quickload);
+    }
 }
 
 fn measure_buttons_width(ui: &Ui, model: &CheckpointCardModel) -> f32 {

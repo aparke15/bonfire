@@ -4,7 +4,6 @@ Spikes live in [`spikes/`](../spikes), a standalone Cargo workspace excluded fro
 
 | Binary | Question it answers |
 | --- | --- |
-| `procdump` | What does a running Proton game look like in `/proc`? |
 | `hotkey` | Which global-hotkey backend fires while a fullscreen game has focus? |
 | `tray` | Can egui/eframe do close-to-tray, and how? |
 

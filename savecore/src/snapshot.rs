@@ -426,21 +426,10 @@ mod tests {
                 valid.to_string().replacen('{', r#"{"label":"first","#, 1),
                 label(),
             ),
-            // Play times, readable or not, never make the metadata
-            // unreadable (see `play_times_that_can_t_be_read_are_left_out`).
-            (
-                with(
-                    "play_times",
-                    serde_json::json!({"DS30000.sl2": {"seconds_played": vec![1; 10]}}),
-                ),
-                label(),
-            ),
+            // Play times of any shape never make the metadata unreadable
+            // (see `play_times_that_can_t_be_read_are_left_out`).
             (with("play_times", "DS30000.sl2".into()), label()),
             (with("play_times", serde_json::Value::Null), label()),
-            (
-                with("play_times", serde_json::json!({"DS30000.sl2": [1, 2]})),
-                label(),
-            ),
         ];
         for (case, (json, expected)) in cases.into_iter().enumerate() {
             assert_eq!(read(case, &json), expected, "{json}");

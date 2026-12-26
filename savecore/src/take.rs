@@ -17,7 +17,8 @@
 use crate::{
     LocationFormat, archive,
     context::{Context, Game},
-    detect, folders, locations, process, quick, resolve, retention,
+    detect, folders, locations, process, quick, resolve,
+    retention::{self, Spared},
     snapshot::{
         self, FORMAT_VERSION, LocationSource, PAYLOAD_FILE, SnapshotFile, SnapshotKind,
         SnapshotMetadata,
@@ -83,6 +84,8 @@ pub(crate) struct SaveReading<'a> {
     candidates: Vec<ResolvedSaveCandidate>,
     current: StableFiles,
     activity_warnings: Vec<ActivityWarning>,
+    /// See [`Self::sparing`].
+    in_use: Option<String>,
 }
 
 /// Resolves `source` and reads its save files in a stable state (see
@@ -118,6 +121,7 @@ pub(crate) fn read_save<'a>(
         candidates,
         current,
         activity_warnings,
+        in_use: None,
     })
 }
 
@@ -175,6 +179,13 @@ impl SaveReading<'_> {
     /// The save directory read.
     pub fn dir(&self) -> &Utf8Path {
         Utf8Path::new(&self.source.path)
+    }
+
+    /// Keeps retention from removing snapshot `id` after [`Self::take`],
+    /// because the caller is about to write its contents into the save.
+    pub fn sparing(mut self, id: &str) -> Self {
+        self.in_use = Some(id.to_string());
+        self
     }
 
     /// Writes the reading into the store as a snapshot of `kind`.
@@ -235,12 +246,16 @@ impl SaveReading<'_> {
             quick::set_current(store, &id)?;
         }
         let settings = ctx.settings();
+        let spared = Spared {
+            written: Some(&id),
+            in_use: self.in_use.as_deref(),
+        };
         let removed = match live {
             Some(mut live) => store.get(&id, Location::Live).and_then(|created| {
                 store::insert_listed(&mut live, created);
-                retention::prune_of(store, &slug, &settings.retention, &[kind], live)
+                retention::prune_of(store, &slug, &settings.retention, &[kind], spared, live)
             }),
-            None => retention::prune(store, &slug, &settings.retention, &[kind]),
+            None => retention::prune(store, &slug, &settings.retention, &[kind], spared),
         }
         .context("the snapshot was written, but pruning old snapshots failed")?;
         // Best effort: an old trash entry that can't be deleted now will be
@@ -556,7 +571,7 @@ mod tests {
         fixture.clock.advance(chrono::Duration::seconds(60));
         let second = created_id(take_kind(&fixture, SnapshotKind::Auto));
         // The clock went back, so the new snapshot's ID falls between the
-        // others'. Retention goes by ID, newest first, and keeps the second.
+        // others'. Retention still counts it as the newest.
         fixture.write_config("[retention]\nauto = 1\n");
         fs::write(fixture.save_file(), b"third").unwrap();
         fixture.clock.advance(chrono::Duration::seconds(-30));
@@ -565,8 +580,8 @@ mod tests {
         };
         let third = backup.snapshot_id.unwrap();
         assert!(first < third && third < second, "{first} {third} {second}");
-        assert_eq!(pruned, [third, first]);
-        assert_eq!(live_ids(&fixture), [second]);
+        assert_eq!(pruned, [second, first]);
+        assert_eq!(live_ids(&fixture), [third]);
     }
 
     #[test]

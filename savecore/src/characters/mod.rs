@@ -302,12 +302,13 @@ pub(crate) fn copy(
         );
     }
 
-    let live = read_live(ctx, game, request.steam_id64.as_deref())?;
+    let mut live = read_live(ctx, game, request.steam_id64.as_deref())?;
     let live_files = live_files(format, &live);
 
     let (source_file, source) = match &request.from_snapshot {
         Some(reference) => {
             let found = snapshot_file(ctx, &slug, reference, format, request.from_file.as_deref())?;
+            live = live.sparing(&found.id);
             (found.file, found.bytes)
         }
         None => {
@@ -633,6 +634,45 @@ mod tests {
         let second = super::elden_ring::read(&second).unwrap();
         assert_eq!(second.slots[1].name.as_deref(), Some("Second"));
         assert_eq!(live(&fixture), first);
+    }
+
+    #[test]
+    fn a_copy_keeps_its_safety_snapshot_and_its_source_when_the_clock_went_back() {
+        let character = |name| Character {
+            slot: 0,
+            name,
+            level: 1,
+            fill: 7,
+        };
+        let fixture = Fixture::elden_ring(&fake::save(ME, &[character("Runner")]));
+        fixture.write_config("[retention]\nsafety = 1\n");
+        let copy = |from_snapshot| {
+            fixture.clock.advance(chrono::Duration::seconds(60));
+            let request = CopyCharacterRequest {
+                game_slug: "elden-ring".into(),
+                from_snapshot,
+                from_slot: 1,
+                to_slot: 2,
+                replace: true,
+                ..Default::default()
+            };
+            api::copy_character(&fixture.ctx(), &request).unwrap()
+        };
+        let source = copy(None).safety_backup.unwrap();
+        fixture.clock.advance(chrono::Duration::days(-30));
+        fs::write(
+            fixture.save_dir.join("ER0000.sl2"),
+            fake::save(ME, &[character("Main")]),
+        )
+        .unwrap();
+
+        let copied = copy(Some(source.clone()));
+
+        let safety = copied.safety_backup.unwrap();
+        assert_eq!(copied.pruned, [""; 0]);
+        for id in [&source, &safety] {
+            assert!(fixture.backup_root.join(id).exists(), "{id} is gone");
+        }
     }
 
     #[test]

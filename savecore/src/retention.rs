@@ -13,10 +13,20 @@ use crate::{
     config::Retention,
     quick,
     snapshot::SnapshotKind,
-    store::{Location, LockedSnapshotStore, SnapshotStore, StoredSnapshot},
+    store::{Location, LockedSnapshotStore, SnapshotId, SnapshotStore, StoredSnapshot},
     types::SnapshotSummary,
 };
 use std::collections::HashMap;
+
+/// Snapshots a prune right after a write treats specially.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Spared<'a> {
+    /// The snapshot just written. It counts as the newest whatever its ID,
+    /// which sorts below older ones while the clock is behind them.
+    pub written: Option<&'a SnapshotId>,
+    /// A snapshot about to be written into the save: never removed.
+    pub in_use: Option<&'a str>,
+}
 
 /// The snapshots of `game_slug` that retention no longer keeps,
 /// considering only `kinds`.
@@ -27,7 +37,7 @@ pub(crate) fn rotated(
     kinds: &[SnapshotKind],
 ) -> anyhow::Result<Vec<StoredSnapshot>> {
     let live = store.list(Some(game_slug), Location::Live)?;
-    rotated_of(store, game_slug, retention, kinds, live)
+    rotated_of(store, game_slug, retention, kinds, Spared::default(), live)
 }
 
 /// [`rotated`] given the game's live snapshots, as
@@ -37,9 +47,16 @@ fn rotated_of(
     game_slug: &str,
     retention: &Retention,
     kinds: &[SnapshotKind],
-    live: Vec<StoredSnapshot>,
+    spared: Spared<'_>,
+    mut live: Vec<StoredSnapshot>,
 ) -> anyhow::Result<Vec<StoredSnapshot>> {
     let protected = quick::current_of(store, game_slug, &live)?;
+    if let Some(written) = live
+        .iter()
+        .position(|entry| Some(&entry.id) == spared.written)
+    {
+        live[..=written].rotate_right(1);
+    }
     let mut seen = HashMap::<SnapshotKind, usize>::new();
     let mut rotated = Vec::new();
     for entry in live {
@@ -60,7 +77,10 @@ fn rotated_of(
         };
         let count = seen.entry(kind).or_default();
         *count += 1;
-        if *count <= keep || protected.as_ref() == Some(&entry.id) {
+        if *count <= keep
+            || protected.as_ref() == Some(&entry.id)
+            || spared.in_use.is_some_and(|id| entry.id == *id)
+        {
             continue;
         }
         rotated.push(entry);
@@ -75,9 +95,10 @@ pub(crate) fn prune(
     game_slug: &str,
     retention: &Retention,
     kinds: &[SnapshotKind],
+    spared: Spared<'_>,
 ) -> anyhow::Result<Vec<SnapshotSummary>> {
     let live = store.list(Some(game_slug), Location::Live)?;
-    prune_of(store, game_slug, retention, kinds, live)
+    prune_of(store, game_slug, retention, kinds, spared, live)
 }
 
 /// [`prune`] given the game's live snapshots, as [`SnapshotStore::list`]
@@ -87,10 +108,11 @@ pub(crate) fn prune_of(
     game_slug: &str,
     retention: &Retention,
     kinds: &[SnapshotKind],
+    spared: Spared<'_>,
     live: Vec<StoredSnapshot>,
 ) -> anyhow::Result<Vec<SnapshotSummary>> {
     let mut removed = Vec::new();
-    for entry in rotated_of(store, game_slug, retention, kinds, live)? {
+    for entry in rotated_of(store, game_slug, retention, kinds, spared, live)? {
         store.remove_permanently(&entry.id, Location::Live)?;
         removed.push(entry.summary);
     }
@@ -132,7 +154,14 @@ mod tests {
         let ctx = fixture.ctx();
         let store = ctx.lock_backup_root().unwrap();
         let retention = &ctx.settings().retention;
-        let removed = prune(&store, "ds3", retention, &AUTOMATIC_KINDS).unwrap();
+        let removed = prune(
+            &store,
+            "ds3",
+            retention,
+            &AUTOMATIC_KINDS,
+            Spared::default(),
+        )
+        .unwrap();
         assert_eq!(
             removed
                 .into_iter()

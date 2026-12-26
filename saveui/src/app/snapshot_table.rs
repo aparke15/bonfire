@@ -3078,12 +3078,10 @@ mod tests {
 
     #[test]
     fn trash_rows_sort_by_deleted_and_expires_with_unknown_and_never_last() {
-        let default = Sort::trash_default();
-        assert_eq!(default.column, Column::Deleted);
-        assert!(default.descending);
-        assert!(default.separates_days());
-        assert!(!Sort::default_for(Column::Expires).descending);
-        assert!(!Sort::default_for(Column::Expires).separates_days());
+        let deleted = Sort::trash_default();
+        let expires = Sort::default_for(Column::Expires);
+        assert!(deleted.separates_days());
+        assert!(!expires.separates_days());
 
         let entries = [
             trash_entry(
@@ -3102,76 +3100,21 @@ mod tests {
         ];
         let ghosts = HashSet::new();
 
-        // Deleted newest first, unknown last.
-        let desc: Vec<_> = trash_rows(&entries, Some(30), &ghosts, Sort::trash_default())
-            .iter()
-            .map(|row| row.snapshot.id.as_str())
-            .collect();
-        assert_eq!(
-            desc,
-            [
-                "ds3/20261202T100000.000Z",
-                "ds3/20261201T100000.000Z",
-                "ds3/20261203T100000.000Z",
-            ]
+        let (first, second, unknown) = (
+            "ds3/20261201T100000.000Z",
+            "ds3/20261202T100000.000Z",
+            "ds3/20261203T100000.000Z",
         );
-
-        // Deleted oldest first, unknown still last.
-        let asc: Vec<_> = trash_rows(
-            &entries,
-            Some(30),
-            &ghosts,
-            Sort::trash_default().toggle(Column::Deleted),
-        )
-        .iter()
-        .map(|row| row.snapshot.id.as_str())
-        .collect();
-        assert_eq!(
-            asc,
-            [
-                "ds3/20261201T100000.000Z",
-                "ds3/20261202T100000.000Z",
-                "ds3/20261203T100000.000Z",
-            ]
-        );
-
-        // Expires soonest first (earlier deleted expires sooner), unknown last.
-        let exp_asc: Vec<_> = trash_rows(
-            &entries,
-            Some(30),
-            &ghosts,
-            Sort::default_for(Column::Expires),
-        )
-        .iter()
-        .map(|row| row.snapshot.id.as_str())
-        .collect();
-        assert_eq!(
-            exp_asc,
-            [
-                "ds3/20261201T100000.000Z",
-                "ds3/20261202T100000.000Z",
-                "ds3/20261203T100000.000Z",
-            ]
-        );
-
-        // Expires reversed: latest first, unknown still last.
-        let exp_desc: Vec<_> = trash_rows(
-            &entries,
-            Some(30),
-            &ghosts,
-            Sort::default_for(Column::Expires).toggle(Column::Expires),
-        )
-        .iter()
-        .map(|row| row.snapshot.id.as_str())
-        .collect();
-        assert_eq!(
-            exp_desc,
-            [
-                "ds3/20261202T100000.000Z",
-                "ds3/20261201T100000.000Z",
-                "ds3/20261203T100000.000Z",
-            ]
-        );
+        // The one deleted first expires first; unknown is last either way.
+        for (sort, expected) in [
+            (deleted, [second, first, unknown]),
+            (deleted.toggle(Column::Deleted), [first, second, unknown]),
+            (expires, [first, second, unknown]),
+            (expires.toggle(Column::Expires), [second, first, unknown]),
+        ] {
+            let rows = trash_rows(&entries, Some(30), &ghosts, sort);
+            assert_eq!(ids_of(&rows), expected, "{sort:?}");
+        }
 
         // Retention 0: nothing expires; ties break by Deleted newest first.
         let never: Vec<_> = trash_rows(

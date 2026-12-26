@@ -130,16 +130,17 @@ impl Column {
         )
     }
 
-    fn from_config_name(name: &str) -> Option<Self> {
-        match name {
-            "label" => Some(Column::Label),
-            "kind" => Some(Column::Kind),
-            "folder" => Some(Column::Folder),
-            "location" => Some(Column::Location),
-            "when" => Some(Column::When),
-            "attempts" => Some(Column::Attempts),
-            "size" => Some(Column::Size),
-            _ => None,
+    /// Its name in `[app.snapshot_sort]`. Trash sorts aren't saved.
+    fn config_name(self) -> Option<&'static str> {
+        match self {
+            Column::Label => Some("label"),
+            Column::Kind => Some("kind"),
+            Column::Folder => Some("folder"),
+            Column::Location => Some("location"),
+            Column::When => Some("when"),
+            Column::Attempts => Some("attempts"),
+            Column::Size => Some("size"),
+            Column::Deleted | Column::Expires => None,
         }
     }
 }
@@ -223,7 +224,10 @@ impl Sort {
         let Some((column, dir)) = value.trim().split_once('.') else {
             return Self::default();
         };
-        let Some(column) = Column::from_config_name(column) else {
+        let Some(column) = columns(true)
+            .into_iter()
+            .find(|known| known.config_name() == Some(column))
+        else {
             return Self::default();
         };
         let descending = match dir {
@@ -234,25 +238,12 @@ impl Sort {
         Self { column, descending }
     }
 
-    pub fn as_config(self) -> &'static str {
-        match (self.column, self.descending) {
-            (Column::Label, false) => "label.asc",
-            (Column::Label, true) => "label.desc",
-            (Column::Kind, false) => "kind.asc",
-            (Column::Kind, true) => "kind.desc",
-            (Column::Folder, false) => "folder.asc",
-            (Column::Folder, true) => "folder.desc",
-            (Column::Location, false) => "location.asc",
-            (Column::Location, true) => "location.desc",
-            (Column::When, false) => "when.asc",
-            (Column::When, true) => "when.desc",
-            (Column::Attempts, false) => "attempts.asc",
-            (Column::Attempts, true) => "attempts.desc",
-            (Column::Size, false) => "size.asc",
-            (Column::Size, true) => "size.desc",
-            // Trash sorts aren't persisted to config.
-            (Column::Deleted | Column::Expires, _) => "when.desc",
-        }
+    pub fn as_config(self) -> String {
+        let Some(name) = self.column.config_name() else {
+            return "when.desc".to_owned();
+        };
+        let direction = if self.descending { "desc" } else { "asc" };
+        format!("{name}.{direction}")
     }
 
     /// Day separators only make sense when rows are in time order.

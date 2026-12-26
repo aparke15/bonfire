@@ -173,7 +173,7 @@ impl SaveUiApp {
         let result = (|| -> anyhow::Result<()> {
             let path = self.config_path()?;
             let mut doc = ConfigDocument::load(&path)?;
-            app_config::set_snapshot_sort(&mut doc, game, value)?;
+            app_config::set_snapshot_sort(&mut doc, game, &value)?;
             doc.save()?;
             self.deps
                 .hub
@@ -181,7 +181,7 @@ impl SaveUiApp {
                 .lock()
                 .unwrap()
                 .snapshot_sort
-                .insert(game.to_owned(), value.to_owned());
+                .insert(game.to_owned(), value);
             Ok(())
         })();
         if let Err(error) = result {

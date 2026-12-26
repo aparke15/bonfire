@@ -257,9 +257,7 @@ impl SaveUiApp {
 
     pub(super) fn select_folder_view(&mut self, view: FolderView) {
         self.tab = GameTab::Snapshots;
-        if self.folder_view != view {
-            self.folder_view = view;
-        }
+        self.folder_view = view;
     }
 
     fn folder_menu(&mut self, ui: &mut egui::Ui, name: &str) {

@@ -1,6 +1,7 @@
 //! Drives the whole window without opening one: key presses in, state out.
 
 use super::*;
+use crate::jobs::Organize;
 use egui::{Event, Key, Modifiers};
 use savecore::{api, test_support::Fixture, types::QuickRequest};
 
@@ -152,6 +153,49 @@ impl Window {
         self.app.reload_snapshots();
         self.settle();
     }
+}
+
+#[test]
+fn a_delete_stopped_partway_updates_the_table_and_offers_undo() {
+    let (mut window, [oldest, middle, newest]) = Window::open();
+    api::delete_snapshot(&window.fixture.ctx(), &middle).unwrap();
+    let delete = |ids: &[&String]| Job::Organize {
+        game: "ds3".into(),
+        action: Organize::Delete {
+            ids: ids.iter().map(|id| (*id).clone()).collect(),
+        },
+    };
+
+    window.app.jobs.spawn(delete(&[&newest, &middle, &oldest]));
+    window.settle();
+    assert_eq!(window.app.table_order, [oldest.as_str()]);
+    assert_eq!(
+        window.app.quick.as_ref().unwrap().current.as_ref(),
+        Some(&oldest)
+    );
+
+    window.frame(vec![Event::Key {
+        key: Key::Z,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    }]);
+    window.settle();
+    assert_eq!(window.app.table_order, [newest, oldest]);
+}
+
+#[test]
+fn a_failed_delete_reloads_the_table() {
+    let (mut window, [oldest, middle, newest]) = Window::open();
+    api::delete_snapshot(&window.fixture.ctx(), &middle).unwrap();
+
+    window.app.jobs.spawn(Job::Organize {
+        game: "ds3".into(),
+        action: Organize::Delete { ids: vec![middle] },
+    });
+    window.settle();
+    assert_eq!(window.app.table_order, [newest, oldest]);
 }
 
 #[test]

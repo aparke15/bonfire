@@ -20,6 +20,7 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 - Enter and Space do one thing at a time in the game view. Pressed on a button reached with Tab, they also made the selected snapshot the quick slot or closed its details, so **Quickload** could load a snapshot the card didn't show. Enter after typing in the filter or a snapshot's label made the selected snapshot the quick slot too. They now act on the table only when no button or text field has the keyboard.
 - Esc in a snapshot's label only cancels the rename, and Esc in the filter only clears it. Both also closed the details panel, which took the first Esc from the filter.
 - Renaming a snapshot with F2 always starts from its label. With the details panel closed and the snapshot's row filtered out, the field opened empty and clicking away erased the label.
+- Deleting, moving or restoring several snapshots at once keeps the window right when one of them fails, because a file in its folder is open, for example. The ones already done stayed in the table as they were, without an Undo, and trying again failed on them. The table now shows them where they went, with an Undo for just those, and the error for the rest.
 
 ## [0.1.0-beta.5] - 2026-12-22
 

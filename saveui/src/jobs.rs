@@ -234,7 +234,8 @@ pub enum Done {
     Organize {
         game: String,
         action: Organize,
-        result: Outcome<Organized>,
+        /// What was done, and what stopped it partway, if anything did.
+        result: Outcome<(Organized, Option<String>)>,
     },
     Characters {
         live: bool,
@@ -464,8 +465,37 @@ fn run(job: Job, hub: &Hub) -> Done {
     }
 }
 
-fn organize(ctx: &Context, game: &str, action: &Organize) -> anyhow::Result<Organized> {
-    Ok(match action {
+/// Does `act` to each of `items` until one fails. When that is the first,
+/// nothing was done and it returns the error; after that, it returns what was
+/// done and puts the error in `stopped`.
+fn each<T, U>(
+    items: &[T],
+    stopped: &mut Option<String>,
+    mut act: impl FnMut(&T) -> anyhow::Result<U>,
+) -> anyhow::Result<Vec<U>> {
+    let mut done = Vec::with_capacity(items.len());
+    for item in items {
+        match act(item) {
+            Ok(result) => done.push(result),
+            Err(error) if done.is_empty() => return Err(error),
+            Err(error) => {
+                *stopped = Some(format!("stopped partway: {}", text(error)));
+                break;
+            }
+        }
+    }
+    Ok(done)
+}
+
+/// Does `action`. Returns what was done, and what stopped it when only some
+/// of its snapshots were changed.
+fn organize(
+    ctx: &Context,
+    game: &str,
+    action: &Organize,
+) -> anyhow::Result<(Organized, Option<String>)> {
+    let mut stopped = None;
+    let organized = match action {
         Organize::CreateFolder { name } => {
             let name = api::create_folder(ctx, game, name)?.folder;
             Organized::Folder {
@@ -493,12 +523,11 @@ fn organize(ctx: &Context, game: &str, action: &Organize) -> anyhow::Result<Orga
             }
         }
         Organize::Move { ids, folder } => {
-            let mut moved = Vec::with_capacity(ids.len());
             let mut target = folder.clone();
-            for id in ids {
+            let moved = each(ids, &mut stopped, |id| {
                 target = api::move_snapshot(ctx, id, folder.as_deref())?.folder;
-                moved.push(id.clone());
-            }
+                Ok(id.clone())
+            })?;
             let message = match (moved.as_slice(), &target) {
                 ([id], Some(folder)) => format!("Moved {id} to \"{folder}\""),
                 ([id], None) => format!("{id} is no longer in a folder"),
@@ -512,11 +541,10 @@ fn organize(ctx: &Context, game: &str, action: &Organize) -> anyhow::Result<Orga
             }
         }
         Organize::MoveMany { moves } => {
-            let mut moved = Vec::with_capacity(moves.len());
-            for (id, folder) in moves {
+            let moved = each(moves, &mut stopped, |(id, folder)| {
                 let summary = api::move_snapshot(ctx, id, folder.as_deref())?;
-                moved.push((id.clone(), summary.folder));
-            }
+                Ok((id.clone(), summary.folder))
+            })?;
             let uniform_folder = match moved.as_slice() {
                 [(_, first), rest @ ..] if rest.iter().all(|(_, folder)| folder == first) => {
                     Some(first.clone())
@@ -541,11 +569,10 @@ fn organize(ctx: &Context, game: &str, action: &Organize) -> anyhow::Result<Orga
             let quick_before = api::quick_slots(ctx, game)
                 .ok()
                 .and_then(|quick| quick.current);
-            let mut deleted = Vec::with_capacity(ids.len());
-            for id in ids {
+            let deleted = each(ids, &mut stopped, |id| {
                 api::delete_snapshot(ctx, id)?;
-                deleted.push(id.clone());
-            }
+                Ok(id.clone())
+            })?;
             let deleted_quick_slot =
                 quick_before.filter(|current| deleted.iter().any(|id| id == current));
             let quick_after = if deleted_quick_slot.is_some() {
@@ -568,17 +595,17 @@ fn organize(ctx: &Context, game: &str, action: &Organize) -> anyhow::Result<Orga
             ids,
             restore_quick_slot,
         } => {
-            let mut restored = Vec::with_capacity(ids.len());
-            for id in ids {
-                restored.push(api::restore_from_trash(ctx, id)?);
-            }
-            let message = match ids.as_slice() {
-                [id] => format!("Restored {id} from the trash"),
-                ids => format!("Restored {} snapshots from the trash", ids.len()),
+            let restored = each(ids, &mut stopped, |id| api::restore_from_trash(ctx, id))?;
+            let message = match restored.as_slice() {
+                [snapshot] => format!("Restored {} from the trash", snapshot.id),
+                restored => format!("Restored {} snapshots from the trash", restored.len()),
             };
+            let restore_quick_slot = restore_quick_slot
+                .clone()
+                .filter(|quick| restored.iter().any(|snapshot| snapshot.id == *quick));
             Organized::RestoredFromTrash {
                 restored,
-                restore_quick_slot: restore_quick_slot.clone(),
+                restore_quick_slot,
                 message,
             }
         }
@@ -600,9 +627,18 @@ fn organize(ctx: &Context, game: &str, action: &Organize) -> anyhow::Result<Orga
                     None => groups.push((location, vec![id])),
                 }
             }
-            for (location, ids) in &groups {
+            let set = each(&groups, &mut stopped, |(location, ids)| {
                 api::set_location(ctx, ids.as_slice(), location.as_deref())?;
-            }
+                Ok(ids.clone())
+            })?;
+            groups.truncate(set.len());
+            let set = set.concat();
+            let of_set = |values: &[(String, Option<String>)]| {
+                let mut values = values.to_vec();
+                values.retain(|(id, _)| set.contains(&id.as_str()));
+                values
+            };
+            let (changes, previous) = (of_set(changes), of_set(previous));
             let message = match (changes.as_slice(), groups.as_slice()) {
                 ([(id, _)], [(Some(location), _)]) => {
                     format!("Set the location of {id} to \"{location}\"")
@@ -618,8 +654,8 @@ fn organize(ctx: &Context, game: &str, action: &Organize) -> anyhow::Result<Orga
                 _ => format!("Restored the locations of {} snapshots", changes.len()),
             };
             Organized::LocationSet {
-                changes: changes.clone(),
-                previous: previous.clone(),
+                changes,
+                previous,
                 message,
             }
         }
@@ -671,7 +707,8 @@ fn organize(ctx: &Context, game: &str, action: &Organize) -> anyhow::Result<Orga
                 message,
             }
         }
-    })
+    };
+    Ok((organized, stopped))
 }
 
 fn text(error: anyhow::Error) -> String {
@@ -700,6 +737,13 @@ mod tests {
     fn quicksave(ctx: &Context) -> String {
         let result = api::quicksave(ctx, &QuickRequest::new("ds3")).unwrap();
         result.backup.snapshot_id.unwrap()
+    }
+
+    /// Runs an action that nothing stops partway.
+    fn organize(ctx: &Context, game: &str, action: &Organize) -> anyhow::Result<Organized> {
+        let (organized, stopped) = super::organize(ctx, game, action)?;
+        assert_eq!(stopped, None);
+        Ok(organized)
     }
 
     #[test]
@@ -895,6 +939,72 @@ mod tests {
                 Some("Bosses")
             );
         }
+    }
+
+    #[test]
+    fn a_change_stopped_partway_returns_what_it_did() {
+        let fixture = Fixture::ds3();
+        let ctx = fixture.ctx();
+        let [a, gone, c] = [backup(&ctx), backup(&ctx), backup(&ctx)];
+        let all = vec![a.clone(), gone.clone(), c.clone()];
+        api::delete_snapshot(&ctx, &gone).unwrap();
+        api::empty_trash(&ctx, None, None, false).unwrap();
+        let partway = |action| {
+            let (organized, stopped) = super::organize(&ctx, "ds3", &action).unwrap();
+            let stopped = stopped.unwrap();
+            assert!(stopped.starts_with("stopped partway: "), "{stopped}");
+            organized
+        };
+
+        let Organized::Moved { ids, .. } = partway(Organize::Move {
+            ids: all.clone(),
+            folder: Some("Bosses".into()),
+        }) else {
+            panic!("expected Moved");
+        };
+        assert_eq!(ids, [a.as_str()]);
+
+        let unfile = all.iter().map(|id| (id.clone(), None)).collect();
+        let Organized::MovedBack { moves, message, .. } =
+            partway(Organize::MoveMany { moves: unfile })
+        else {
+            panic!("expected MovedBack");
+        };
+        assert_eq!(moves, [(a.clone(), None)]);
+        assert_eq!(message, format!("Moved {a} back to Unfiled"));
+
+        let changes = [(&a, "Irithyll"), (&gone, "Lothric"), (&c, "Irithyll")];
+        let changes = changes.map(|(id, location)| (id.clone(), Some(location.into())));
+        let Organized::LocationSet { changes, .. } = partway(Organize::SetLocation {
+            changes: changes.to_vec(),
+            previous: Vec::new(),
+        }) else {
+            panic!("expected LocationSet");
+        };
+        let changed: Vec<&String> = changes.iter().map(|(id, _)| id).collect();
+        assert_eq!(changed, [&a, &c]);
+
+        let Organized::Deleted { ids, .. } = partway(Organize::Delete { ids: all.clone() }) else {
+            panic!("expected Deleted");
+        };
+        assert_eq!(ids, [a.as_str()]);
+
+        let Organized::RestoredFromTrash {
+            restored,
+            restore_quick_slot,
+            ..
+        } = partway(Organize::RestoreFromTrash {
+            ids: all,
+            restore_quick_slot: Some(c.clone()),
+        })
+        else {
+            panic!("expected RestoredFromTrash");
+        };
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restore_quick_slot, None, "it isn't back");
+
+        let first_fails = Organize::Delete { ids: vec![gone, c] };
+        assert!(super::organize(&ctx, "ds3", &first_fails).is_err());
     }
 
     #[test]

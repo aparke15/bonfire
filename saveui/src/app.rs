@@ -20,7 +20,6 @@ use savecore::{
 };
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
     rc::Rc,
     sync::{atomic::Ordering, mpsc::Receiver, mpsc::Sender},
     time::{Duration, Instant},
@@ -142,7 +141,6 @@ pub struct SaveUiApp {
     filter: KindFilter,
     text_filter: String,
     focus_filter: bool,
-    snapshot_sort: BTreeMap<String, snapshot_table::Sort>,
     folder_view: FolderView,
     folders: Option<ListFoldersResult>,
     trash: Vec<TrashEntry>,
@@ -206,14 +204,9 @@ impl SaveUiApp {
             deps.hub.sender(),
             deps.shared.clone(),
         );
-        let (active_game, filter, snapshot_sort) = {
+        let (active_game, filter) = {
             let settings = deps.hub.settings.lock().unwrap();
-            let sort = settings
-                .snapshot_sort
-                .iter()
-                .map(|(game, raw)| (game.clone(), snapshot_table::Sort::from_config(raw)))
-                .collect();
-            (settings.active_game.clone(), settings.snapshot_kinds, sort)
+            (settings.active_game.clone(), settings.snapshot_kinds)
         };
         let seen_quick_seq = deps
             .hub
@@ -244,7 +237,6 @@ impl SaveUiApp {
             filter,
             text_filter: String::new(),
             focus_filter: false,
-            snapshot_sort,
             folder_view: FolderView::All,
             folders: None,
             trash: Vec::new(),

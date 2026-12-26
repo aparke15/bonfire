@@ -142,28 +142,22 @@ impl SnapshotAction {
 }
 
 impl SaveUiApp {
-    fn sort_for_game(&self, game: &str) -> Sort {
-        self.snapshot_sort.get(game).copied().unwrap_or_default()
-    }
-
     /// Saves `game`'s snapshot table sort order in `config.toml` under
     /// `[app.snapshot_sort]`, outside the Settings draft.
     fn set_game_sort(&mut self, game: &str, sort: Sort) {
-        self.snapshot_sort.insert(game.to_owned(), sort);
         let value = sort.as_config();
+        self.deps
+            .hub
+            .settings
+            .lock()
+            .unwrap()
+            .snapshot_sort
+            .insert(game.to_owned(), value.to_owned());
         let result = (|| -> anyhow::Result<()> {
             let path = self.config_path()?;
             let mut doc = ConfigDocument::load(&path)?;
             app_config::set_snapshot_sort(&mut doc, game, &value)?;
-            doc.save()?;
-            self.deps
-                .hub
-                .settings
-                .lock()
-                .unwrap()
-                .snapshot_sort
-                .insert(game.to_owned(), value);
-            Ok(())
+            doc.save()
         })();
         if let Err(error) = result {
             self.log_error(format!("couldn't save the sort order: {error:#}"));
@@ -310,7 +304,11 @@ impl SaveUiApp {
         let now = chrono::Local::now();
         let filter_active = !self.text_filter.trim().is_empty();
         let columns = snapshot_table::columns(show_folder);
-        let sort = self.sort_for_game(&game.slug);
+        let sort = settings
+            .snapshot_sort
+            .get(&game.slug)
+            .map(|raw| Sort::from_config(raw))
+            .unwrap_or_default();
         let writing = self.jobs.writing() || self.deps.hub.state.lock().unwrap().busy;
         let folders: Vec<FolderInfo> = self
             .folders

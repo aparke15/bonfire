@@ -7,6 +7,7 @@ use crate::{
     app_config::{self, AppSettings},
     elevation, notify,
 };
+use camino::Utf8PathBuf;
 use savecore::{
     Context, api,
     config::Settings,
@@ -209,6 +210,7 @@ pub struct Hub {
     context: Arc<Mutex<Result<Context, String>>>,
     /// Whether the window is closed to the tray (see [`Hub::set_window_shown`]).
     window_hidden: Arc<AtomicBool>,
+    config_path: Arc<Option<Utf8PathBuf>>,
 }
 
 impl Hub {
@@ -217,10 +219,11 @@ impl Hub {
     /// from then on.
     pub fn start(
         settings: AppSettings,
+        config_path: Option<Utf8PathBuf>,
         context: anyhow::Result<Context>,
         loader: ContextLoader,
     ) -> Self {
-        let (hub, inbox) = Self::with_context(settings, context, loader);
+        let (hub, inbox) = Self::with_context(settings, config_path, context, loader);
         let worker = hub.clone();
         thread::Builder::new()
             .name("hub".into())
@@ -236,11 +239,14 @@ impl Hub {
         loader: ContextLoader,
     ) -> (Self, Receiver<HubCommand>) {
         let context = loader();
-        Self::with_context(settings, context, loader)
+        let loaded = context.as_ref().ok();
+        let config_path = loaded.and_then(|ctx| ctx.settings().config_path.clone());
+        Self::with_context(settings, config_path, context, loader)
     }
 
     fn with_context(
         settings: AppSettings,
+        config_path: Option<Utf8PathBuf>,
         context: anyhow::Result<Context>,
         loader: ContextLoader,
     ) -> (Self, Receiver<HubCommand>) {
@@ -255,6 +261,7 @@ impl Hub {
             loader: Arc::new(Mutex::new(loader)),
             context: Arc::new(Mutex::new(context)),
             window_hidden: Arc::default(),
+            config_path: Arc::new(config_path),
         };
         (hub, inbox)
     }
@@ -266,13 +273,19 @@ impl Hub {
         self.window_hidden.store(!shown, Ordering::Relaxed);
     }
 
+    /// The settings file the app edits, which may not exist yet. It is known
+    /// even when what the file says keeps the context from being built.
+    pub fn config_path(&self) -> Option<Utf8PathBuf> {
+        (*self.config_path).clone()
+    }
+
     /// A clone of the current context.
     pub fn context(&self) -> Result<Context, String> {
         self.context.lock().unwrap().clone()
     }
 
     /// Discovered Steam roots from the current context (empty if loading failed).
-    pub fn steam_roots(&self) -> Vec<camino::Utf8PathBuf> {
+    pub fn steam_roots(&self) -> Vec<Utf8PathBuf> {
         self.context
             .lock()
             .unwrap()
@@ -321,6 +334,17 @@ impl Hub {
         let loader = self.loader.lock().unwrap();
         let context = loader().map_err(|error| format!("{error:#}"));
         *self.context.lock().unwrap() = context.clone();
+        context
+    }
+
+    /// Rebuilds the context for the window. When the last one couldn't be
+    /// built and this one can, the hub also starts what it couldn't then.
+    pub fn refresh_context(&self) -> Result<Context, String> {
+        let was_broken = self.context.lock().unwrap().is_err();
+        let context = self.reload_context();
+        if was_broken && context.is_ok() {
+            self.send(HubCommand::ReloadSettings);
+        }
         context
     }
 
@@ -656,15 +680,17 @@ impl Worker {
     /// Rereads the app settings and starts and stops auto-backup to match.
     fn apply_settings(&mut self, ctx: Result<Context, String>) {
         self.last_running_check = None;
-        let path = ctx
-            .as_ref()
-            .ok()
-            .and_then(|ctx| app_config::config_path(ctx.settings()).ok());
-        let (settings, error) = app_config::load_app_settings(path.as_deref());
-        if let Some(error) = error {
-            self.hub.log(LogLevel::Error, format!("settings: {error}"));
+        let (read, error) = app_config::load_app_settings(self.hub.config_path.as_deref());
+        match error {
+            None => *self.hub.settings.lock().unwrap() = read,
+            // The app goes on with the settings it has. If there is no
+            // context either, that is the same error, logged below.
+            Some(error) if ctx.is_ok() => {
+                self.hub.log(LogLevel::Error, format!("settings: {error}"));
+            }
+            Some(_) => {}
         }
-        *self.hub.settings.lock().unwrap() = settings.clone();
+        let settings = self.settings();
 
         let wanted = settings.auto_backup.clone();
         let stale = self
@@ -1308,6 +1334,45 @@ mod tests {
                 &other_dir.join("DS30001.sl2"),
             );
             assert_eq!(kept[0].steam_id64.as_deref(), Some(other));
+        }
+
+        #[test]
+        fn a_broken_config_keeps_the_settings_and_auto_backup() {
+            const APP: &str = "[app]\nhotkeys_enabled = false\nauto_backup = [\"ds3\"]\n";
+            let fixture = Arc::new(Fixture::ds3());
+            let loader: ContextLoader = {
+                let fixture = fixture.clone();
+                Box::new(move || {
+                    Context::load_with(Default::default(), &fixture.environment())?;
+                    Ok(fixture.ctx())
+                })
+            };
+            fixture.write_config(APP);
+            let (hub, inbox) = Hub::new(AppSettings::default(), loader);
+            let mut worker = Worker::new(hub.clone());
+            worker.handle(HubCommand::ReloadSettings);
+            assert!(worker.autos.contains_key("ds3"));
+
+            let bad_value = format!("{APP}sounds = false\n[retention]\nquick = \"ten\"\n");
+            for config in [bad_value.as_str(), "[app\n"] {
+                fixture.write_config(config);
+                worker.handle(HubCommand::ReloadSettings);
+                assert!(hub.context().is_err());
+                let settings = worker.settings();
+                assert!(!settings.hotkeys_enabled, "{config}");
+                assert!(!settings.sounds, "{config}");
+                assert!(worker.autos.contains_key("ds3"), "{config}");
+            }
+
+            // As after starting the app with that file.
+            worker.autos.clear();
+            fixture.write_config(APP);
+            assert!(inbox.try_recv().is_err());
+            hub.refresh_context().unwrap();
+            worker.handle(inbox.try_recv().unwrap());
+            assert!(worker.autos.contains_key("ds3"));
+            hub.refresh_context().unwrap();
+            assert!(inbox.try_recv().is_err(), "nothing to recover from");
         }
 
         #[test]

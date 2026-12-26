@@ -351,8 +351,8 @@ fn run(job: Job, hub: &Hub) -> Done {
     // A refresh rebuilds the context, so newly installed games appear.
     // Characters must come from (and go to) the account just picked.
     let ctx = match job {
-        Job::Refresh
-        | Job::Characters {
+        Job::Refresh => hub.refresh_context(),
+        Job::Characters {
             account_changed: true,
             ..
         } => hub.reload_context(),
@@ -718,7 +718,7 @@ mod tests {
                 Ok(fixture.ctx())
             })
         };
-        let hub = Hub::start(Default::default(), Ok(fixture.ctx()), loader);
+        let hub = Hub::start(Default::default(), None, Ok(fixture.ctx()), loader);
         let slugs = |done: Done| {
             let Done::Refresh(Ok((games, _))) = done else {
                 panic!("expected detected games");

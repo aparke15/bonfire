@@ -8,6 +8,8 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 - The desktop app uses less CPU in the tray: with its window closed it checks which games are running every 10 seconds instead of every 2. Hotkeys and quick actions still check at the moment you use them, and auto-backup checks as before. The warning that a game started as administrator hides hotkeys can come up to 10 seconds after it starts.
 
 ### Fixed
+- Pressing a key that is already a hotkey while **Settings → Practice & hotkeys** waits for a new one records it. Pressing **F9** there to swap the keys quickloaded instead, replacing the live save. Hotkeys now rest until the key is chosen and let go.
+- On KDE, GNOME and Hyprland under Wayland, turning hotkeys off or clearing the quitout key takes effect at once. The desktop's shortcuts kept working until Bonfire was restarted.
 - A restore, quickload or character copy never deletes the safety snapshot it has just taken. With the clock behind the safety snapshots already kept (after a dead CMOS battery, for example), retention took the new one for the oldest and removed it, so the replaced save was lost. Retention also spares the snapshot being restored or copied from, so it is still there if writing the save fails.
 - Restoring before the game has made its save folder, as on a new PC, goes to the snapshot's own Steam account. It used to write into a folder literally named `{steamId64Hex}` and report success. If the snapshot has no account recorded, the restore is refused.
 - With two Steam accounts' saves and none picked, the game's header, **Open save folder** and **Copy save path** use the folder that backups read.

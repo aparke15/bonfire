@@ -381,10 +381,7 @@ impl SaveUiApp {
             })
             .inner;
         let response = edit.response.response.clone();
-        let response = match &rename {
-            State::Disabled(reason) => response.on_disabled_hover_text(*reason),
-            _ => response.on_hover_text("Click to rename"),
-        };
+        explain(response.clone(), &rename, "Click to rename");
         // Rename from the snapshot menu: the label, selected.
         if std::mem::take(&mut self.focus_label) && rename == State::Enabled {
             response.request_focus();

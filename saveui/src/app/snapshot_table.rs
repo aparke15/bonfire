@@ -1370,15 +1370,7 @@ impl TableCore<'_> {
         let primary = self.selected == Some(snapshot.id.as_str());
         let selected = primary || multi.iter().any(|selected| selected.id == snapshot.id);
 
-        let label = snapshot
-            .label
-            .as_deref()
-            .map(str::trim)
-            .filter(|label| !label.is_empty())
-            .map(str::to_owned);
         let kind = kind_name(snapshot);
-        let folder = snapshot.folder.clone();
-        let location = clean_location(snapshot).map(str::to_owned);
         let when = at.map_or_else(
             || absolute_when(snapshot),
             |at| when_label(at, now, under_separator),
@@ -1436,6 +1428,10 @@ impl TableCore<'_> {
             .hover_pos()
             .filter(|pointer| !(show_more && more_rect.contains(*pointer)));
         let created_under_separator = under_separator && self.sort.column == Column::When;
+        let optional = |text: Option<&str>| {
+            let text = text.unwrap_or_default().to_owned();
+            (text.clone(), Some(text), tokens.body)
+        };
         for &(column, x) in &layout.cells {
             let cell = Rect::from_x_y_ranges(x, rect.y_range());
             if column == Column::Label {
@@ -1445,8 +1441,8 @@ impl TableCore<'_> {
                 }
             }
             let (text, full, color) = match column {
-                Column::Label => match &label {
-                    Some(label) => (label.clone(), Some(label.clone()), tokens.ink),
+                Column::Label => match clean_label(snapshot) {
+                    Some(label) => (label.to_owned(), Some(label.to_owned()), tokens.ink),
                     None => (
                         unlabelled_title(snapshot, at, now, created_under_separator),
                         None,
@@ -1454,14 +1450,8 @@ impl TableCore<'_> {
                     ),
                 },
                 Column::Kind => (kind.to_owned(), None, tokens.body),
-                Column::Folder => match &folder {
-                    Some(folder) => (folder.clone(), Some(folder.clone()), tokens.body),
-                    None => (String::new(), None, tokens.dim),
-                },
-                Column::Location => match &location {
-                    Some(location) => (location.clone(), Some(location.clone()), tokens.body),
-                    None => (String::new(), None, tokens.dim),
-                },
+                Column::Folder => optional(snapshot.folder.as_deref()),
+                Column::Location => optional(clean_location(snapshot)),
                 // Absolute on hover, always.
                 Column::When => (when.clone(), Some(absolute_when(snapshot)), tokens.body),
                 Column::Attempts => (attempts_label(snapshot.attempts), None, tokens.dim),

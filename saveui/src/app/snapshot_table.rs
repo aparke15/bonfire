@@ -21,7 +21,7 @@ use super::{
     format::{kind_name, kind_title, when as absolute_when},
     selection::InlineRename,
     snapshot_list::SnapshotList,
-    snapshot_menu::{self, MenuContext, MenuTarget, move_menu, snapshot_menu},
+    snapshot_menu::{self, MenuContext, MenuTarget, is_complete, move_menu, snapshot_menu},
     snapshots::SnapshotAction,
 };
 use crate::{
@@ -431,11 +431,6 @@ impl QuickSlotState<'_> {
             Marker::Available
         }
     }
-}
-
-/// A snapshot that can be restored and be the quick slot.
-fn is_complete(snapshot: &SnapshotSummary) -> bool {
-    snapshot.kind.is_some() && snapshot.warnings.is_empty()
 }
 
 /// The quick slot change the window asked for and the core hasn't answered:

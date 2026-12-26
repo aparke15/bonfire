@@ -82,7 +82,8 @@ impl MenuTarget<'_> {
     }
 }
 
-fn is_complete(snapshot: &SnapshotSummary) -> bool {
+/// A snapshot that can be restored and be the quick slot.
+pub(super) fn is_complete(snapshot: &SnapshotSummary) -> bool {
     snapshot.kind.is_some() && snapshot.warnings.is_empty()
 }
 

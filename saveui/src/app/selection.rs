@@ -381,20 +381,6 @@ fn is_reserved(
     })
 }
 
-/// Whether the quick slot can step `older` (or newer) among the quicksaves,
-/// as the checkpoint card's stepper decides.
-pub(super) fn can_step_quick_slot(
-    current: Option<&str>,
-    quicksave_ids: &[&str],
-    older: bool,
-) -> bool {
-    current.is_some_and(|current| {
-        quicksave_ids
-            .iter()
-            .any(|id| if older { *id < current } else { *id > current })
-    })
-}
-
 /// A label being edited in its table cell. Enter or clicking elsewhere saves
 /// it, Esc cancels, and an empty label clears it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -780,15 +766,6 @@ mod tests {
         );
         assert!(taken.is_empty(), "a held Del deletes once");
         assert_eq!(left, 0, "but the repeat is still taken");
-    }
-
-    #[test]
-    fn quick_slot_steps_only_where_quicksaves_exist() {
-        let ids = ["ds3/20260101T000000.000Z", "ds3/20260102T000000.000Z"];
-        assert!(can_step_quick_slot(Some(ids[1]), &ids, true));
-        assert!(!can_step_quick_slot(Some(ids[1]), &ids, false));
-        assert!(can_step_quick_slot(Some(ids[0]), &ids, false));
-        assert!(!can_step_quick_slot(None, &ids, true));
     }
 
     #[test]

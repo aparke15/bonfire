@@ -239,7 +239,11 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
     }
 }
 
-fn build_stepper(current_id: &str, quicksaves: &[SnapshotSummary], busy: bool) -> Stepper {
+pub(super) fn build_stepper(
+    current_id: &str,
+    quicksaves: &[SnapshotSummary],
+    busy: bool,
+) -> Stepper {
     let older_count = quicksaves
         .iter()
         .filter(|q| q.id.as_str() < current_id)

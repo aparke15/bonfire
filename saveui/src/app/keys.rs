@@ -3,10 +3,8 @@
 
 use super::{
     FolderView, GameTab, SaveUiApp, View,
-    selection::{
-        InlineRename, KeyCommand, Scope, can_step_quick_slot, navigate, next_after_removal,
-        take_commands,
-    },
+    checkpoint_card::build_stepper,
+    selection::{InlineRename, KeyCommand, Scope, navigate, next_after_removal, take_commands},
     snapshot_menu::{self, Item, MenuContext, MenuTarget, State},
     snapshot_table::{ROW_HEIGHT, TableEvent},
     snapshots::SnapshotAction,
@@ -62,19 +60,18 @@ impl SaveUiApp {
         let (Some(game), Some(quick)) = (self.selected_game.clone(), self.quick.as_ref()) else {
             return;
         };
-        let ids: Vec<&str> = quick
-            .quicksaves
-            .iter()
-            .map(|snapshot| snapshot.id.as_str())
-            .collect();
-        if !can_step_quick_slot(quick.current.as_deref(), &ids, older) {
+        let Some(current) = quick.current.as_deref() else {
+            return;
+        };
+        let stepper = build_stepper(current, &quick.quicksaves, false);
+        let (can_step, selection) = if older {
+            (stepper.can_older, QuickSelection::Older)
+        } else {
+            (stepper.can_newer, QuickSelection::Newer)
+        };
+        if !can_step {
             return;
         }
-        let selection = if older {
-            QuickSelection::Older
-        } else {
-            QuickSelection::Newer
-        };
         if self.quick_change.start(&game, selection.clone()) {
             self.jobs.spawn(Job::SelectQuick { game, selection });
         }

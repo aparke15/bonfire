@@ -733,8 +733,7 @@ impl Worker {
         }
     }
 
-    fn drain_auto_events(&mut self) {
-        let mut stopped = Vec::new();
+    fn drain_auto_events(&self) {
         for (game, auto) in &self.autos {
             while let Ok(event) = auto.events.try_recv() {
                 match event {
@@ -764,16 +763,12 @@ impl Worker {
                         self.hub
                             .log(LogLevel::Warning, format!("{game}: auto-backup: {message}"));
                     }
-                    AutoBackupEvent::Stopped => stopped.push(game.clone()),
                     AutoBackupEvent::SaveChanged
                     | AutoBackupEvent::GameStarted
-                    | AutoBackupEvent::GameExited => {}
+                    | AutoBackupEvent::GameExited
+                    | AutoBackupEvent::Stopped => {}
                 }
             }
-        }
-        for game in stopped {
-            self.autos.remove(&game);
-            self.failed_autos.insert(game, Instant::now());
         }
     }
 }

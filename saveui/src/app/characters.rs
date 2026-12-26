@@ -234,16 +234,11 @@ impl SaveUiApp {
                     ui.label(RichText::new(&result.file).weak());
                     for slot in &result.slots {
                         let text = if slot.active {
-                            format!("{}. {}", slot.slot, slot.label())
+                            RichText::new(format!("{}. {}", slot.slot, slot.label()))
                         } else {
-                            format!("{}. empty", slot.slot)
+                            RichText::new(format!("{}. empty", slot.slot)).weak()
                         };
-                        let rich = if slot.active {
-                            RichText::new(text)
-                        } else {
-                            RichText::new(text).weak()
-                        };
-                        if ui.selectable_label(to == Some(slot.slot), rich).clicked() {
+                        if ui.selectable_label(to == Some(slot.slot), text).clicked() {
                             to = Some(slot.slot);
                         }
                     }

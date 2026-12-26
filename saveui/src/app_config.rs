@@ -513,7 +513,7 @@ mod tests {
     #[test]
     fn reads_app_section() {
         let (_dir, path) = temp_config(
-            "[app]\nquicksave_key = \"Ctrl+F5\"\nnotifications = false\nauto_backup = [\"elden-ring\"]\nactive_game = \"ds3\"\n",
+            "[app]\nquicksave_key = \"Ctrl+F5\"\nnotifications = false\nauto_backup = [\"elden-ring\"]\nactive_game = \"ds3\"\nshow_game_art = false\n",
         );
         let settings = app_settings(&ConfigDocument::load(&path).unwrap());
         assert_eq!(settings.quicksave_key, "Ctrl+F5");
@@ -521,6 +521,8 @@ mod tests {
         assert!(!settings.notifications);
         assert_eq!(settings.auto_backup, ["elden-ring"]);
         assert_eq!(settings.active_game.as_deref(), Some("ds3"));
+        assert!(!settings.show_game_art);
+        assert!(settings.show_attempt_count);
     }
 
     #[test]
@@ -531,6 +533,11 @@ mod tests {
         settings.sounds = false;
         settings.auto_backup = vec!["ds3".into()];
         settings.active_game = Some("ds3".into());
+        assert!(!settings.quickload_hint_dismissed);
+        assert!(settings.show_game_art);
+        settings.quickload_hint_dismissed = true;
+        settings.show_game_art = false;
+        settings.show_attempt_count = false;
         set_app_settings(&mut doc, &settings).unwrap();
         doc.save().unwrap();
 
@@ -814,51 +821,6 @@ mod tests {
                 .to_string()
                 .contains("different keys")
         );
-    }
-
-    #[test]
-    fn quickload_hint_dismissed_round_trips() {
-        let (_dir, path) = temp_config("");
-        let mut doc = ConfigDocument::load(&path).unwrap();
-        let mut settings = app_settings(&doc);
-        assert!(!settings.quickload_hint_dismissed);
-
-        settings.quickload_hint_dismissed = true;
-        set_app_settings(&mut doc, &settings).unwrap();
-        doc.save().unwrap();
-
-        let reloaded = app_settings(&ConfigDocument::load(&path).unwrap());
-        assert!(reloaded.quickload_hint_dismissed);
-    }
-
-    #[test]
-    fn show_game_art_defaults_on_and_round_trips() {
-        let (_dir, path) = temp_config("");
-        let mut doc = ConfigDocument::load(&path).unwrap();
-        let mut settings = app_settings(&doc);
-        assert!(settings.show_game_art);
-
-        settings.show_game_art = false;
-        set_app_settings(&mut doc, &settings).unwrap();
-        doc.save().unwrap();
-
-        let reloaded = app_settings(&ConfigDocument::load(&path).unwrap());
-        assert!(!reloaded.show_game_art);
-    }
-
-    #[test]
-    fn show_attempt_count_defaults_on_and_round_trips() {
-        let (_dir, path) = temp_config("");
-        let mut doc = ConfigDocument::load(&path).unwrap();
-        let mut settings = app_settings(&doc);
-        assert!(settings.show_attempt_count);
-
-        settings.show_attempt_count = false;
-        set_app_settings(&mut doc, &settings).unwrap();
-        doc.save().unwrap();
-
-        let reloaded = app_settings(&ConfigDocument::load(&path).unwrap());
-        assert!(!reloaded.show_attempt_count);
     }
 
     #[test]

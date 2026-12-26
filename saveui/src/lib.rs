@@ -234,18 +234,15 @@ fn open_window(
     first: bool,
     fresh_context: bool,
 ) -> anyhow::Result<()> {
-    let (rgba, width, height) = tray::icon_rgba(128);
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/icon-128.png"))
+        .expect("the window icon is a valid PNG");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(format!("{APP_NAME} - {APP_SUBTITLE}"))
             .with_app_id(APP_ID)
             .with_inner_size([1120.0, 760.0])
             .with_min_inner_size([760.0, 480.0])
-            .with_icon(egui::IconData {
-                rgba,
-                width,
-                height,
-            })
+            .with_icon(icon)
             .with_visible(visible),
         ..Default::default()
     };

@@ -359,7 +359,7 @@ To cut a release:
 
 The Windows builds are not code-signed; the user guide explains the SmartScreen prompt.
 
-The app icon is the Sunlight emblem from Dark Souls, in `saveui/assets/icon/icon.svg`; `scripts/render-icon.sh` (needs `rsvg-convert` and ImageMagick) renders the committed PNG, ICO and raw RGBA files from it.
+The app icon is the Sunlight emblem from Dark Souls, in `saveui/assets/icon/icon.svg`; `scripts/render-icon.sh` (needs `rsvg-convert` and ImageMagick) renders the committed PNG and ICO files from it.
 
 ## Windows Manual Testing
 

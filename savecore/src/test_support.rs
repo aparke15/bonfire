@@ -53,14 +53,6 @@ pub fn temp_dir() -> TestDir {
     TestDir { _dir: dir, path }
 }
 
-pub struct FakeProcesses(pub Vec<ProcessInfo>);
-
-impl ProcessProvider for FakeProcesses {
-    fn running_processes(&self) -> anyhow::Result<Vec<ProcessInfo>> {
-        Ok(self.0.clone())
-    }
-}
-
 /// A process table the test can change while something polls it.
 #[derive(Clone, Default)]
 pub struct SharedProcesses(Arc<Mutex<Vec<ProcessInfo>>>);
@@ -298,11 +290,11 @@ impl Fixture {
     }
 
     pub fn ctx(&self) -> Context {
-        self.ctx_with(FakeProcesses(Vec::new()))
+        self.ctx_with(SharedProcesses::default())
     }
 
     pub fn ctx_running(&self, exe: &str) -> Context {
-        self.ctx_with(FakeProcesses(vec![process_named(exe)]))
+        self.ctx_with(SharedProcesses::running(exe))
     }
 
     /// A manual snapshot of `game`'s live save.

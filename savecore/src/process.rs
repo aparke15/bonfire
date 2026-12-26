@@ -611,7 +611,7 @@ mod tests {
             manifest(&["DarkSoulsIII.exe"]),
             crate::test_support::manifest("other"),
         ];
-        let provider = crate::test_support::FakeProcesses(vec![named(1, "DarkSoulsIII.exe")]);
+        let provider = crate::test_support::SharedProcesses::running("DarkSoulsIII.exe");
 
         let result = check_game_activity(&manifests, Some("ds3"), &provider).unwrap();
 

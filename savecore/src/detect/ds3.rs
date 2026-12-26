@@ -98,19 +98,15 @@ pub(crate) mod fake {
         account_save(ME, characters)
     }
 
-    /// A save of account `steam_id64` with `characters`, encrypted with
-    /// [`key`].
-    pub fn account_save(steam_id64: u64, characters: &[Character]) -> Vec<u8> {
-        build(steam_id64, characters, &key())
-    }
-
-    /// A save holding just what [`super::SAVE`] reads, each entry with its
+    /// A save of account `steam_id64` with `characters`, holding just what
+    /// [`super::SAVE`] reads, encrypted with [`key`], each entry with its
     /// own IV. The offsets are written out rather than taken from
     /// [`LAYOUT`](super::LAYOUT), so the tests check the layout too: they're
     /// the ones read from real saves (see the module docs). A character's
     /// slot data is its play time, then the ID at [`ID_IN_SLOT`], so copies
     /// can be told apart.
-    fn build(steam_id64: u64, characters: &[Character], key: &[u8; 16]) -> Vec<u8> {
+    pub fn account_save(steam_id64: u64, characters: &[Character]) -> Vec<u8> {
+        let key = key();
         let mut slots = vec![slot_data(0, 0); 10];
         let mut menu = vec![0u8; 4 + 0x6_0000];
         let mut put = |at: usize, value: &[u8]| menu[at..at + value.len()].copy_from_slice(value);
@@ -138,7 +134,7 @@ pub(crate) mod fake {
             .iter()
             .chain([&menu, &last])
             .enumerate()
-            .map(|(index, data)| sl2::seal(data, key, &[index as u8 + 1; 16]))
+            .map(|(index, data)| sl2::seal(data, &key, &[index as u8 + 1; 16]))
             .collect();
         sl2::fake::container(&entries.iter().map(Vec::as_slice).collect::<Vec<_>>())
     }

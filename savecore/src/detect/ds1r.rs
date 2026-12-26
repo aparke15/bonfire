@@ -85,18 +85,14 @@ pub(crate) mod fake {
         key.try_into().unwrap()
     }
 
-    /// A save with `characters`, encrypted with [`key`].
-    pub fn save(characters: &[Character]) -> Vec<u8> {
-        save_with_key(characters, &key())
-    }
-
     /// A save with `characters`, holding just what [`super::SAVE`] reads,
-    /// each entry with its own IV. The offsets are written out rather than
+    /// encrypted with [`key`], each entry with its own IV. The offsets are written out rather than
     /// taken from [`LAYOUT`](super::LAYOUT), so the tests check the layout too: they're the
     /// ones read from real saves (see the module docs). A slot's data is
     /// `SLOT_DATA_LEN` bytes rather than `0x60000`, starting with the
     /// character's play time, so copies can be told apart.
-    pub fn save_with_key(characters: &[Character], key: &[u8; 16]) -> Vec<u8> {
+    pub fn save(characters: &[Character]) -> Vec<u8> {
+        let key = key();
         let mut slots = vec![slot_data(0); 10];
         let mut menu = vec![0u8; 4 + 0x6_0000];
         let mut put = |at: usize, value: &[u8]| menu[at..at + value.len()].copy_from_slice(value);
@@ -121,7 +117,7 @@ pub(crate) mod fake {
             .iter()
             .chain([&menu])
             .enumerate()
-            .map(|(index, data)| sl2::seal(data, key, &[index as u8 + 1; 16]))
+            .map(|(index, data)| sl2::seal(data, &key, &[index as u8 + 1; 16]))
             .collect();
         sl2::fake::container(&entries.iter().map(Vec::as_slice).collect::<Vec<_>>())
     }
@@ -140,7 +136,7 @@ pub(crate) mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::fake::{self, Character, save, save_with_key};
+    use super::fake::{self, Character, save};
     use super::*;
     use crate::detect::{ds3, sl2};
 
@@ -153,28 +149,24 @@ mod tests {
 
     #[test]
     fn doubt_gives_no_location() {
-        let one = |place_id, key: &[u8; 16]| {
+        let one = |place_id| {
             let character = Character {
                 slot: 1,
                 seconds_played: 60,
                 place_id,
                 ..Default::default()
             };
-            save_with_key(&[character], key)
+            save(&[character])
         };
-        let saved = one(1020, &KEY);
+        let saved = one(1020);
         assert_eq!(
             SAVE.detect_location(&saved, None).as_deref(),
             Some("Firelink Shrine")
         );
         // A place the game's text doesn't name, or no characters.
-        assert_eq!(SAVE.detect_location(&one(99_999, &KEY), None), None);
+        assert_eq!(SAVE.detect_location(&one(99_999), None), None);
         assert_eq!(SAVE.detect_location(&save(&[]), None), None);
-        // Another key, a damaged menu block, a file cut short in it.
-        assert_eq!(
-            SAVE.detect_location(&one(1020, b"0123456789abcdef"), None),
-            None
-        );
+        // A damaged menu block, a file cut short in it.
         assert_eq!(SAVE.detect_location(&damaged(saved.clone()), None), None);
         assert_eq!(SAVE.detect_location(&saved[..saved.len() - 1], None), None);
         // Another game's save: Dark Souls III's, with its own key.

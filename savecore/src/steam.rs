@@ -69,9 +69,7 @@ pub fn discover(roots: &[Utf8PathBuf], appids: &HashSet<u32>) -> anyhow::Result<
             continue;
         }
 
-        if !found_roots.contains(root) {
-            found_roots.push(root.clone());
-        }
+        found_roots.push(root.clone());
         libraries.push(root.join("steamapps"));
 
         let txt = fs::read_to_string(&libvdf)?;

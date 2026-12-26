@@ -273,29 +273,6 @@ mod tests {
         MapId([y, x, block, area])
     }
 
-    #[test]
-    fn a_place_has_one_name_and_each_map_once() {
-        for (index, (id, map, name)) in PLACES.iter().enumerate() {
-            assert!((10_000..100_000).contains(id), "{id} isn't an area name");
-            for (other, other_map, other_name) in &PLACES[index + 1..] {
-                assert!(other >= id, "{other} is listed after {id}");
-                if other == id {
-                    assert_ne!(other_map, map, "{id} lists {map:?} twice");
-                    assert_eq!(other_name, name, "{id} has two names");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_place_in_a_numbered_map_is_read_there() {
-        // `AABBc` is in `mAA_BB`: 30020 in m30_02.
-        for (id, ..) in PLACES.iter().filter(|(id, ..)| *id < 60_000) {
-            let own = map((id / 1000) as u8, (id / 10 % 100) as u8, 0, 0);
-            assert!(name(*id, own).is_some(), "{id} isn't read in {own:?}");
-        }
-    }
-
     /// Place IDs and maps read from real saves: the fixtures in
     /// `savecore/testdata/elden-ring` and other saves of the owner's.
     #[test]

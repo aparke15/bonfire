@@ -17,7 +17,7 @@ fn detect_json_outputs_typed_result() {
     let json = fixture.json(&["detect"]);
 
     assert_eq!(json["games"][0]["slug"], "ds3");
-    assert!(json["games"][0]["save_candidates"].is_array());
+    assert_eq!(json["games"][0]["save_candidates"][0]["exists"], true);
 }
 
 #[test]

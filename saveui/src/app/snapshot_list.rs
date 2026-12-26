@@ -62,15 +62,6 @@ impl Deref for SnapshotList {
     }
 }
 
-impl<'a> IntoIterator for &'a SnapshotList {
-    type Item = &'a SnapshotSummary;
-    type IntoIter = std::slice::Iter<'a, SnapshotSummary>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.snapshots.iter()
-    }
-}
-
 impl SnapshotList {
     /// Changes whenever the snapshots do. Two lists with the same generation
     /// hold the same snapshots.

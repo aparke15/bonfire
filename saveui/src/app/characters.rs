@@ -172,7 +172,7 @@ impl SaveUiApp {
                 .selected_text(selected_source)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut source, None, LIVE_SOURCE);
-                    for snapshot in &self.snapshots {
+                    for snapshot in self.snapshots.iter() {
                         let id = Some(snapshot.id.clone());
                         ui.selectable_value(&mut source, id, snapshot_name(snapshot));
                     }

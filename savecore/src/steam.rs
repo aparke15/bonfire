@@ -35,14 +35,6 @@ pub struct HeroArt {
     pub blur: Option<Utf8PathBuf>,
 }
 
-impl SteamInstall {
-    /// Finds locally cached Steam library hero art for `appid` across this
-    /// installation's Steam roots. See [`find_hero_art`] for the lookup order.
-    pub fn find_hero_art(&self, appid: u32, steam_id64: Option<&str>) -> Option<HeroArt> {
-        find_hero_art(&self.roots, appid, steam_id64)
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct SteamApp {
     pub appid: u32,
@@ -551,27 +543,27 @@ mod tests {
 
     #[test]
     fn finds_flat_librarycache_hero_and_blur() {
-        let root = fake_steam_root();
+        let root = temp_dir();
+        let roots = [root.to_path_buf()];
         let hero = root.join("appcache/librarycache/1245620/library_hero.jpg");
         let blur = root.join("appcache/librarycache/1245620/library_hero_blur.jpg");
         write_jpeg_header(&hero, 1920, 620);
         write_jpeg_header(&blur, 192, 62);
 
-        let install = discover(&[root.to_path_buf()], &HashSet::new()).unwrap();
-        let found = install.find_hero_art(1245620, None).unwrap();
+        let found = find_hero_art(&roots, 1245620, None).unwrap();
         assert_eq!(found.hero, hero);
         assert_eq!(found.blur, Some(blur));
     }
 
     #[test]
     fn finds_hashed_subfolder_hero_one_level_deep_only() {
-        let root = fake_steam_root();
+        let root = temp_dir();
+        let roots = [root.to_path_buf()];
         // Too deep (two subfolders): must be ignored.
         let too_deep = root.join("appcache/librarycache/2622380/a1b2c3/nested/library_hero.jpg");
         write_jpeg_header(&too_deep, 1920, 620);
 
-        let install = discover(&[root.to_path_buf()], &HashSet::new()).unwrap();
-        assert_eq!(install.find_hero_art(2622380, None), None);
+        assert_eq!(find_hero_art(&roots, 2622380, None), None);
 
         // One subfolder deep (hashed layout like Nightreign): found.
         let hashed = root.join("appcache/librarycache/2622380/d3fec208/library_hero.jpg");
@@ -579,14 +571,15 @@ mod tests {
         write_jpeg_header(&hashed, 1920, 620);
         write_jpeg_header(&blur, 192, 62);
 
-        let found = install.find_hero_art(2622380, None).unwrap();
+        let found = find_hero_art(&roots, 2622380, None).unwrap();
         assert_eq!(found.hero, hashed);
         assert_eq!(found.blur, Some(blur));
     }
 
     #[test]
     fn custom_grid_art_wins_over_librarycache_and_png_wins_over_jpg() {
-        let root = fake_steam_root();
+        let root = temp_dir();
+        let roots = [root.to_path_buf()];
         // SteamID64 = 76561198000000000 => account id = 39734272.
         let steam_id64 = "76561198000000000";
         let account_id = 39_734_272u32;
@@ -597,25 +590,25 @@ mod tests {
         let custom_jpg = root.join(format!("userdata/{account_id}/config/grid/374320_hero.jpg"));
         write_jpeg_header(&custom_jpg, 1920, 620);
 
-        let install = discover(&[root.to_path_buf()], &HashSet::new()).unwrap();
         // Without a Steam ID, flat librarycache wins.
-        assert_eq!(install.find_hero_art(374320, None).unwrap().hero, flat);
+        assert_eq!(find_hero_art(&roots, 374320, None).unwrap().hero, flat);
         // With the Steam ID, custom grid jpg beats flat librarycache.
-        let found = install.find_hero_art(374320, Some(steam_id64)).unwrap();
+        let found = find_hero_art(&roots, 374320, Some(steam_id64)).unwrap();
         assert_eq!(found.hero, custom_jpg);
         assert_eq!(found.blur, None);
 
         // Custom grid png beats custom grid jpg.
         let custom_png = root.join(format!("userdata/{account_id}/config/grid/374320_hero.png"));
         write_png_header(&custom_png, 1920, 620);
-        let found = install.find_hero_art(374320, Some(steam_id64)).unwrap();
+        let found = find_hero_art(&roots, 374320, Some(steam_id64)).unwrap();
         assert_eq!(found.hero, custom_png);
         assert_eq!(found.blur, None);
     }
 
     #[test]
     fn returns_none_when_no_hero_cached() {
-        let root = fake_steam_root();
+        let root = temp_dir();
+        let roots = [root.to_path_buf()];
         // Only a header and icon exist, no library_hero.jpg (common in Steam).
         write_jpeg_header(
             &root.join("appcache/librarycache/1888160/header.jpg"),
@@ -628,14 +621,14 @@ mod tests {
             32,
         );
 
-        let install = discover(&[root.to_path_buf()], &HashSet::new()).unwrap();
-        assert_eq!(install.find_hero_art(1888160, None), None);
-        assert_eq!(install.find_hero_art(999999, None), None);
+        assert_eq!(find_hero_art(&roots, 1888160, None), None);
+        assert_eq!(find_hero_art(&roots, 999999, None), None);
     }
 
     #[test]
     fn ignores_hero_images_with_wrong_aspect_ratio_or_corrupt_header() {
-        let root = fake_steam_root();
+        let root = temp_dir();
+        let roots = [root.to_path_buf()];
 
         // Square image named library_hero.jpg (1:1).
         write_jpeg_header(
@@ -654,9 +647,8 @@ mod tests {
         fs::create_dir_all(corrupt.parent().unwrap()).unwrap();
         fs::write(&corrupt, b"not an image").unwrap();
 
-        let install = discover(&[root.to_path_buf()], &HashSet::new()).unwrap();
-        assert_eq!(install.find_hero_art(100, None), None);
-        assert_eq!(install.find_hero_art(200, Some("76561198000000000")), None);
-        assert_eq!(install.find_hero_art(300, None), None);
+        assert_eq!(find_hero_art(&roots, 100, None), None);
+        assert_eq!(find_hero_art(&roots, 200, Some("76561198000000000")), None);
+        assert_eq!(find_hero_art(&roots, 300, None), None);
     }
 }

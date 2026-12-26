@@ -8,17 +8,12 @@ use std::fs;
 /// it, then renamed over `path`. Readers see either the old file or the new
 /// one, never a mix. Creates missing parent directories.
 pub fn atomic_write(path: &Utf8Path, bytes: &[u8]) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_str().is_empty()) {
+    if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("failed to create {parent}"))?;
     }
-    let partial = partial_path(path);
+    let partial = Utf8PathBuf::from(format!("{path}.partial"));
     fs::write(&partial, bytes).with_context(|| format!("failed to write {partial}"))?;
     fs::rename(&partial, path).with_context(|| format!("failed to move {partial} into place"))
-}
-
-fn partial_path(path: &Utf8Path) -> Utf8PathBuf {
-    let name = path.file_name().unwrap_or_default();
-    path.with_file_name(format!("{name}.partial"))
 }
 
 #[cfg(test)]

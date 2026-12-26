@@ -1735,43 +1735,6 @@ mod tests {
     }
 
     #[test]
-    fn card_renders_cleanly_at_wide_and_narrow_widths_in_light_and_dark_themes() {
-        let models = preview_models(today());
-        for theme_id in ["ember", "paper"] {
-            let colors = theme::built_in(theme_id).unwrap().colors;
-            for scale in [1.0_f32, 1.5] {
-                for width in [440.0_f32, 760.0] {
-                    let ctx = egui::Context::default();
-                    theme::apply(&ctx, Some(&colors));
-                    ctx.set_pixels_per_point(scale);
-                    let input = egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 900.0))),
-                        ..Default::default()
-                    };
-                    let mut heights = Vec::new();
-                    for _ in 0..2 {
-                        heights.clear();
-                        let mut frame = ctx.run_ui(input.clone(), |ui| {
-                            egui::CentralPanel::default().show(ui, |ui| {
-                                for (_, model, flash) in &models {
-                                    let before = ui.cursor().top();
-                                    let _ = show(ui, model, *flash, None);
-                                    heights.push(ui.cursor().top() - before);
-                                }
-                            });
-                        });
-                        frame.textures_delta.clear();
-                    }
-                    assert!(
-                        heights.iter().all(|h| *h > 40.0 && *h < 260.0),
-                        "{theme_id} @ {scale}x width {width}: unexpected card heights {heights:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
     fn backdrop_scrim_preserves_text_contrast_in_every_built_in_theme() {
         for built_in in theme::BUILT_IN {
             let tokens = Tokens::derive(&built_in.colors);
@@ -1820,20 +1783,28 @@ mod tests {
     }
 
     #[test]
-    fn card_renders_cleanly_with_backdrop_in_light_and_dark_themes() {
+    fn card_renders_cleanly_at_every_width_scale_and_theme_with_and_without_backdrop() {
         let models = preview_models(today());
         let image = egui::ColorImage::filled([96, 31], Color32::from_rgb(180, 120, 60));
         for theme_id in ["ember", "paper", "cocoa", "wheat"] {
             let colors = theme::built_in(theme_id).unwrap().colors;
-            for width in [440.0_f32, 760.0] {
+            for (scale, width, art) in [
+                (1.0, 440.0, false),
+                (1.0, 760.0, false),
+                (1.5, 440.0, false),
+                (1.5, 760.0, false),
+                (1.0, 440.0, true),
+                (1.0, 760.0, true),
+            ] {
                 let ctx = egui::Context::default();
                 theme::apply(&ctx, Some(&colors));
+                ctx.set_pixels_per_point(scale);
                 let handle =
                     ctx.load_texture("test-hero", image.clone(), egui::TextureOptions::LINEAR);
-                let backdrop = CardBackdrop {
+                let backdrop = art.then(|| CardBackdrop {
                     texture_id: handle.id(),
                     size: handle.size_vec2(),
-                };
+                });
                 let input = egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 900.0))),
                     ..Default::default()
@@ -1845,7 +1816,7 @@ mod tests {
                         egui::CentralPanel::default().show(ui, |ui| {
                             for (_, model, flash) in &models {
                                 let before = ui.cursor().top();
-                                let _ = show(ui, model, *flash, Some(backdrop));
+                                let _ = show(ui, model, *flash, backdrop);
                                 heights.push(ui.cursor().top() - before);
                             }
                         });
@@ -1854,7 +1825,7 @@ mod tests {
                 }
                 assert!(
                     heights.iter().all(|h| *h > 40.0 && *h < 260.0),
-                    "{theme_id} width {width}: unexpected card heights {heights:?}"
+                    "{theme_id} @ {scale}x width {width}, art {art}: unexpected card heights {heights:?}"
                 );
             }
         }

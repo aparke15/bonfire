@@ -16,4 +16,4 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
 
 [dev-dependencies]
-tempfile = "3"
+savecore = { path = "../savecore", features = ["test-support"] }

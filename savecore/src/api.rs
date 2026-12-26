@@ -1366,15 +1366,6 @@ mod tests {
             .unwrap()
     }
 
-    fn kinds(fixture: &Fixture) -> Vec<SnapshotKind> {
-        list_snapshots(&fixture.ctx(), Some("ds3"), &SnapshotFilter::All)
-            .unwrap()
-            .snapshots
-            .iter()
-            .filter_map(|snapshot| snapshot.kind)
-            .collect()
-    }
-
     #[test]
     fn restoring_over_an_identical_save_takes_no_safety_snapshot() {
         let fixture = Fixture::ds3();
@@ -1389,7 +1380,7 @@ mod tests {
         let result = restore_game(&fixture.ctx(), &restore_request(&id), false).unwrap();
         assert!(result.safety_backup.is_none());
         assert_eq!(result.current_save_matches, Some(other));
-        assert_eq!(kinds(&fixture), [SnapshotKind::Quick, SnapshotKind::Manual]);
+        assert_eq!(fixture.kinds(), [SnapshotKind::Quick, SnapshotKind::Manual]);
     }
 
     #[test]
@@ -1414,7 +1405,7 @@ mod tests {
         assert_eq!(pruned.len(), 2);
         assert!(pruned.contains(&safety[0]), "{pruned:?}");
         assert_eq!(
-            kinds(&fixture),
+            fixture.kinds(),
             [
                 SnapshotKind::Safety,
                 SnapshotKind::Safety,
@@ -1447,7 +1438,7 @@ mod tests {
         // Pressing quickload again changes nothing and adds no snapshot.
         let again = quickload(&ctx, &QuickRequest::new("ds3")).unwrap();
         assert!(again.restore.safety_backup.is_none());
-        assert_eq!(kinds(&fixture), [SnapshotKind::Safety, SnapshotKind::Quick]);
+        assert_eq!(fixture.kinds(), [SnapshotKind::Safety, SnapshotKind::Quick]);
     }
 
     #[test]
@@ -1781,7 +1772,11 @@ mod tests {
     }
 
     fn ids_of(fixture: &Fixture) -> Vec<String> {
-        list_snapshots(&fixture.ctx(), Some("ds3"), &SnapshotFilter::All)
+        ids_matching(&fixture.ctx(), SnapshotFilter::All)
+    }
+
+    fn ids_matching(ctx: &Context, filter: SnapshotFilter) -> Vec<String> {
+        list_snapshots(ctx, Some("ds3"), &filter)
             .unwrap()
             .snapshots
             .into_iter()
@@ -1953,14 +1948,7 @@ mod tests {
         fs::write(fixture.save_file(), b"second").unwrap();
         let unfiled = backup(&fixture).snapshot_id.unwrap();
 
-        let ids = |filter: SnapshotFilter| {
-            list_snapshots(&ctx, Some("ds3"), &filter)
-                .unwrap()
-                .snapshots
-                .into_iter()
-                .map(|snapshot| snapshot.id)
-                .collect::<Vec<_>>()
-        };
+        let ids = |filter| ids_matching(&ctx, filter);
         assert_eq!(ids(SnapshotFilter::All), [unfiled.clone(), filed.clone()]);
         assert_eq!(ids(SnapshotFilter::Unfiled), [unfiled]);
         assert_eq!(ids(SnapshotFilter::Folder(" any% ".into())), [filed]);
@@ -2116,16 +2104,7 @@ mod tests {
 
         // Filtering by location cuts across folders and ignores case/spaces.
         move_snapshot(&ctx, &first, Some("Bosses")).unwrap();
-        let at_altus = list_snapshots(
-            &ctx,
-            Some("ds3"),
-            &SnapshotFilter::Location(" altus plateau ".into()),
-        )
-        .unwrap()
-        .snapshots
-        .into_iter()
-        .map(|s| s.id)
-        .collect::<Vec<_>>();
+        let at_altus = ids_matching(&ctx, SnapshotFilter::Location(" altus plateau ".into()));
         assert_eq!(at_altus, [third.clone(), first.clone()]);
 
         // Rename updates every matching snapshot in the game, including Trash.

@@ -4,12 +4,13 @@
 //! registry or Steam.
 
 use crate::{
-    GameIds, GameManifest, SaveLocations,
+    GameIds, GameManifest, SaveLocations, api,
     clock::Clock,
     config::{Environment, Os, SettingsOverrides},
     context::Context,
     process::{ProcessInfo, ProcessProvider},
-    snapshot::METADATA_FILE,
+    snapshot::{METADATA_FILE, SnapshotKind},
+    types::SnapshotFilter,
 };
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, Duration, Utc};
@@ -370,6 +371,16 @@ impl Fixture {
             .with_process_provider(processes)
             .with_clock(self.clock.clone())
             .with_stable_read(crate::stable::FAST)
+    }
+
+    /// The kinds of the Dark Souls III snapshots, newest first.
+    pub fn kinds(&self) -> Vec<SnapshotKind> {
+        api::list_snapshots(&self.ctx(), Some("ds3"), &SnapshotFilter::All)
+            .unwrap()
+            .snapshots
+            .iter()
+            .map(|snapshot| snapshot.kind.unwrap())
+            .collect()
     }
 
     /// Writes the config file the fixture's contexts load.

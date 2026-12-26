@@ -333,19 +333,6 @@ mod tests {
         }
     }
 
-    fn kinds(fixture: &Fixture) -> Vec<Option<SnapshotKind>> {
-        api::list_snapshots(
-            &fixture.ctx(),
-            Some("ds3"),
-            &crate::types::SnapshotFilter::All,
-        )
-        .unwrap()
-        .snapshots
-        .iter()
-        .map(|snapshot| snapshot.kind)
-        .collect()
-    }
-
     #[test]
     fn startup_backup_then_change_creates_one_auto_snapshot() {
         let fixture = Fixture::ds3();
@@ -390,7 +377,7 @@ mod tests {
         service.stop();
         let rest = events.iter().collect::<Vec<_>>();
         assert!(matches!(rest.last(), Some(AutoBackupEvent::Stopped)));
-        assert_eq!(kinds(&fixture), [Some(SnapshotKind::Auto); 2]);
+        assert_eq!(fixture.kinds(), [SnapshotKind::Auto; 2]);
     }
 
     #[test]
@@ -422,7 +409,7 @@ mod tests {
         fs::write(fixture.save_file(), b"fake save").unwrap();
         let result = wait_for(&events, backup_from(AutoTrigger::SaveChanged));
         assert!(result.snapshot.is_none());
-        assert_eq!(kinds(&fixture), [Some(SnapshotKind::Manual)]);
+        assert_eq!(fixture.kinds(), [SnapshotKind::Manual]);
     }
 
     #[test]
@@ -475,7 +462,7 @@ mod tests {
             pruned.extend(api::auto_backup(&ctx, &request).unwrap().pruned);
         }
         assert_eq!(pruned.len(), 2);
-        assert_eq!(kinds(&fixture), [Some(SnapshotKind::Auto); 2]);
+        assert_eq!(fixture.kinds(), [SnapshotKind::Auto; 2]);
     }
 
     #[test]

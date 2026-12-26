@@ -262,13 +262,10 @@ impl SnapshotFilter {
                 .folder
                 .as_deref()
                 .is_some_and(|folder| crate::folders::same_name(folder, name)),
-            Self::Location(name) => {
-                !name.trim().is_empty()
-                    && snapshot
-                        .location
-                        .as_deref()
-                        .is_some_and(|location| crate::locations::same_name(location, name))
-            }
+            Self::Location(name) => snapshot
+                .location
+                .as_deref()
+                .is_some_and(|location| crate::locations::same_name(location, name)),
         }
     }
 }

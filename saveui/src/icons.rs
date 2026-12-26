@@ -91,26 +91,22 @@ pub enum Tone {
     /// Glyphs on controls.
     #[default]
     Ink,
-    Body,
     /// Secondary glyphs.
     Dim,
     /// The quick slot marker.
     Accent,
     Good,
     Warn,
-    Bad,
 }
 
 impl Tone {
     pub fn color(self, tokens: &Tokens) -> Color32 {
         match self {
             Tone::Ink => tokens.ink,
-            Tone::Body => tokens.body,
             Tone::Dim => tokens.dim,
             Tone::Accent => tokens.accent,
             Tone::Good => tokens.good,
             Tone::Warn => tokens.warn,
-            Tone::Bad => tokens.bad,
         }
     }
 }
@@ -176,13 +172,6 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
 pub fn atom<'a>(icon: Icon) -> Atom<'a> {
     Atom::paint(Vec2::splat(SIZE), move |ui, args| {
         paint(ui.painter(), args.rect, icon, args.fallback_text_color);
-    })
-}
-
-/// [`atom`], in a theme token instead of the button's text color.
-pub fn atom_toned<'a>(icon: Icon, tone: Tone) -> Atom<'a> {
-    Atom::paint(Vec2::splat(SIZE), move |ui, args| {
-        paint_toned(ui, args.rect, icon, tone);
     })
 }
 

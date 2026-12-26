@@ -683,10 +683,15 @@ mod tests {
     use std::fs;
 
     fn backup(fixture: &Fixture) -> BackupResult {
+        backup_of(&fixture.ctx(), None)
+    }
+
+    fn backup_of(ctx: &Context, steam_id64: Option<&str>) -> BackupResult {
         backup_game(
-            &fixture.ctx(),
+            ctx,
             &BackupRequest {
                 game_slug: "ds3".into(),
+                steam_id64: steam_id64.map(str::to_string),
                 ..Default::default()
             },
         )
@@ -884,15 +889,7 @@ mod tests {
     fn restoring_into_another_account_warns_without_blocking() {
         let fixture = Fixture::ds3();
         let other = fixture.add_steam_account("76561198000000001", b"second live save");
-        let backup = backup_game(
-            &fixture.ctx(),
-            &BackupRequest {
-                game_slug: "ds3".into(),
-                steam_id64: Some(STEAM_ID.into()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let backup = backup_of(&fixture.ctx(), Some(STEAM_ID));
         let request = RestoreRequest {
             steam_id64: Some("76561198000000001".into()),
             ..restore_request(backup.snapshot_id.as_deref().unwrap())
@@ -976,15 +973,7 @@ mod tests {
     fn ambiguous_target_blocks_restore_without_writing() {
         let fixture = Fixture::ds3();
         let other = fixture.add_steam_account("76561198000000001", b"second live save");
-        let backup = backup_game(
-            &fixture.ctx(),
-            &BackupRequest {
-                game_slug: "ds3".into(),
-                steam_id64: Some(STEAM_ID.into()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let backup = backup_of(&fixture.ctx(), Some(STEAM_ID));
         let snapshot = backup.snapshot_id.unwrap();
 
         let plan = plan_restore(&fixture.ctx(), &restore_request(&snapshot)).unwrap();
@@ -1114,15 +1103,7 @@ mod tests {
         let (fixture, other) = two_accounts_configured_for_the_second();
         let ctx = fixture.ctx();
 
-        let backup = backup_game(
-            &ctx,
-            &BackupRequest {
-                game_slug: "ds3".into(),
-                steam_id64: Some(STEAM_ID.into()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let backup = backup_of(&ctx, Some(STEAM_ID));
         assert_eq!(source(&backup), fixture.save_dir);
 
         let auto = auto_backup(
@@ -1327,14 +1308,7 @@ mod tests {
     fn backup_is_allowed_while_the_game_runs() {
         let fixture = Fixture::ds3();
         let ctx = fixture.ctx_running("DarkSoulsIII.exe");
-        let backup = backup_game(
-            &ctx,
-            &BackupRequest {
-                game_slug: "ds3".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let backup = backup_of(&ctx, None);
         assert_eq!(backup.activity_warnings.len(), 1);
         assert!(backup.snapshot_id.is_some());
     }
@@ -1658,14 +1632,7 @@ mod tests {
         let fixture = Fixture::ds3();
         let other = fixture.add_steam_account("76561198000000001", b"second account");
         fs::write(fixture.save_file(), b"first account").unwrap();
-        quicksave(
-            &fixture.ctx(),
-            &QuickRequest {
-                steam_id64: Some(STEAM_ID.into()),
-                ..QuickRequest::new("ds3")
-            },
-        )
-        .unwrap();
+        quicksave_of(&fixture.ctx(), Some(STEAM_ID));
         fs::write(fixture.save_file(), b"changed").unwrap();
 
         quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();

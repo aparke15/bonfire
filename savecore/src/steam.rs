@@ -389,12 +389,8 @@ fn windows_registry_steam_roots() -> Vec<Utf8PathBuf> {
 fn parse_libraryfolders_paths(txt: &str) -> Vec<String> {
     txt.lines()
         .filter_map(|line| parse_kv_line(line).filter(|(k, _)| k == "path"))
-        .map(|(_, v)| normalize_steam_library_path(&v))
+        .map(|(_, v)| v.replace('\\', "/"))
         .collect()
-}
-
-fn normalize_steam_library_path(path: &str) -> String {
-    path.replace('\\', "/")
 }
 
 fn parse_vdf_value(txt: &str, key: &str) -> Option<String> {

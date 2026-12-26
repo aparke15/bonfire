@@ -10,7 +10,7 @@ use crate::{
     app_config::AppSettings,
     file_manager,
     hub::{HubCommand, LogLevel, QuickAction},
-    icons::{self, Icon, Tone},
+    icons::{self, Icon, IconButton, Tone},
     jobs::Job,
     theme,
 };
@@ -148,7 +148,7 @@ impl SaveUiApp {
             ) {
                 self.update_app_settings(|app| app.active_game = (!target).then(|| game.slug.clone()));
             }
-            let more = icons::icon_button(ui, Icon::More, "Game menu");
+            let more = ui.add(IconButton::new(Icon::More, "Game menu"));
             egui::Popup::menu(&more).show(|ui| {
                 self.game_menu(ui, &game.slug, save_dir, &accounts, &mut pick);
             });

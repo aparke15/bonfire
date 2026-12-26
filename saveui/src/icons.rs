@@ -227,11 +227,6 @@ impl Widget for IconButton {
     }
 }
 
-/// Short for `ui.add(IconButton::new(icon, label))`.
-pub fn icon_button(ui: &mut Ui, icon: Icon, label: impl Into<String>) -> Response {
-    ui.add(IconButton::new(icon, label))
-}
-
 /// Maps the design grid into a rect and draws on it.
 struct Pen<'a> {
     painter: &'a Painter,
@@ -600,7 +595,7 @@ mod tests {
     fn icon_buttons_have_a_label_and_a_tooltip() {
         let output = run(1.0, |ui| {
             ui.add(IconButton::new(Icon::FolderPlus, "New folder"));
-            icon_button(ui, Icon::Refresh, "Rescan");
+            ui.add(IconButton::new(Icon::Refresh, "Rescan"));
             ui.add_enabled(
                 false,
                 IconButton::new(Icon::Trash, "Delete").tooltip("Moves it to the trash."),

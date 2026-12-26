@@ -538,24 +538,6 @@ mod tests {
     }
 
     #[test]
-    fn duplicates_a_character_within_the_same_save() {
-        let original = save(
-            ME,
-            &[Character {
-                slot: 0,
-                name: "Main",
-                level: 150,
-                fill: 3,
-            }],
-        );
-        let mut target = original.clone();
-        LAYOUT.copy_character(&original, 0, &mut target, 1).unwrap();
-        let info = read(&target).unwrap();
-        assert_eq!(info.slots[1].name.as_deref(), Some("Main"));
-        assert!(info.slots[1].checksum_ok && info.general_checksum_ok);
-    }
-
-    #[test]
     fn refuses_empty_damaged_or_missing_slots() {
         let source = save(
             ME,

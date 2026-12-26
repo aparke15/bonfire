@@ -741,13 +741,20 @@ impl SaveUiApp {
         result: Outcome<Organized>,
     ) {
         let same_game = self.selected_game.as_deref() == Some(game);
+        let waited = same_game
+            && self
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.waits_for(action));
+        if waited && result.is_ok() {
+            self.dialog = None;
+        }
         let message = match result {
             Ok(Organized::Folder {
                 selected_folder,
                 message,
             }) => {
                 if same_game {
-                    self.dialog = None;
                     self.select_folder_view(
                         selected_folder.map_or(FolderView::All, FolderView::Folder),
                     );
@@ -760,14 +767,6 @@ impl SaveUiApp {
                 folder,
                 message,
             }) => {
-                if same_game
-                    && self
-                        .dialog
-                        .as_ref()
-                        .is_some_and(|dialog| dialog.waits_for(action))
-                {
-                    self.dialog = None;
-                }
                 let previous = self.toasts.take_pending_moves(&ids);
                 self.toasts
                     .push_undo(build_move_toast(game, previous, folder.as_deref()));
@@ -847,14 +846,6 @@ impl SaveUiApp {
                 previous,
                 message,
             }) => {
-                if same_game
-                    && self
-                        .dialog
-                        .as_ref()
-                        .is_some_and(|dialog| dialog.waits_for(action))
-                {
-                    self.dialog = None;
-                }
                 // Shown at once; the reload below confirms it.
                 if same_game {
                     for (id, location) in &changes {
@@ -887,20 +878,12 @@ impl SaveUiApp {
                 undo,
                 message,
             }) => {
-                if same_game {
-                    if self
-                        .dialog
-                        .as_ref()
-                        .is_some_and(|dialog| dialog.waits_for(action))
-                    {
-                        self.dialog = None;
-                    }
-                    // The view follows the location to its new name.
-                    if let FolderView::Location(shown) = &self.folder_view
-                        && locations::same_name(shown, &from)
-                    {
-                        self.folder_view = FolderView::Location(to.clone());
-                    }
+                // The view follows the location to its new name.
+                if same_game
+                    && let FolderView::Location(shown) = &self.folder_view
+                    && locations::same_name(shown, &from)
+                {
+                    self.folder_view = FolderView::Location(to.clone());
                 }
                 if undo {
                     self.toasts
@@ -912,14 +895,6 @@ impl SaveUiApp {
                 message
             }
             Ok(Organized::Snapshot(message)) => {
-                if same_game
-                    && self
-                        .dialog
-                        .as_ref()
-                        .is_some_and(|dialog| dialog.waits_for(action))
-                {
-                    self.dialog = None;
-                }
                 self.toasts.push_info(message.clone());
                 message
             }
@@ -932,10 +907,7 @@ impl SaveUiApp {
                         self.toasts.discard_pending_move(id);
                     }
                 }
-                if same_game
-                    && let Some(dialog) = &mut self.dialog
-                    && dialog.waits_for(action)
-                {
+                if waited && let Some(dialog) = &mut self.dialog {
                     dialog.pending = None;
                     dialog.error = Some(error.clone());
                 }

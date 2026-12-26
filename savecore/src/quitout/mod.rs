@@ -66,15 +66,6 @@ impl Default for QuitoutPolicy {
     }
 }
 
-/// The games instant quitout supports, by manifest slug.
-pub fn supported_games() -> Vec<&'static str> {
-    games::SPECS.iter().map(|spec| spec.slug).collect()
-}
-
-pub fn is_supported(game_slug: &str) -> bool {
-    games::spec(game_slug).is_some()
-}
-
 /// Where a game process keeps what quitout needs, found once per process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Resolved {

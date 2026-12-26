@@ -215,8 +215,8 @@ fn quick_slot(
 
 /// Quits the running game to its title screen at once (instant quitout),
 /// when a character is loaded; otherwise changes nothing. Fails for a game
-/// [`quitout::is_supported`] doesn't cover, one that isn't running, and one
-/// whose memory can't be opened (see [`crate::memory`]).
+/// quitout doesn't support, one that isn't running, and one whose memory
+/// can't be opened (see [`crate::memory`]).
 pub fn quitout(ctx: &Context, game_slug: &str) -> anyhow::Result<QuitoutResult> {
     let game = ctx.game(game_slug)?;
     Ok(QuitoutResult {

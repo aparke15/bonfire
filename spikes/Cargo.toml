@@ -16,8 +16,4 @@ global-hotkey = "0.10"
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.14", default-features = false, features = ["tokio", "global_shortcuts"] }
 futures-util = "0.3"
-ksni = { version = "0.3", features = ["blocking"] }
 tokio = { version = "1", features = ["rt"] }
-
-[target.'cfg(windows)'.dependencies]
-tray-icon = "0.27"

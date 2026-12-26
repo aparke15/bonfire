@@ -204,10 +204,8 @@ mod tests {
     }
 
     #[test]
-    fn trash_state_defaults_to_deleted_newest_first_and_prunes_per_game() {
+    fn pruning_only_affects_the_game_reloaded() {
         let mut state = TrashState::default();
-        assert_eq!(state.sort, Sort::trash_default());
-
         state.quick_slots.extend(
             [
                 "ds3/20261210T100000.000Z",

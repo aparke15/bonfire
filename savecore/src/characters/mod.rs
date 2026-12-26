@@ -1,5 +1,5 @@
 //! Moving characters between saves, for games whose manifest names a
-//! [`CharacterFormat`]. Characters come from the live save or any snapshot
+//! [`SaveFormat`]. Characters come from the live save or any snapshot
 //! and go into a slot of the live save, with the game closed and a safety
 //! snapshot taken first.
 
@@ -7,7 +7,7 @@ pub mod elden_ring;
 pub(crate) mod layout;
 
 use crate::{
-    CharacterFormat, archive,
+    SaveFormat, archive,
     context::{Context, Game},
     detect::{self, summary::SLOT_COUNT},
     process, restore, save_files,
@@ -25,7 +25,7 @@ use layout::SaveLayout;
 /// Starts the notes of the safety snapshot a character copy takes.
 const SAFETY_NOTE_PREFIX: &str = "before copying a character into slot ";
 
-fn format(game: &Game<'_>) -> anyhow::Result<CharacterFormat> {
+fn format(game: &Game<'_>) -> anyhow::Result<SaveFormat> {
     game.manifest.characters.with_context(|| {
         format!(
             "moving characters isn't supported for {} yet",
@@ -35,22 +35,19 @@ fn format(game: &Game<'_>) -> anyhow::Result<CharacterFormat> {
 }
 
 /// Where `format`'s saves keep their characters.
-fn layout(format: CharacterFormat) -> &'static SaveLayout {
+fn layout(format: SaveFormat) -> &'static SaveLayout {
     match format {
-        CharacterFormat::EldenRing => &elden_ring::LAYOUT,
-        CharacterFormat::Sekiro => &detect::sekiro::SAVE,
-        CharacterFormat::Ds1r => &detect::ds1r::SAVE,
-        CharacterFormat::Ds2 => &detect::ds2::SAVE,
-        CharacterFormat::Ds2Sotfs => &detect::ds2::SOTFS_SAVE,
-        CharacterFormat::Ds3 => &detect::ds3::SAVE,
+        SaveFormat::EldenRing => &elden_ring::LAYOUT,
+        SaveFormat::Sekiro => &detect::sekiro::SAVE,
+        SaveFormat::Ds1r => &detect::ds1r::SAVE,
+        SaveFormat::Ds2 => &detect::ds2::SAVE,
+        SaveFormat::Ds2Sotfs => &detect::ds2::SOTFS_SAVE,
+        SaveFormat::Ds3 => &detect::ds3::SAVE,
     }
 }
 
 /// The save files that hold characters, of `names`.
-fn character_files<'a>(
-    format: CharacterFormat,
-    names: impl Iterator<Item = &'a str>,
-) -> Vec<String> {
+fn character_files<'a>(format: SaveFormat, names: impl Iterator<Item = &'a str>) -> Vec<String> {
     let extensions = layout(format).extensions;
     names
         .filter(|name| {
@@ -92,7 +89,7 @@ fn list_or_none(files: &[String]) -> String {
 
 /// The account `bytes` belongs to, when the game records it, and its slots.
 fn read_slots(
-    format: CharacterFormat,
+    format: SaveFormat,
     bytes: &[u8],
 ) -> anyhow::Result<(Option<u64>, Vec<CharacterSlot>)> {
     let info = layout(format).read(bytes)?;
@@ -139,7 +136,7 @@ struct CharacterFile {
 fn live_file(
     ctx: &Context,
     game: &Game<'_>,
-    format: CharacterFormat,
+    format: SaveFormat,
     steam_id64: Option<&str>,
     wanted: Option<&str>,
 ) -> anyhow::Result<CharacterFile> {
@@ -176,7 +173,7 @@ fn snapshot_file(
     ctx: &Context,
     game_slug: &str,
     reference: &str,
-    format: CharacterFormat,
+    format: SaveFormat,
     wanted: Option<&str>,
 ) -> anyhow::Result<CharacterFile> {
     let store = ctx.snapshots();

@@ -48,16 +48,16 @@ pub struct GameManifest {
     pub patterns: Vec<String>,
     /// The save format, when moving characters between saves is supported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub characters: Option<CharacterFormat>,
+    pub characters: Option<SaveFormat>,
     /// The save format, when Bonfire can read where the character being
     /// played is (see [`snapshot::SnapshotMetadata::location`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub locations: Option<LocationFormat>,
+    pub locations: Option<SaveFormat>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CharacterFormat {
+pub enum SaveFormat {
     /// [`characters::elden_ring`].
     EldenRing,
     /// Sekiro's `S0000.sl2`.
@@ -69,23 +69,6 @@ pub enum CharacterFormat {
     /// Dark Souls II: Scholar of the First Sin's `DS2SOFS0000.sl2`.
     Ds2Sotfs,
     /// Dark Souls III's `DS30000.sl2` (and Seamless Co-op's `.co2`).
-    Ds3,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LocationFormat {
-    /// [`characters::elden_ring`].
-    EldenRing,
-    /// Sekiro's `S0000.sl2`.
-    Sekiro,
-    /// Dark Souls Remastered's `DRAKS0005.sl2`.
-    Ds1r,
-    /// Dark Souls II's `DARKSII0000.sl2`.
-    Ds2,
-    /// Dark Souls II: Scholar of the First Sin's `DS2SOFS0000.sl2`.
-    Ds2Sotfs,
-    /// Dark Souls III's `DS30000.sl2`.
     Ds3,
 }
 

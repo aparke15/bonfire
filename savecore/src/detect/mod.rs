@@ -1,5 +1,5 @@
 //! Locations read from the save: where the character being played is, for
-//! the games whose manifest names a [`LocationFormat`]. A new snapshot gets
+//! the games whose manifest names a [`SaveFormat`]. A new snapshot gets
 //! one unless the player typed a location (see `take`). Either way it
 //! records the play times of its main save files ([`play_times`]), so the
 //! game's next snapshot can tell which character was played without
@@ -13,7 +13,7 @@ pub(crate) mod sl2;
 pub(crate) mod summary;
 
 use crate::{
-    LocationFormat,
+    SaveFormat,
     characters::{elden_ring, layout::SaveLayout},
     snapshot::PlayTimes,
 };
@@ -28,14 +28,14 @@ struct Game {
 }
 
 impl Game {
-    fn of(format: LocationFormat) -> Self {
+    fn of(format: SaveFormat) -> Self {
         let (main_files, save): (&[&str], _) = match format {
-            LocationFormat::EldenRing => (&elden_ring::MAIN_FILES, None),
-            LocationFormat::Sekiro => (&sekiro::MAIN_FILES, Some(&sekiro::SAVE)),
-            LocationFormat::Ds1r => (&ds1r::MAIN_FILES, Some(&ds1r::SAVE)),
-            LocationFormat::Ds2 => (&ds2::MAIN_FILES, Some(&ds2::SAVE)),
-            LocationFormat::Ds2Sotfs => (&ds2::SOTFS_MAIN_FILES, Some(&ds2::SOTFS_SAVE)),
-            LocationFormat::Ds3 => (&ds3::MAIN_FILES, Some(&ds3::SAVE)),
+            SaveFormat::EldenRing => (&elden_ring::MAIN_FILES, None),
+            SaveFormat::Sekiro => (&sekiro::MAIN_FILES, Some(&sekiro::SAVE)),
+            SaveFormat::Ds1r => (&ds1r::MAIN_FILES, Some(&ds1r::SAVE)),
+            SaveFormat::Ds2 => (&ds2::MAIN_FILES, Some(&ds2::SAVE)),
+            SaveFormat::Ds2Sotfs => (&ds2::SOTFS_MAIN_FILES, Some(&ds2::SOTFS_SAVE)),
+            SaveFormat::Ds3 => (&ds3::MAIN_FILES, Some(&ds3::SAVE)),
         };
         Self { main_files, save }
     }
@@ -81,7 +81,7 @@ impl Game {
 /// changed is asked for, so a main file that didn't change is never
 /// unzipped. `None` on any doubt.
 pub(crate) fn location(
-    format: LocationFormat,
+    format: SaveFormat,
     files: &[(String, Vec<u8>)],
     unchanged: impl Fn(&str) -> bool,
     previous: impl FnOnce(&str) -> Option<PlayTimes>,
@@ -105,7 +105,7 @@ pub(crate) fn location(
 /// them), by path, for a new snapshot's metadata to record (see
 /// [`PlayTimes`]). A file that isn't a readable save has none.
 pub(crate) fn play_times(
-    format: LocationFormat,
+    format: SaveFormat,
     files: &[(String, Vec<u8>)],
 ) -> BTreeMap<String, PlayTimes> {
     let game = Game::of(format);
@@ -119,7 +119,7 @@ pub(crate) fn play_times(
 mod tests {
     use super::{ds1r, ds2, ds3, sekiro, sl2::fake::characters as unnamed};
     use crate::{
-        LocationFormat, api,
+        SaveFormat, api,
         characters::elden_ring::fake,
         snapshot::{LocationSource, METADATA_FILE, PAYLOAD_FILE, SnapshotMetadata},
         test_support::{Fixture, STEAM_ID},
@@ -164,7 +164,7 @@ mod tests {
     /// Detection of the game's main file `main`, changed from `before` to
     /// `after`, from `before`'s play times.
     fn detected_after(
-        format: LocationFormat,
+        format: SaveFormat,
         main: &str,
         before: &[u8],
         after: &[u8],
@@ -184,39 +184,39 @@ mod tests {
         type Save = fn(&[(usize, u32, u32)]) -> Vec<u8>;
         /// Two place IDs, and the names detection gives them.
         type Places = [(u32, &'static str); 2];
-        let games: [(LocationFormat, &str, Save, Places); 6] = [
+        let games: [(SaveFormat, &str, Save, Places); 6] = [
             (
-                LocationFormat::Sekiro,
+                SaveFormat::Sekiro,
                 "S0000.sl2",
                 sekiro_characters,
                 [(1100, "Ashina Outskirts"), (1120, "Ashina Reservoir")],
             ),
             (
-                LocationFormat::Ds1r,
+                SaveFormat::Ds1r,
                 "DRAKS0005.sl2",
                 ds1r_save,
                 [(1020, "Firelink Shrine"), (1010, "Undead Burg")],
             ),
             (
-                LocationFormat::Ds2,
+                SaveFormat::Ds2,
                 "DARKSII0000.sl2",
                 |characters| ds2_save(ds2::fake::ORIGINAL, characters),
                 [(10_040_000, "Majula"), (10_020_000, "Things Betwixt")],
             ),
             (
-                LocationFormat::Ds2Sotfs,
+                SaveFormat::Ds2Sotfs,
                 "DS2SOFS0000.sl2",
                 |characters| ds2_save(ds2::fake::SOTFS, characters),
                 [(10_150_000, "Aldia's Keep"), (10_040_000, "Majula")],
             ),
             (
-                LocationFormat::Ds3,
+                SaveFormat::Ds3,
                 "DS30000.sl2",
                 ds3_save,
                 [(5100, "The Ringed City"), (4005, "Firelink Shrine")],
             ),
             (
-                LocationFormat::Ds3,
+                SaveFormat::Ds3,
                 "DS30000.co2",
                 ds3_save,
                 [(5100, "The Ringed City"), (4005, "Firelink Shrine")],
@@ -318,14 +318,14 @@ mod tests {
         for main in crate::characters::elden_ring::MAIN_FILES {
             for (index, (before, after, expected)) in cases.iter().enumerate() {
                 assert_eq!(
-                    detected_after(LocationFormat::EldenRing, main, before, after).as_deref(),
+                    detected_after(SaveFormat::EldenRing, main, before, after).as_deref(),
                     *expected,
                     "{main}, case {index}"
                 );
             }
         }
         let recorded = super::play_times(
-            LocationFormat::EldenRing,
+            SaveFormat::EldenRing,
             &[("ER0000.sl2".into(), base.clone())],
         )["ER0000.sl2"];
         assert_eq!(recorded.steam_id64, Some(fake::FIXTURE_ID));
@@ -537,7 +537,7 @@ mod tests {
     fn only_a_main_file_that_changed_is_read_from_the_previous_snapshot() {
         let before = fake::fixture("played-before.sl2");
         let after = fake::fixture("played-after.sl2");
-        let format = LocationFormat::EldenRing;
+        let format = SaveFormat::EldenRing;
         let recorded = super::play_times(format, &[("ER0000.co2".into(), before.clone())]);
         let files = [
             ("ER0000.sl2".to_string(), before),

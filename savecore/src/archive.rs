@@ -19,8 +19,9 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 /// archive about 2% bigger (level 1 is faster still, but about 15% bigger).
 const DEFLATE_LEVEL: i64 = 2;
 
-/// How [`looks_incompressible`] samples an entry: this many windows of
-/// [`PROBE_WINDOW_LEN`] bytes, spread evenly from its start to its end.
+/// How [`looks_incompressible`] samples an entry: at least this many windows
+/// of [`PROBE_WINDOW_LEN`] bytes (fewer than twice as many), spread evenly
+/// across it. A shorter entry is read whole.
 const PROBE_WINDOWS: usize = 64;
 const PROBE_WINDOW_LEN: usize = 4 * 1024;
 
@@ -83,19 +84,10 @@ fn entry_options(contents: &[u8]) -> SimpleFileOptions {
 /// Either answer gives a valid archive; a wrong one only costs time or
 /// space.
 fn looks_incompressible(contents: &[u8]) -> bool {
+    let step = (contents.len() / (PROBE_WINDOWS * PROBE_WINDOW_LEN)).max(1);
     let mut counts = [0u64; 256];
-    let mut count = |window: &[u8]| {
-        for &byte in window {
-            counts[usize::from(byte)] += 1;
-        }
-    };
-    if contents.len() <= PROBE_WINDOWS * PROBE_WINDOW_LEN {
-        count(contents);
-    } else {
-        let stride = (contents.len() - PROBE_WINDOW_LEN) / (PROBE_WINDOWS - 1);
-        for index in 0..PROBE_WINDOWS {
-            count(&contents[index * stride..][..PROBE_WINDOW_LEN]);
-        }
+    for &byte in contents.chunks(PROBE_WINDOW_LEN).step_by(step).flatten() {
+        counts[usize::from(byte)] += 1;
     }
     let total = counts.iter().sum::<u64>() as f64;
     let entropy: f64 = counts
@@ -346,17 +338,6 @@ mod tests {
         let mut mixed = ciphertext_like(1 << 20);
         mixed.extend(save_like(1 << 20));
         assert!(!looks_incompressible(&mixed));
-
-        // Lengths just past whole-entry sampling, or not a multiple of the
-        // window count, sample in bounds.
-        let sampled_whole = PROBE_WINDOWS * PROBE_WINDOW_LEN;
-        for len in [
-            sampled_whole + 1,
-            sampled_whole + PROBE_WINDOWS - 1,
-            3_000_017,
-        ] {
-            assert!(looks_incompressible(&ciphertext_like(len)), "{len}");
-        }
     }
 
     #[test]

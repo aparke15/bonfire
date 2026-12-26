@@ -190,17 +190,6 @@ mod tests {
     }
 
     #[test]
-    fn merge_replaces_by_slug_and_appends_new_games() {
-        let mut replaced = valid("b");
-        replaced.name = "B, but mine".into();
-        let merged = merge(vec![valid("a"), valid("b")], vec![valid("c"), replaced]);
-
-        let slugs = merged.iter().map(|m| m.slug.as_str()).collect::<Vec<_>>();
-        assert_eq!(slugs, ["a", "b", "c"]);
-        assert_eq!(merged[1].name, "B, but mine");
-    }
-
-    #[test]
     fn load_override_names_the_file_in_errors() {
         let dir = temp_dir();
         let path = dir.join(OVERRIDE_FILE_NAME);

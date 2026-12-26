@@ -1663,30 +1663,27 @@ fn label_editor(
 fn trash_menu(ui: &mut Ui, snapshot: &SnapshotSummary, writing: bool) -> Option<TrashAction> {
     let tokens = theme::tokens(ui.ctx());
     let mut chosen = None;
-    let restore = ui.add_enabled(!writing, egui::Button::new("Restore from Trash"));
+    let restore = ui
+        .add_enabled(!writing, egui::Button::new("Restore from Trash"))
+        .on_disabled_hover_text(super::snapshot_menu::WAIT);
     if restore.clicked() {
         chosen = Some(TrashAction::Restore {
             id: snapshot.id.clone(),
         });
-    }
-    if writing {
-        restore.on_disabled_hover_text(super::snapshot_menu::WAIT);
     }
     let delete_label = if writing {
         egui::RichText::new("Delete for good…")
     } else {
         egui::RichText::new("Delete for good…").color(tokens.bad)
     };
-    let delete = ui.add_enabled(!writing, egui::Button::new(delete_label));
+    let delete = ui
+        .add_enabled(!writing, egui::Button::new(delete_label))
+        .on_hover_text("Permanently remove this snapshot from disk")
+        .on_disabled_hover_text(super::snapshot_menu::WAIT);
     if delete.clicked() {
         chosen = Some(TrashAction::DeleteForever {
             id: snapshot.id.clone(),
         });
-    }
-    if writing {
-        delete.on_disabled_hover_text(super::snapshot_menu::WAIT);
-    } else {
-        delete.on_hover_text("Permanently remove this snapshot from disk");
     }
     chosen
 }

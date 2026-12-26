@@ -368,7 +368,7 @@ impl SaveUiApp {
                 self.end_rename(ctx, cancelled);
                 ctx.request_repaint();
             }
-            TableEvent::Sort(_) | TableEvent::Action(_) => {}
+            TableEvent::Sort(_) | TableEvent::Action(_) | TableEvent::TrashAction(_) => {}
         }
     }
 }

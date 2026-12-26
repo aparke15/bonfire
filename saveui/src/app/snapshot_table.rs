@@ -1053,6 +1053,8 @@ pub(super) enum TableEvent {
     Sort(Sort),
     /// Asked for something to be done to a snapshot.
     Action(SnapshotAction),
+    /// Asked for something to be done to a trashed snapshot.
+    TrashAction(TrashAction),
 }
 
 /// The table for one view of a game's snapshots.
@@ -1085,17 +1087,6 @@ pub(super) struct SnapshotTable<'a> {
 pub(super) enum TrashAction {
     Restore { id: String },
     DeleteForever { id: String },
-}
-
-/// What the user did in the Trash table.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum TrashTableEvent {
-    /// Clicked a row.
-    Select(String),
-    /// Clicked a column header to change the sort.
-    Sort(Sort),
-    /// Asked for something to be done to a trashed snapshot.
-    Action(TrashAction),
 }
 
 /// The table for a game's Trash view, sharing layout, sorting, day separators
@@ -1131,16 +1122,6 @@ enum TableMode<'a> {
     Trash { writing: bool, never_expires: bool },
 }
 
-enum AnyEvent {
-    Select(String),
-    Toggle(String),
-    Extend(String),
-    EndRename { cancelled: bool },
-    Sort(Sort),
-    LiveAction(SnapshotAction),
-    TrashAction(TrashAction),
-}
-
 struct TableCore<'a> {
     columns: &'a [Column],
     sort: Sort,
@@ -1171,22 +1152,11 @@ impl SnapshotTable<'_> {
             mode: TableMode::Live { menu: self.menu },
         };
         core.show(ui, self.rows, self.rename)
-            .into_iter()
-            .filter_map(|event| match event {
-                AnyEvent::Select(id) => Some(TableEvent::Select(id)),
-                AnyEvent::Toggle(id) => Some(TableEvent::Toggle(id)),
-                AnyEvent::Extend(id) => Some(TableEvent::Extend(id)),
-                AnyEvent::EndRename { cancelled } => Some(TableEvent::EndRename { cancelled }),
-                AnyEvent::Sort(sort) => Some(TableEvent::Sort(sort)),
-                AnyEvent::LiveAction(action) => Some(TableEvent::Action(action)),
-                AnyEvent::TrashAction(_) => None,
-            })
-            .collect()
     }
 }
 
 impl TrashTable<'_> {
-    pub fn show(self, ui: &mut Ui) -> Vec<TrashTableEvent> {
+    pub fn show(self, ui: &mut Ui) -> Vec<TableEvent> {
         let columns = trash_columns();
         let rows = trash_rows(
             self.entries,
@@ -1210,17 +1180,6 @@ impl TrashTable<'_> {
             },
         };
         core.show(ui, &rows, None)
-            .into_iter()
-            .filter_map(|event| match event {
-                AnyEvent::Select(id) => Some(TrashTableEvent::Select(id)),
-                AnyEvent::Sort(sort) => Some(TrashTableEvent::Sort(sort)),
-                AnyEvent::TrashAction(action) => Some(TrashTableEvent::Action(action)),
-                AnyEvent::LiveAction(_)
-                | AnyEvent::Toggle(_)
-                | AnyEvent::Extend(_)
-                | AnyEvent::EndRename { .. } => None,
-            })
-            .collect()
     }
 }
 
@@ -1230,7 +1189,7 @@ impl TableCore<'_> {
         ui: &mut Ui,
         rows: &[Row<'_>],
         mut rename: Option<&mut InlineRename>,
-    ) -> Vec<AnyEvent> {
+    ) -> Vec<TableEvent> {
         let tokens = theme::tokens(ui.ctx());
         let mut events = Vec::new();
         let now_utc = Utc::now();
@@ -1334,7 +1293,7 @@ impl TableCore<'_> {
         events
     }
 
-    fn header(&self, ui: &mut Ui, layout: &Layout, tokens: &Tokens, events: &mut Vec<AnyEvent>) {
+    fn header(&self, ui: &mut Ui, layout: &Layout, tokens: &Tokens, events: &mut Vec<TableEvent>) {
         let (rect, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), HEADER_HEIGHT), Sense::hover());
         let font = egui::TextStyle::Small.resolve(ui.style());
@@ -1402,7 +1361,7 @@ impl TableCore<'_> {
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(tooltip);
             if clicked {
-                events.push(AnyEvent::Sort(self.sort.toggle(column)));
+                events.push(TableEvent::Sort(self.sort.toggle(column)));
             }
         }
         ui.painter().hline(
@@ -1426,7 +1385,7 @@ impl TableCore<'_> {
         under_separator: bool,
         keys: RowKeys,
         tokens: &Tokens,
-        events: &mut Vec<AnyEvent>,
+        events: &mut Vec<TableEvent>,
     ) {
         let RowKeys {
             open_menu,
@@ -1583,18 +1542,18 @@ impl TableCore<'_> {
         let modifiers = ui.input(|input| input.modifiers);
         if response.clicked() {
             events.push(if target.is_none() {
-                AnyEvent::Select(snapshot.id.clone())
+                TableEvent::Select(snapshot.id.clone())
             } else if modifiers.command {
-                AnyEvent::Toggle(snapshot.id.clone())
+                TableEvent::Toggle(snapshot.id.clone())
             } else if modifiers.shift {
-                AnyEvent::Extend(snapshot.id.clone())
+                TableEvent::Extend(snapshot.id.clone())
             } else {
-                AnyEvent::Select(snapshot.id.clone())
+                TableEvent::Select(snapshot.id.clone())
             });
         } else if response.secondary_clicked() && !selected {
             // Right-click selects the row, then opens its menu; inside a
             // multi-selection the menu acts on all of it.
-            events.push(AnyEvent::Select(snapshot.id.clone()));
+            events.push(TableEvent::Select(snapshot.id.clone()));
         }
         // Double-clicking the label renames it.
         if let Some(target) = &target
@@ -1607,7 +1566,7 @@ impl TableCore<'_> {
             && snapshot_menu::state(target, snapshot_menu::Item::Rename)
                 == snapshot_menu::State::Enabled
         {
-            events.push(AnyEvent::LiveAction(SnapshotAction::StartRename {
+            events.push(TableEvent::Action(SnapshotAction::StartRename {
                 id: snapshot.id.clone(),
             }));
         }
@@ -1617,7 +1576,7 @@ impl TableCore<'_> {
 
         let gutter = Rect::from_x_y_ranges(layout.gutter, rect.y_range());
         if let Some(action) = marker_gutter(ui, gutter, id, row, self.marker_icon, tokens) {
-            events.push(AnyEvent::LiveAction(action));
+            events.push(TableEvent::Action(action));
         }
 
         let more_clicked =
@@ -1639,7 +1598,7 @@ impl TableCore<'_> {
                 .show(|ui| move_menu(ui, target))
                 .and_then(|shown| shown.inner)
         {
-            events.push(AnyEvent::LiveAction(action));
+            events.push(TableEvent::Action(action));
         }
         if let Some(tooltip) = tooltip {
             response.on_hover_text_at_pointer(tooltip);
@@ -1655,7 +1614,7 @@ impl TableCore<'_> {
         open_menu: bool,
         more_clicked: bool,
         row: &Row,
-    ) -> Option<AnyEvent> {
+    ) -> Option<TableEvent> {
         let open = if row_response.secondary_clicked() || open_menu {
             Some(SetOpenCommand::Bool(true))
         } else if more_clicked {
@@ -1682,13 +1641,13 @@ impl TableCore<'_> {
                     .accessible_name("Snapshot actions")
                     .show(|ui| snapshot_menu(ui, &target))
                     .and_then(|shown| shown.inner)
-                    .map(AnyEvent::LiveAction)
+                    .map(TableEvent::Action)
             }
             TableMode::Trash { writing, .. } => popup
                 .accessible_name("Trash actions")
                 .show(|ui| trash_menu(ui, row.snapshot, writing))
                 .and_then(|shown| shown.inner)
-                .map(AnyEvent::TrashAction),
+                .map(TableEvent::TrashAction),
         }
     }
 }
@@ -1711,7 +1670,7 @@ fn label_editor(
     cell: Rect,
     row_id: Id,
     rename: &mut InlineRename,
-    events: &mut Vec<AnyEvent>,
+    events: &mut Vec<TableEvent>,
 ) {
     let rect = Rect::from_x_y_ranges(
         cell.left() - 4.0..=cell.right(),
@@ -1738,7 +1697,7 @@ fn label_editor(
         edit.state.store(ui.ctx(), response.id);
     } else if !response.has_focus() {
         let cancelled = ui.input(|input| input.key_pressed(egui::Key::Escape));
-        events.push(AnyEvent::EndRename { cancelled });
+        events.push(TableEvent::EndRename { cancelled });
     }
 }
 
@@ -3486,7 +3445,7 @@ mod tests {
         ghosts: &HashSet<String>,
         pos: egui::Pos2,
         button: egui::PointerButton,
-    ) -> Vec<TrashTableEvent> {
+    ) -> Vec<TableEvent> {
         let ctx = egui::Context::default();
         let frame = |events: Vec<egui::Event>| {
             let input = egui::RawInput {
@@ -3545,7 +3504,7 @@ mod tests {
             pos2(200.0, row_y),
             egui::PointerButton::Primary,
         );
-        assert_eq!(events, [TrashTableEvent::Select(entry.summary.id.clone())]);
+        assert!(matches!(events.as_slice(), [TableEvent::Select(id)] if *id == entry.summary.id));
 
         // Right-clicking selects the row without firing an immediate action.
         let events = click_trash(
@@ -3554,7 +3513,7 @@ mod tests {
             pos2(200.0, row_y),
             egui::PointerButton::Secondary,
         );
-        assert_eq!(events, [TrashTableEvent::Select(entry.summary.id.clone())]);
+        assert!(matches!(events.as_slice(), [TableEvent::Select(id)] if *id == entry.summary.id));
 
         // Clicking the ghost quick-slot marker does not fire any action.
         let events = click_trash(
@@ -3566,7 +3525,7 @@ mod tests {
         assert!(
             !events
                 .iter()
-                .any(|event| matches!(event, TrashTableEvent::Action(_)))
+                .any(|event| matches!(event, TableEvent::Action(_) | TableEvent::TrashAction(_)))
         );
 
         // Clicking the Label header sorts by Label ascending.
@@ -3576,12 +3535,12 @@ mod tests {
             pos2(GUTTER + 20.0, HEADER_HEIGHT / 2.0),
             egui::PointerButton::Primary,
         );
-        assert_eq!(
-            events,
-            [TrashTableEvent::Sort(Sort {
+        assert!(matches!(
+            events.as_slice(),
+            [TableEvent::Sort(Sort {
                 column: Column::Label,
                 descending: false,
             })]
-        );
+        ));
     }
 }

@@ -8,7 +8,7 @@ use super::{
     empty_state,
     format::snapshot_name,
     snapshot_menu::WAIT,
-    snapshot_table::{Sort, TrashAction, TrashTable, TrashTableEvent},
+    snapshot_table::{Sort, TableEvent, TrashAction, TrashTable},
 };
 use crate::{
     icons::Icon,
@@ -138,15 +138,15 @@ impl SaveUiApp {
 
         for event in events {
             match event {
-                TrashTableEvent::Select(id) => self.selected_trash = Some(id),
-                TrashTableEvent::Sort(new_sort) => {
+                TableEvent::Select(id) => self.selected_trash = Some(id),
+                TableEvent::Sort(new_sort) => {
                     self.trash_state.sort = new_sort;
                     if let Some(selected) = self.selected_trash.clone() {
                         self.trash_state.reveal = Some(selected);
                         ui.ctx().request_repaint();
                     }
                 }
-                TrashTableEvent::Action(TrashAction::Restore { id }) => {
+                TableEvent::TrashAction(TrashAction::Restore { id }) => {
                     self.jobs.spawn(Job::Organize {
                         game: game.slug.clone(),
                         action: Organize::RestoreFromTrash {
@@ -155,7 +155,7 @@ impl SaveUiApp {
                         },
                     });
                 }
-                TrashTableEvent::Action(TrashAction::DeleteForever { id }) => {
+                TableEvent::TrashAction(TrashAction::DeleteForever { id }) => {
                     let name = self
                         .trash
                         .iter()
@@ -163,6 +163,7 @@ impl SaveUiApp {
                         .map_or_else(|| id.clone(), |entry| snapshot_name(&entry.summary));
                     self.open_folder_dialog(Dialog::delete_forever(id, name));
                 }
+                _ => {}
             }
         }
         if open_empty_trash {

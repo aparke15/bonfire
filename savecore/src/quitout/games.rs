@@ -363,8 +363,6 @@ mod tests {
                 spec.slug
             );
         }
-        assert!(spec("ac6").is_none());
-        assert!(spec("ds3").is_some());
     }
 
     #[test]

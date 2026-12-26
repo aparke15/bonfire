@@ -432,12 +432,7 @@ pub fn set_app_settings(doc: &mut ConfigDocument, settings: &AppSettings) -> any
         games.push(game.as_str());
     }
     set_value(app, "auto_backup", games);
-    match settings
-        .active_game
-        .as_deref()
-        .map(str::trim)
-        .filter(|game| !game.is_empty())
-    {
+    match settings.active_game.as_deref() {
         Some(game) => set_value(app, "active_game", game),
         None => {
             app.remove("active_game");

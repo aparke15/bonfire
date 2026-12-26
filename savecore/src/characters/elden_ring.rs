@@ -29,7 +29,7 @@ use crate::{
     detect::summary::{self, InUse, PlayTime},
     snapshot::PlayTimes,
 };
-use std::{fmt, ops::Range};
+use std::ops::Range;
 
 pub const SLOT_COUNT: usize = summary::SLOT_COUNT;
 /// The main save files, vanilla's before Seamless Co-op's. Other files with
@@ -102,13 +102,6 @@ impl MapId {
     /// `BB`: which part of the area.
     pub fn block(self) -> u8 {
         self.0[2]
-    }
-}
-
-impl fmt::Display for MapId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let [d, c, b, a] = self.0;
-        write!(f, "m{a:02}_{b:02}_{c:02}_{d:02}")
     }
 }
 
@@ -641,7 +634,7 @@ mod tests {
             .iter()
             .map(|slot| {
                 (
-                    slot.map_id.to_string(),
+                    slot.map_id,
                     slot.place_id,
                     place_name(slot),
                     slot_location(&bytes, &info, slot.index),
@@ -650,59 +643,57 @@ mod tests {
             .collect();
         let expected = [
             (
-                "m11_10_00_00",
+                [0, 0, 10, 11],
                 11100,
                 Some("Roundtable Hold"),
                 Some("Roundtable Hold — Table of Lost Grace"),
             ),
             (
-                "m21_01_00_00",
+                [0, 0, 1, 21],
                 21010,
                 Some("Specimen Storehouse"),
                 Some("Specimen Storehouse — Dark Chamber Entrance"),
             ),
             (
-                "m60_43_53_00",
+                [0, 53, 43, 60],
                 63002,
                 Some("Capital Outskirts"),
                 Some("Capital Outskirts — Outer Wall Battleground"),
             ),
             (
-                "m13_00_00_00",
+                [0, 0, 0, 13],
                 13000,
                 Some("Crumbling Farum Azula"),
                 Some("Crumbling Farum Azula — Dragon Temple"),
             ),
             (
-                "m10_00_00_00",
+                [0, 0, 0, 10],
                 10000,
                 Some("Stormveil Castle"),
                 Some("Stormveil Castle — Secluded Cell"),
             ),
             (
-                "m60_52_53_00",
+                [0, 53, 52, 60],
                 65001,
                 Some("Flame Peak"),
                 Some("Flame Peak — Foot of the Forge"),
             ),
             (
-                "m60_43_37_00",
+                [0, 37, 43, 60],
                 61000,
                 Some("Limgrave"),
                 Some("Limgrave — Agheel Lake North"),
             ),
             (
-                "m60_42_36_00",
+                [0, 36, 42, 60],
                 61000,
                 Some("Limgrave"),
                 Some("Limgrave — The First Step"),
             ),
-            ("m00_00_00_00", 0, None, None),
-            ("m00_00_00_00", 0, None, None),
+            ([0, 0, 0, 0], 0, None, None),
+            ([0, 0, 0, 0], 0, None, None),
         ]
-        .map(|(map, id, region, location)| {
-            (map.to_string(), id, region, location.map(str::to_string))
-        });
+        .map(|(map, id, region, location)| (MapId(map), id, region, location.map(str::to_string)));
         assert_eq!(places, expected);
 
         // The same through `detect_location`, with each slot in turn the

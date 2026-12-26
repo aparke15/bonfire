@@ -292,7 +292,7 @@ mod tests {
         // `AABBc` is in `mAA_BB`: 30020 in m30_02.
         for (id, ..) in PLACES.iter().filter(|(id, ..)| *id < 60_000) {
             let own = map((id / 1000) as u8, (id / 10 % 100) as u8, 0, 0);
-            assert!(name(*id, own).is_some(), "{id} isn't read in {own}");
+            assert!(name(*id, own).is_some(), "{id} isn't read in {own:?}");
         }
     }
 
@@ -315,7 +315,7 @@ mod tests {
             (65001, map(60, 52, 53, 0), "Flame Peak"),
         ];
         for (id, map_id, expected) in seen {
-            assert_eq!(name(id, map_id), Some(expected), "{id} in {map_id}");
+            assert_eq!(name(id, map_id), Some(expected), "{id} in {map_id:?}");
         }
     }
 

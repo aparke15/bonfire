@@ -8,3 +8,5 @@ for size in 16 24 32 48 64 128 256; do
   rsvg-convert -w "$size" -h "$size" icon.svg -o "icon-$size.png"
 done
 magick icon-16.png icon-24.png icon-32.png icon-48.png icon-64.png icon-128.png icon-256.png icon.ico
+# Only icon.ico uses these sizes.
+rm icon-16.png icon-24.png icon-48.png icon-64.png

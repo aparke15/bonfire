@@ -84,12 +84,14 @@ pub(crate) fn main_files(format: SaveFormat) -> &'static [&'static str] {
 /// played: `unchanged` says whether a file, by its path, is the same as
 /// there, and `previous` gets its play times there. Only the file that
 /// changed is asked for, so a main file that didn't change is never
-/// unzipped. `None` on any doubt.
+/// unzipped. When none changed, the location is `last`, the one detected for
+/// the previous snapshot. `None` on any doubt.
 pub(crate) fn location(
     format: SaveFormat,
     files: &[(String, Vec<u8>)],
     unchanged: impl Fn(&str) -> bool,
     previous: impl FnOnce(&str) -> Option<PlayTimes>,
+    last: Option<&str>,
 ) -> Option<String> {
     let game = Game::of(format);
     let candidates = game.main_files(files);
@@ -98,10 +100,11 @@ pub(crate) fn location(
     match candidates.iter().find(|(path, _)| !unchanged(path)) {
         Some((path, current)) => game.detect(current, previous(path).as_ref()),
         None => {
-            // Compared with itself, no slot changed: the same as having no
-            // previous snapshot.
             let (_, current) = candidates.first()?;
-            game.detect(current, None)
+            // Without it, compared with itself, no slot changed: the same as
+            // having no previous snapshot.
+            last.map(str::to_string)
+                .or_else(|| game.detect(current, None))
         }
     }
 }
@@ -180,6 +183,7 @@ mod tests {
             &[(main.to_string(), after.to_vec())],
             |_| false,
             |path| recorded.get(path).copied(),
+            None,
         )
     }
 
@@ -474,14 +478,19 @@ mod tests {
                 Some(LocationSource::Detected)
             )
         );
-        // The snapshot list shows it.
+        // Nothing was played since, so it's still slot 6 that was.
+        assert_eq!(
+            located(&back_up(&fixture, "elden-ring", None)),
+            located(&second)
+        );
+        // The snapshot list shows both.
         let listed = api::list_snapshots(
             &fixture.ctx(),
             Some("elden-ring"),
             &SnapshotFilter::Location("limgrave — agheel lake north".into()),
         )
         .unwrap();
-        assert_eq!(listed.snapshots.len(), 1);
+        assert_eq!(listed.snapshots.len(), 2);
         assert_eq!(
             listed.snapshots[0].location.as_deref(),
             Some("Limgrave — Agheel Lake North")
@@ -558,6 +567,7 @@ mod tests {
                 read.borrow_mut().push(path.to_string());
                 recorded.get(path).copied()
             },
+            Some("not used: a file changed"),
         );
         assert_eq!(location.as_deref(), Some("Limgrave"));
         assert_eq!(read.into_inner(), ["ER0000.co2"]);
@@ -567,6 +577,7 @@ mod tests {
             &files,
             |_| true,
             |path| panic!("{path} was read from the previous snapshot"),
+            None,
         );
         assert_eq!(location.as_deref(), Some("Roundtable Hold"));
     }

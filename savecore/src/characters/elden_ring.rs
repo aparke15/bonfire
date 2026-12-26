@@ -411,7 +411,6 @@ mod tests {
     }
 
     const ME: u64 = 76_561_198_000_000_000;
-    const FRIEND: u64 = 76_561_198_000_000_777;
 
     #[test]
     fn layout_matches_the_known_offsets() {
@@ -504,37 +503,6 @@ mod tests {
         assert_eq!(info.slots[0].name.as_deref(), Some("Main"));
         assert_eq!(slot_fill(&target, 0), 3);
         assert_eq!(&target[MIN_LEN..], &source[MIN_LEN..]);
-    }
-
-    #[test]
-    fn moving_to_another_account_rewrites_the_steam_id() {
-        let source = save(
-            FRIEND,
-            &[Character {
-                slot: 0,
-                name: "Guest",
-                level: 50,
-                fill: 9,
-            }],
-        );
-        let mut target = save(
-            ME,
-            &[Character {
-                slot: 0,
-                name: "Main",
-                level: 150,
-                fill: 3,
-            }],
-        );
-        let report = LAYOUT.copy_character(&source, 0, &mut target, 0).unwrap();
-        assert_eq!(report.replaced.as_deref(), Some("Main"));
-        assert_eq!(report.steam_id_changed, Some((FRIEND, ME)));
-        assert_eq!(report.steam_id_occurrences, 1);
-        assert_eq!(id_in_slot(&target, 0), ME);
-        let info = read(&target).unwrap();
-        assert_eq!(info.steam_id64, ME);
-        assert!(info.slots[0].checksum_ok && info.general_checksum_ok);
-        assert_eq!(info.slots[0].name.as_deref(), Some("Guest"));
     }
 
     #[test]

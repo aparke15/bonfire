@@ -100,7 +100,7 @@ pub enum Job {
 }
 
 /// Changes to how a game's snapshots are filed, and the trash.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Organize {
     CreateFolder {
         name: String,
@@ -153,15 +153,6 @@ pub enum Organize {
         /// This is an Undo, which offers no Undo of its own.
         undo: bool,
     },
-}
-
-impl Organize {
-    pub fn changes_folders(&self) -> bool {
-        matches!(
-            self,
-            Self::CreateFolder { .. } | Self::RenameFolder { .. } | Self::RemoveFolder { .. }
-        )
-    }
 }
 
 #[derive(Debug)]

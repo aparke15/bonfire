@@ -32,7 +32,8 @@ snapshots from retention: they still rotate out. Labels and folders keep them.";
 
 pub(super) struct Dialog {
     kind: DialogKind,
-    pending: bool,
+    /// The change it asked for, until that finishes.
+    pending: Option<Organize>,
     error: Option<String>,
 }
 
@@ -373,48 +374,7 @@ impl Dialog {
 
     /// Whether this dialog is waiting for `action` to finish.
     fn waits_for(&self, action: &Organize) -> bool {
-        if !self.pending {
-            return false;
-        }
-        match (&self.kind, action) {
-            (
-                DialogKind::Name {
-                    snapshot: Some(snapshot),
-                    ..
-                },
-                Organize::Move { id, .. },
-            ) => snapshot == id,
-            (DialogKind::Name { snapshot: None, .. } | DialogKind::Remove(_), action) => {
-                action.changes_folders()
-            }
-            (DialogKind::DeleteForever { id, .. }, Organize::DeleteForever { ids: Some(ids) }) => {
-                ids.as_slice() == [id.as_str()]
-            }
-            (DialogKind::EmptyTrash { .. }, Organize::DeleteForever { ids: None }) => true,
-            (
-                DialogKind::SetLocation { previous, .. },
-                Organize::SetLocation {
-                    changes,
-                    previous: undo,
-                },
-            ) => {
-                !undo.is_empty()
-                    && changes.len() == previous.len()
-                    && changes
-                        .iter()
-                        .zip(previous)
-                        .all(|((change, _), (id, _))| change == id)
-            }
-            (
-                DialogKind::RenameLocation { from, .. },
-                Organize::RenameLocation {
-                    from: renamed,
-                    undo: false,
-                    ..
-                },
-            ) => from == renamed,
-            _ => false,
-        }
+        self.pending.as_ref() == Some(action)
     }
 
     /// Set the location of the snapshots in `previous` (`(id, location
@@ -450,7 +410,7 @@ impl Dialog {
     fn new(kind: DialogKind) -> Self {
         Self {
             kind,
-            pending: false,
+            pending: None,
             error: None,
         }
     }
@@ -481,7 +441,7 @@ impl Dialog {
                         draft,
                         focus_name,
                         from.is_some(),
-                        !self.pending,
+                        self.pending.is_none(),
                     ) {
                         self.error = None;
                     }
@@ -528,7 +488,7 @@ impl Dialog {
                     ui.label("This permanently removes the snapshot from disk.");
                     ui.add_space(4.0);
                     ui.add_enabled(
-                        !self.pending,
+                        self.pending.is_none(),
                         egui::Checkbox::new(confirmed, "I understand this can't be undone"),
                     );
                     (
@@ -551,7 +511,7 @@ impl Dialog {
                     });
                     ui.add_space(4.0);
                     ui.add_enabled(
-                        !self.pending,
+                        self.pending.is_none(),
                         egui::Checkbox::new(confirmed, "I understand this can't be undone"),
                     );
                     (
@@ -582,7 +542,7 @@ impl Dialog {
                         draft,
                         focus,
                         select_all,
-                        !self.pending,
+                        self.pending.is_none(),
                     ) {
                         self.error = None;
                     }
@@ -594,7 +554,7 @@ impl Dialog {
                     let suggestions = location_suggestions(draft, locations);
                     if !suggestions.is_empty() {
                         ui.add_space(4.0);
-                        ui.add_enabled_ui(!self.pending, |ui| {
+                        ui.add_enabled_ui(self.pending.is_none(), |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 for name in suggestions {
                                     if ui
@@ -637,7 +597,7 @@ impl Dialog {
                         draft,
                         focus,
                         true,
-                        !self.pending,
+                        self.pending.is_none(),
                     ) {
                         self.error = None;
                     }
@@ -664,9 +624,9 @@ impl Dialog {
             let (cancel, confirm) = ui
                 .horizontal_wrapped(|ui| {
                     let cancel = ui
-                        .add_enabled(!self.pending, egui::Button::new("Cancel"))
+                        .add_enabled(self.pending.is_none(), egui::Button::new("Cancel"))
                         .clicked();
-                    let confirm_enabled = !self.pending && action.is_some();
+                    let confirm_enabled = self.pending.is_none() && action.is_some();
                     let button_text = if destructive && confirm_enabled {
                         egui::RichText::new(button).color(colors.bad)
                     } else {
@@ -675,7 +635,7 @@ impl Dialog {
                     let confirm = ui
                         .add_enabled(confirm_enabled, egui::Button::new(button_text))
                         .clicked();
-                    if self.pending {
+                    if self.pending.is_some() {
                         ui.spinner();
                     }
                     (cancel, confirm)
@@ -685,13 +645,13 @@ impl Dialog {
                 ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
             if cancel {
                 Some(DialogResponse::Cancel)
-            } else if !self.pending && (confirm || (allow_enter && enter)) {
+            } else if self.pending.is_none() && (confirm || (allow_enter && enter)) {
                 action.map(DialogResponse::Confirm)
             } else {
                 None
             }
         });
-        if modal.should_close() && !self.pending {
+        if modal.should_close() && self.pending.is_none() {
             Some(DialogResponse::Cancel)
         } else {
             modal.inner
@@ -762,7 +722,7 @@ impl SaveUiApp {
             }
             Some(DialogResponse::Confirm(DialogAction::Submit(action))) => {
                 if let Some(game) = self.selected_game.clone() {
-                    dialog.pending = true;
+                    dialog.pending = Some(action.clone());
                     dialog.error = None;
                     if let Organize::Move { id, .. } = &action {
                         self.remember_move(id);
@@ -976,7 +936,7 @@ impl SaveUiApp {
                     && let Some(dialog) = &mut self.dialog
                     && dialog.waits_for(action)
                 {
-                    dialog.pending = false;
+                    dialog.pending = None;
                     dialog.error = Some(error.clone());
                 }
                 self.log_error(error);
@@ -1094,21 +1054,18 @@ mod tests {
     }
 
     #[test]
-    fn a_new_folder_dialog_waits_only_for_its_own_move() {
-        let mut dialog = Dialog::new_folder_for("ds3/a".into());
-        let mine = Organize::Move {
-            id: "ds3/a".into(),
-            folder: Some("Bosses".into()),
+    fn a_dialog_waits_only_for_the_change_it_asked_for() {
+        let set = |previous| Organize::SetLocation {
+            changes: vec![("er/0".into(), None)],
+            previous,
         };
-        let other = Organize::Move {
-            id: "ds3/b".into(),
-            folder: Some("Bosses".into()),
-        };
+        let mine = set(previous(&[Some("Stormhill")]));
+        let undo = set(Vec::new());
+        let mut dialog = Dialog::set_location(previous(&[Some("Stormhill")]), false, Vec::new());
         assert!(!dialog.waits_for(&mine));
-        dialog.pending = true;
+        dialog.pending = Some(mine.clone());
         assert!(dialog.waits_for(&mine));
-        assert!(!dialog.waits_for(&other));
-        assert!(!Dialog::name(None).waits_for(&mine));
+        assert!(!dialog.waits_for(&undo));
     }
 
     #[test]
@@ -1223,21 +1180,7 @@ mod tests {
     }
 
     #[test]
-    fn delete_forever_dialog_waits_for_its_snapshot_and_never_confirms_on_enter() {
-        let mut dialog = Dialog::delete_forever("ds3/a".into(), "Quicksave · 12:00".into());
-        let mine = Organize::DeleteForever {
-            ids: Some(vec!["ds3/a".into()]),
-        };
-        let other = Organize::DeleteForever {
-            ids: Some(vec!["ds3/b".into()]),
-        };
-        let all = Organize::DeleteForever { ids: None };
-        assert!(!dialog.waits_for(&mine));
-        dialog.pending = true;
-        assert!(dialog.waits_for(&mine));
-        assert!(!dialog.waits_for(&other));
-        assert!(!dialog.waits_for(&all));
-
+    fn delete_forever_dialog_never_confirms_on_enter() {
         let ctx = egui::Context::default();
         let mut dialog = Dialog::delete_forever("ds3/a".into(), "Quicksave · 12:00".into());
         frame(&ctx, &mut dialog, vec![]);
@@ -1254,17 +1197,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_trash_dialog_waits_for_empty_and_never_confirms_on_enter() {
-        let mut dialog = Dialog::empty_trash(3);
-        let empty = Organize::DeleteForever { ids: None };
-        let single = Organize::DeleteForever {
-            ids: Some(vec!["ds3/a".into()]),
-        };
-        assert!(!dialog.waits_for(&empty));
-        dialog.pending = true;
-        assert!(dialog.waits_for(&empty));
-        assert!(!dialog.waits_for(&single));
-
+    fn empty_trash_dialog_never_confirms_on_enter() {
         let ctx = egui::Context::default();
         let mut dialog = Dialog::empty_trash(3);
         frame(&ctx, &mut dialog, vec![]);
@@ -1440,43 +1373,6 @@ mod tests {
                 "{unchanged:?}"
             );
         }
-    }
-
-    #[test]
-    fn location_dialogs_wait_only_for_their_own_write() {
-        let before = previous(&[Some("Stormhill"), None]);
-        let mut dialog = Dialog::set_location(before.clone(), false, Vec::new());
-        let mine = Organize::SetLocation {
-            changes: before
-                .iter()
-                .map(|(id, _)| (id.clone(), Some("Liurnia".into())))
-                .collect(),
-            previous: before.clone(),
-        };
-        let undo = Organize::SetLocation {
-            changes: before.clone(),
-            previous: Vec::new(),
-        };
-        let other = Organize::SetLocation {
-            changes: vec![("er/9".into(), None)],
-            previous: vec![("er/9".into(), None)],
-        };
-        assert!(!dialog.waits_for(&mine));
-        dialog.pending = true;
-        assert!(dialog.waits_for(&mine));
-        assert!(!dialog.waits_for(&undo));
-        assert!(!dialog.waits_for(&other));
-
-        let mut dialog = Dialog::rename_location("Stormhill".into(), Vec::new());
-        dialog.pending = true;
-        let rename = |from: &str, undo| Organize::RenameLocation {
-            from: from.into(),
-            to: "Liurnia".into(),
-            undo,
-        };
-        assert!(dialog.waits_for(&rename("Stormhill", false)));
-        assert!(!dialog.waits_for(&rename("Stormhill", true)));
-        assert!(!dialog.waits_for(&rename("Limgrave", false)));
     }
 
     /// Every piece of text a frame drew.

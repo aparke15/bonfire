@@ -642,18 +642,6 @@ mod tests {
         ("lies-of-p", "", "SaveData-1_Character_1.sav"),
     ];
 
-    fn built_in_save_dir(slug: &str, user_dir: &Utf8PathBuf, app: &SteamApp) -> Utf8PathBuf {
-        let (_, relative, _) = BUILT_IN_SAVES
-            .iter()
-            .find(|(game, _, _)| *game == slug)
-            .unwrap();
-        if relative.is_empty() {
-            app.install_dir.join("LiesofP/Saved/SaveGames/39734272")
-        } else {
-            user_dir.join(relative)
-        }
-    }
-
     fn fake_app(dir: &camino::Utf8Path, appid: u32) -> SteamApp {
         SteamApp {
             appid,
@@ -670,7 +658,7 @@ mod tests {
 
         for manifest in &manifests {
             let appid = manifest.steam_appid().unwrap();
-            let (_, _, file) = BUILT_IN_SAVES
+            let (_, relative, file) = BUILT_IN_SAVES
                 .iter()
                 .find(|(game, _, _)| *game == manifest.slug)
                 .unwrap_or_else(|| panic!("no fixture for {}", manifest.slug));
@@ -684,7 +672,11 @@ mod tests {
                         .steamapps_dir
                         .join(format!("compatdata/{appid}/pfx/drive_c/users/steamuser")),
                 };
-                let save_dir = built_in_save_dir(&manifest.slug, &user_dir, &app);
+                let save_dir = if relative.is_empty() {
+                    app.install_dir.join("LiesofP/Saved/SaveGames/39734272")
+                } else {
+                    user_dir.join(relative)
+                };
                 fs::create_dir_all(&save_dir).unwrap();
                 fs::write(save_dir.join(file), b"save").unwrap();
                 fs::write(save_dir.join("steam_autocloud.vdf"), b"").unwrap();

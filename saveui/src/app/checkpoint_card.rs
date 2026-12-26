@@ -102,7 +102,6 @@ pub struct CheckpointCardModel {
     pub running: bool,
     pub show_hint: bool,
     /// Confirmed quickload attempt count for the quick slot, when shown and > 0.
-    /// `None` and `Some(0)` stay hidden.
     pub attempts: Option<u32>,
 }
 
@@ -145,7 +144,7 @@ pub fn flash_intensity(elapsed: Duration) -> f32 {
         return 0.0;
     }
     let progress = elapsed.as_secs_f32() / FLASH_DURATION.as_secs_f32();
-    let remaining = (1.0 - progress).clamp(0.0, 1.0);
+    let remaining = 1.0 - progress;
     remaining * remaining
 }
 
@@ -350,7 +349,7 @@ pub fn show(
             ui.add_space(8.0);
             draw_stepper(ui, &model.stepper, &tokens, &mut action);
         } else {
-            let info_width = (ui.available_width() - buttons_width - COLUMN_GAP).max(160.0);
+            let info_width = ui.available_width() - buttons_width - COLUMN_GAP;
             text_right = Some(ui.min_rect().left() + info_width);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = COLUMN_GAP;
@@ -784,7 +783,7 @@ fn draw_meta(ui: &mut Ui, model: &CheckpointCardModel, tokens: &Tokens) {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.add(egui::Label::new(RichText::new(&slot.meta).color(tokens.dim)).wrap());
-                if let Some(attempts) = model.attempts.filter(|&count| count > 0) {
+                if let Some(attempts) = model.attempts {
                     ui.label(RichText::new(format!("· attempt {attempts}")).color(tokens.dim));
                 }
             });

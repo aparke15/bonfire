@@ -461,10 +461,7 @@ fn run(job: Job, hub: &Hub) -> Done {
             key,
         },
         Job::Label { id, label } => Done::Label {
-            result: ctx.and_then(|ctx| {
-                let label = label.trim();
-                api::label_snapshot(&ctx, &id, (!label.is_empty()).then_some(label)).map_err(text)
-            }),
+            result: ctx.and_then(|ctx| api::label_snapshot(&ctx, &id, Some(&label)).map_err(text)),
             id,
         },
         Job::SetAttempts { id, attempts } => Done::SetAttempts {

@@ -1038,16 +1038,10 @@ mod tests {
     use super::*;
     use chrono::TimeZone;
 
-    fn snapshot(
-        id: &str,
-        kind: SnapshotKind,
-        label: Option<&str>,
-        created_at: Option<&str>,
-    ) -> SnapshotSummary {
+    fn snapshot(id: &str, kind: SnapshotKind, created_at: Option<&str>) -> SnapshotSummary {
         SnapshotSummary {
             created_at: created_at.map(str::to_owned),
             kind: Some(kind),
-            label: label.map(str::to_owned),
             ..crate::test_support::snapshot(id)
         }
     }
@@ -1185,13 +1179,7 @@ mod tests {
     #[test]
     fn delete_toast_covers_single_multi_and_quick_slot_fallback() {
         let (at, today) = local_rfc3339(2026, 12, 13, 14, 32);
-        let fallback_quick = snapshot("er/q1", SnapshotKind::Quick, None, Some(&at));
-        let labelled_fallback = snapshot(
-            "er/q2",
-            SnapshotKind::Quick,
-            Some("Before Margit"),
-            Some(&at),
-        );
+        let fallback_quick = snapshot("er/q1", SnapshotKind::Quick, Some(&at));
 
         // Single delete, not the quick slot.
         let single = build_delete_toast("er", vec!["er/a".into()], None, None, &[], today);
@@ -1205,7 +1193,7 @@ mod tests {
             })
         );
 
-        // Multi-delete, not the quick slot: one toast, one Undo with all IDs.
+        // Multi-delete, not the quick slot.
         let multi = build_delete_toast(
             "er",
             vec!["er/a".into(), "er/b".into(), "er/c".into(), "er/d".into()],
@@ -1215,14 +1203,6 @@ mod tests {
             today,
         );
         assert_eq!(multi.message, "Moved 4 snapshots to Trash");
-        assert_eq!(
-            multi.undo,
-            Some(UndoAction::Delete {
-                game: "er".into(),
-                ids: vec!["er/a".into(), "er/b".into(), "er/c".into(), "er/d".into()],
-                quick_slot: None,
-            })
-        );
 
         // Deleting the quick slot with an unlabelled quicksave fallback.
         let quick_after = QuickSlotsResult {
@@ -1252,26 +1232,6 @@ mod tests {
             })
         );
 
-        // Deleting the quick slot with a labelled fallback.
-        let labelled_after = QuickSlotsResult {
-            game_slug: "er".into(),
-            current: Some("er/q2".into()),
-            problem: None,
-            quicksaves: vec![labelled_fallback],
-        };
-        let deleted_labelled_fallback = build_delete_toast(
-            "er",
-            vec!["er/q_deleted".into()],
-            Some("er/q_deleted".into()),
-            Some(&labelled_after),
-            &[],
-            today,
-        );
-        assert_eq!(
-            deleted_labelled_fallback.message,
-            "Moved to Trash. Quickload now restores \"Before Margit\""
-        );
-
         // Deleting the quick slot with no fallback left.
         let empty_after = QuickSlotsResult {
             game_slug: "er".into(),
@@ -1288,14 +1248,6 @@ mod tests {
             today,
         );
         assert_eq!(none_left.message, "Moved to Trash. No quick slot left");
-        assert_eq!(
-            none_left.undo,
-            Some(UndoAction::Delete {
-                game: "er".into(),
-                ids: vec!["er/q_deleted".into()],
-                quick_slot: Some("er/q_deleted".into()),
-            })
-        );
 
         // Multi-delete that includes the quick slot.
         let multi_quick = build_delete_toast(

@@ -14,16 +14,9 @@ pub use linux::spawn;
 #[cfg(windows)]
 pub use windows::build;
 
-/// The app icon as raw 8-bit RGBA (rendered from `assets/icon/icon.svg` by
-/// `scripts/render-icon.sh`), so the app needs no image decoder.
-pub fn icon_rgba(size: u32) -> (Vec<u8>, u32, u32) {
-    let bytes: &[u8] = match size {
-        32 => include_bytes!("../assets/icon/icon-32.rgba"),
-        _ => include_bytes!("../assets/icon/icon-128.rgba"),
-    };
-    let size = if size == 32 { 32 } else { 128 };
-    debug_assert_eq!(bytes.len(), (size * size * 4) as usize);
-    (bytes.to_vec(), size, size)
+fn icon() -> eframe::egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/icon-32.png"))
+        .expect("the tray icon is a valid PNG")
 }
 
 #[derive(Clone)]
@@ -66,15 +59,16 @@ mod linux {
             crate::APP_NAME.into()
         }
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-            let (rgba, width, height) = super::icon_rgba(32);
+            let icon = super::icon();
             // SNI wants ARGB in network byte order.
-            let data = rgba
+            let data = icon
+                .rgba
                 .chunks_exact(4)
                 .flat_map(|p| [p[3], p[0], p[1], p[2]])
                 .collect();
             vec![ksni::Icon {
-                width: width as i32,
-                height: height as i32,
+                width: icon.width as i32,
+                height: icon.height as i32,
                 data,
             }]
         }
@@ -196,8 +190,8 @@ mod windows {
             }
         }));
 
-        let (rgba, width, height) = super::icon_rgba(32);
-        let icon = tray_icon::Icon::from_rgba(rgba, width, height).ok()?;
+        let icon = super::icon();
+        let icon = tray_icon::Icon::from_rgba(icon.rgba, icon.width, icon.height).ok()?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             // Left click shows the window; right click opens the menu.

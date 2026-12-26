@@ -4,8 +4,7 @@
 # Generated release bundles
 /dist/
 
-# Local backup output from savectl default layout
-/backups/
+# Snapshots from a backup root inside the repo
 **/backups/
 
 # Editor and OS noise

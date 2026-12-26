@@ -4,9 +4,7 @@ Spikes live in [`spikes/`](../spikes), a standalone Cargo workspace excluded fro
 
 | Binary | Question it answers |
 | --- | --- |
-| `procdump` | What does a running Proton game look like in `/proc`? |
 | `hotkey` | Which global-hotkey backend fires while a fullscreen game has focus? |
-| `tray` | Can egui/eframe do close-to-tray, and how? |
 
 Build from `spikes/` with `cargo build --bins`. Windows binaries: `cargo build --bins --target x86_64-pc-windows-gnu`.
 
@@ -58,6 +56,6 @@ Tested on: Linux, Hyprland (Wayland), no Steam/Wine installed; and Linux, sway (
    bind = , F9, global, <app-id>:quickload
    ```
    using the app ID shown by `hyprctl globalshortcuts`. Matrix: Windows, X11, KDE Wayland, GNOME Wayland, Hyprland.
-3. **Tray on Windows and on a desktop with a tray host.** `cargo run --bin tray -- hide` on Windows; `cargo run --bin tray -- reopen` on KDE, or GNOME with the AppIndicator extension. Check that the icon is visible, Show works, and Quit exits.
+3. **Tray on Windows and on a desktop with a tray host.** In the app, on Windows and on KDE, or GNOME with the AppIndicator extension, check that the icon is visible, Show works, and Quit exits.
 4. **Per-game save behavior** for the other games (Elden Ring done, see above): restore window at the title screen, and whether anything besides the save file in the save directory matters.
 5. ~~Pick a license~~ Done: MIT OR Apache-2.0.

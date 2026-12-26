@@ -505,12 +505,7 @@ mod tests {
             fs::read(dir.join("newer.sl2")).unwrap(),
             b"made after the snapshot"
         );
-        let leftovers = fs::read_dir(dir.as_std_path())
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with(TEMP_PREFIX))
-            .count();
-        assert_eq!(leftovers, 0);
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
     }
 
     /// Restore's temporary files left in `dir`.

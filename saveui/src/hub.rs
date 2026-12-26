@@ -207,15 +207,10 @@ pub struct Hub {
 }
 
 impl Hub {
-    pub fn start(settings: AppSettings, loader: ContextLoader) -> Self {
-        let context = loader();
-        Self::start_with(settings, context, loader)
-    }
-
-    /// Like [`Hub::start`], with the first context already built by the
-    /// caller (the app builds one at startup to find its settings), so it
-    /// isn't built twice. `loader` rebuilds it from then on.
-    pub fn start_with(
+    /// The caller builds the first context (the app needs one at startup to
+    /// find its settings), so it isn't built twice. `loader` rebuilds it
+    /// from then on.
+    pub fn start(
         settings: AppSettings,
         context: anyhow::Result<Context>,
         loader: ContextLoader,
@@ -231,7 +226,10 @@ impl Hub {
 
     /// A hub with its context built and no worker thread.
     #[cfg(test)]
-    fn new(settings: AppSettings, loader: ContextLoader) -> (Self, Receiver<HubCommand>) {
+    pub(crate) fn new(
+        settings: AppSettings,
+        loader: ContextLoader,
+    ) -> (Self, Receiver<HubCommand>) {
         let context = loader();
         Self::with_context(settings, context, loader)
     }

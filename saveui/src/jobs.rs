@@ -733,7 +733,7 @@ mod tests {
                 Ok(fixture.ctx())
             })
         };
-        let hub = Hub::start_with(Default::default(), Ok(fixture.ctx()), loader);
+        let hub = Hub::start(Default::default(), Ok(fixture.ctx()), loader);
         let slugs = |done: Done| {
             let Done::Refresh(Ok((games, _))) = done else {
                 panic!("expected detected games");
@@ -977,11 +977,10 @@ mod tests {
         let job = Job::SetAttempts { id, attempts: 2 };
         assert!(job.writes());
 
-        let hub = Hub::start(Default::default(), Box::new(move || Ok(ctx.clone())));
+        let (hub, _inbox) = Hub::new(Default::default(), Box::new(move || Ok(ctx.clone())));
         let Done::SetAttempts { result, .. } = run(job, &hub) else {
             panic!("expected SetAttempts");
         };
-        hub.shutdown();
         assert_eq!(result.unwrap().attempts, 2);
     }
 

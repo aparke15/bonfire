@@ -136,7 +136,7 @@ pub fn run() -> anyhow::Result<()> {
     };
     let startup_error = config_path.err().or(settings_error);
 
-    let hub = hub::Hub::start_with(
+    let hub = hub::Hub::start(
         settings.clone(),
         context,
         Box::new(|| Context::load(SettingsOverrides::default())),

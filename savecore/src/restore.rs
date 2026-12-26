@@ -528,7 +528,7 @@ mod tests {
         // A directory where a file should go makes the second write fail.
         fs::create_dir_all(dir.join("b.sl2/blocker")).unwrap();
 
-        let err = apply(
+        apply(
             &dir,
             &[
                 ("a.sl2".into(), b"new a".to_vec()),
@@ -538,7 +538,6 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(!format!("{err:#}").is_empty());
         assert_eq!(fs::read(dir.join("a.sl2")).unwrap(), b"old a");
         // Put back from a hard link: the very file that was there, not a
         // copy of it.

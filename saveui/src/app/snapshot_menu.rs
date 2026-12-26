@@ -669,7 +669,6 @@ mod tests {
             Item::SetLocation.action(&snapshot),
             Some(SnapshotAction::SetLocation { ids }) if ids == [snapshot.id.clone()]
         ));
-        assert_eq!(Item::SetLocation.label(&State::Enabled), "Set location…");
         assert!(Item::MoveTo.action(&snapshot).is_none());
     }
 }

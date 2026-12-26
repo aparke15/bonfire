@@ -189,12 +189,7 @@ pub fn select_best_candidate(
     candidates
         .iter()
         .filter(|candidate| candidate.exists)
-        .max_by_key(|candidate| {
-            (
-                !candidate.matched_patterns.is_empty(),
-                candidate.matched_patterns.len(),
-            )
-        })
+        .max_by_key(|candidate| candidate.matched_patterns.len())
 }
 
 fn save_locations_for(manifest: &GameManifest, os: Os) -> &[String] {

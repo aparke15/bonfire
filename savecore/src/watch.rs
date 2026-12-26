@@ -245,21 +245,17 @@ impl AutoBackup {
     }
 
     /// Stops the service and waits for it to finish any backup in progress.
-    pub fn stop(mut self) {
-        self.shutdown();
-    }
-
-    fn shutdown(&mut self) {
-        let _ = self.control.send(Message::Stop);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+    pub fn stop(self) {
+        drop(self);
     }
 }
 
 impl Drop for AutoBackup {
     fn drop(&mut self) {
-        self.shutdown();
+        let _ = self.control.send(Message::Stop);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 

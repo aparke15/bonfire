@@ -12,8 +12,8 @@
 
 use crate::theme::{self, Tokens};
 use eframe::egui::{
-    self, Atom, Button, Color32, Painter, Pos2, Rect, Response, Role, Shape, Stroke, Ui, Vec2,
-    Widget, WidgetInfo, pos2, vec2,
+    Atom, Button, Color32, Painter, Pos2, Rect, Response, Role, Shape, Stroke, Ui, Vec2, Widget,
+    WidgetInfo, pos2, vec2,
 };
 use std::f32::consts::{PI, TAU};
 
@@ -60,16 +60,6 @@ pub enum Icon {
 }
 
 impl Icon {
-    /// The glyphs that mark the quick slot, one per game or series.
-    pub const MARKERS: [Icon; 6] = [
-        Icon::Flame,
-        Icon::Bonfire,
-        Icon::Grace,
-        Icon::Idol,
-        Icon::Lantern,
-        Icon::Checkpoint,
-    ];
-
     pub const ALL: [Icon; 21] = [
         Icon::Flame,
         Icon::Bonfire,
@@ -280,40 +270,6 @@ impl Widget for IconButton {
 /// Short for `ui.add(IconButton::new(icon, label))`.
 pub fn icon_button(ui: &mut Ui, icon: Icon, label: impl Into<String>) -> Response {
     ui.add(IconButton::new(icon, label))
-}
-
-/// Every glyph in every built-in theme, for checking them by eye. Not part of
-/// the app's navigation: `cargo run -p saveui --example icons` shows it.
-pub fn gallery(ui: &mut Ui) {
-    for size in [SIZE, 20.0] {
-        for theme in theme::BUILT_IN {
-            let tokens = Tokens::derive(&theme.colors);
-            egui::Frame::new()
-                .fill(tokens.surfaces.base)
-                .inner_margin(egui::Margin::symmetric(8, 4))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add_sized(
-                            [96.0, size],
-                            egui::Label::new(
-                                egui::RichText::new(format!("{} {size}", theme.label))
-                                    .color(tokens.dim),
-                            ),
-                        );
-                        for icon in Icon::ALL {
-                            let tone = match icon {
-                                icon if Icon::MARKERS.contains(&icon) => Tone::Accent,
-                                Icon::Warning => Tone::Warn,
-                                _ => Tone::Ink,
-                            };
-                            let (rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
-                            paint(ui.painter(), rect, icon, tone.color(&tokens));
-                        }
-                    });
-                });
-        }
-    }
 }
 
 /// Maps the design grid into a rect and draws on it.
@@ -604,6 +560,7 @@ impl<'a> Pen<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::egui;
 
     fn run(pixels_per_point: f32, add: impl FnMut(&mut Ui)) -> egui::FullOutput {
         let ctx = egui::Context::default();

@@ -227,14 +227,6 @@ impl SettingsForm {
             HotkeySlot::Quitout => &mut self.app.quitout_key,
         }
     }
-
-    fn hotkey(&self, slot: HotkeySlot) -> &str {
-        match slot {
-            HotkeySlot::Quicksave => &self.app.quicksave_key,
-            HotkeySlot::Quickload => &self.app.quickload_key,
-            HotkeySlot::Quitout => &self.app.quitout_key,
-        }
-    }
 }
 
 fn normalize_optional_path(text: &str) -> Option<String> {
@@ -776,7 +768,7 @@ impl SaveUiApp {
                     let text = if recording {
                         format_recording_prompt(held_modifiers)
                     } else {
-                        let current = form.hotkey(slot);
+                        let current = form.hotkey_mut(slot);
                         if current.is_empty() {
                             "Unset".into()
                         } else {
@@ -802,7 +794,10 @@ impl SaveUiApp {
                         form.recording = if recording { None } else { Some(slot) };
                     }
                     // Only quitout may be left without a key.
-                    if slot == HotkeySlot::Quitout && !recording && !form.hotkey(slot).is_empty() {
+                    if slot == HotkeySlot::Quitout
+                        && !recording
+                        && !form.hotkey_mut(slot).is_empty()
+                    {
                         let clear = ui
                             .small_button("Clear")
                             .on_hover_text("Leave instant quitout without a key");

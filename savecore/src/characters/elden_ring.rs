@@ -196,16 +196,11 @@ fn slot_checksum_ok(bytes: &[u8], index: usize) -> bool {
 }
 
 /// The slot of the character being played: of the in-use slots, the one
-/// whose play time changed since `previous` (this account's save in the
-/// game's previous snapshot). With no previous save, or no change, the one
+/// whose play time changed since `previous` (the [`play_times`] of this
+/// account's save in the game's previous snapshot). With no previous save, or no change, the one
 /// with the most play time (the first of equals). `None` when no slot is in
 /// use, or when several changed, since then which was played last is unknown.
-pub fn played_slot(current: &SaveInfo, previous: Option<&SaveInfo>) -> Option<usize> {
-    played_after(current, previous.map(recorded).as_ref())
-}
-
-/// [`played_slot`], given the [`play_times`] of the previous save.
-fn played_after(current: &SaveInfo, previous: Option<&PlayTimes>) -> Option<usize> {
+fn played_slot(current: &SaveInfo, previous: Option<&PlayTimes>) -> Option<usize> {
     // Another account's save says nothing about this one's characters.
     let previous = previous.filter(|previous| previous.steam_id64 == Some(current.steam_id64));
     summary::played_slot(
@@ -270,7 +265,7 @@ pub fn place_name(slot: &Slot) -> Option<&'static str> {
 pub fn detect_location(current: &[u8], previous: Option<&PlayTimes>) -> Option<String> {
     // Only the played slot's data is used, so only its checksum is checked.
     let info = readable(current)?;
-    let index = played_after(&info, previous)?;
+    let index = played_slot(&info, previous)?;
     slot_location(current, &info, index)
 }
 
@@ -733,7 +728,7 @@ mod tests {
         let after = read(&after_bytes).unwrap();
         assert_eq!(before.slots[6].seconds_played, 8 * 60 + 16);
         assert_eq!(after.slots[6].seconds_played, 9 * 60 + 29);
-        assert_eq!(played_slot(&after, Some(&before)), Some(6));
+        assert_eq!(played_slot(&after, Some(&recorded(&before))), Some(6));
         let (with_graces_before, with_graces_after) = (
             fake::played_with_graces("played-before.sl2"),
             fake::played_with_graces("played-after.sl2"),
@@ -753,21 +748,21 @@ mod tests {
         assert!(!after.slots[9].active);
         assert!(after.slots[9].seconds_played > after.slots[0].seconds_played);
         assert_eq!(played_slot(&after, None), Some(0));
-        assert_eq!(played_slot(&after, Some(&after)), Some(0));
+        assert_eq!(played_slot(&after, Some(&recorded(&after))), Some(0));
         assert_eq!(
             detect_location(&with_graces_after, None).as_deref(),
             Some("Roundtable Hold — Table of Lost Grace")
         );
 
         // Another account's previous save doesn't count.
-        let mut other = before.clone();
-        other.steam_id64 += 1;
+        let mut other = recorded(&before);
+        other.steam_id64 = Some(FIXTURE_ID + 1);
         assert_eq!(played_slot(&after, Some(&other)), Some(0));
 
         // Two characters played since: which was last is unknown.
         let mut both = after.clone();
         both.slots[2].seconds_played += 1;
-        assert_eq!(played_slot(&both, Some(&before)), None);
+        assert_eq!(played_slot(&both, Some(&recorded(&before))), None);
 
         assert_eq!(played_slot(&read(&save(ME, &[])).unwrap(), None), None);
     }

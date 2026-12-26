@@ -41,10 +41,7 @@ pub(crate) fn read<S: Sidecar>(path: &Utf8Path) -> anyhow::Result<Option<S>> {
 /// Writes the sidecar at `path` atomically.
 pub(crate) fn write<S: Sidecar>(path: &Utf8Path, sidecar: &S) -> anyhow::Result<()> {
     let mut value = serde_json::to_value(sidecar)?;
-    let Some(fields) = value.as_object_mut() else {
-        bail!("{} must serialize as a JSON object", S::FILE_NAME);
-    };
-    fields.insert("format_version".into(), S::FORMAT_VERSION.into());
+    value["format_version"] = S::FORMAT_VERSION.into();
     write_json(path, &value)
 }
 

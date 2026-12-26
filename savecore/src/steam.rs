@@ -411,17 +411,15 @@ fn parse_kv_line(line: &str) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::app_manifest;
-    use std::{fs, time::SystemTime};
+    use crate::test_support::{TestDir, app_manifest, temp_dir};
 
     #[test]
     fn discovers_apps_from_secondary_libraryfolders_path() {
-        let root = unique_temp_dir("fake-steam-root-secondary");
+        let root = fake_steam_root();
         let primary_steamapps = root.join("steamapps");
-        let secondary_root = unique_temp_dir("fake-steam-secondary-library");
+        let secondary_root = temp_dir();
         let secondary_steamapps = secondary_root.join("steamapps");
 
-        fs::create_dir_all(&primary_steamapps).unwrap();
         fs::create_dir_all(&secondary_steamapps).unwrap();
         fs::write(
             primary_steamapps.join("libraryfolders.vdf"),
@@ -437,7 +435,7 @@ mod tests {
         )
         .unwrap();
 
-        let install = discover(std::slice::from_ref(&root), &HashSet::from([374320])).unwrap();
+        let install = discover(&[root.to_path_buf()], &HashSet::from([374320])).unwrap();
         let app = install.apps.get(&374320).unwrap();
 
         assert!(install.libraries.contains(&primary_steamapps));
@@ -447,15 +445,11 @@ mod tests {
             app.install_dir,
             secondary_steamapps.join("common/DARK SOULS III")
         );
-
-        fs::remove_dir_all(root).unwrap();
-        fs::remove_dir_all(secondary_root).unwrap();
     }
 
     #[test]
     fn reads_only_the_manifests_of_the_apps_asked_for() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = fake_steam_root(&dir);
+        let root = fake_steam_root();
         let steamapps = root.join("steamapps");
         fs::write(
             steamapps.join("appmanifest_374320.acf"),
@@ -482,7 +476,7 @@ mod tests {
         .unwrap();
 
         let install = discover(
-            std::slice::from_ref(&root),
+            &[root.to_path_buf()],
             &HashSet::from([374320, 1245620, 814380]),
         )
         .unwrap();
@@ -495,17 +489,8 @@ mod tests {
             install.apps[&1245620].install_dir,
             steamapps.join("common/ELDEN RING")
         );
-        assert_eq!(install.roots, [root]);
+        assert_eq!(install.roots, [root.to_path_buf()]);
         assert_eq!(install.libraries, [steamapps]);
-    }
-
-    fn unique_temp_dir(name: &str) -> Utf8PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        Utf8PathBuf::from_path_buf(std::env::temp_dir().join(format!("savecore-{name}-{nanos}")))
-            .unwrap()
     }
 
     fn write_png_header(path: &Utf8Path, width: u32, height: u32) {
@@ -536,8 +521,8 @@ mod tests {
         fs::write(path, bytes).unwrap();
     }
 
-    fn fake_steam_root(dir: &tempfile::TempDir) -> Utf8PathBuf {
-        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+    fn fake_steam_root() -> TestDir {
+        let root = temp_dir();
         let steamapps = root.join("steamapps");
         fs::create_dir_all(&steamapps).unwrap();
         fs::write(
@@ -566,14 +551,13 @@ mod tests {
 
     #[test]
     fn finds_flat_librarycache_hero_and_blur() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = fake_steam_root(&dir);
+        let root = fake_steam_root();
         let hero = root.join("appcache/librarycache/1245620/library_hero.jpg");
         let blur = root.join("appcache/librarycache/1245620/library_hero_blur.jpg");
         write_jpeg_header(&hero, 1920, 620);
         write_jpeg_header(&blur, 192, 62);
 
-        let install = discover(std::slice::from_ref(&root), &HashSet::new()).unwrap();
+        let install = discover(&[root.to_path_buf()], &HashSet::new()).unwrap();
         let found = install.find_hero_art(1245620, None).unwrap();
         assert_eq!(found.hero, hero);
         assert_eq!(found.blur, Some(blur));
@@ -581,13 +565,12 @@ mod tests {
 
     #[test]
     fn finds_hashed_subfolder_hero_one_level_deep_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = fake_steam_root(&dir);
+        let root = fake_steam_root();
         // Too deep (two subfolders): must be ignored.
         let too_deep = root.join("appcache/librarycache/2622380/a1b2c3/nested/library_hero.jpg");
         write_jpeg_header(&too_deep, 1920, 620);
 
-        let install = discover(std::slice::from_ref(&root), &HashSet::new()).unwrap();
+        let install = discover(&[root.to_path_buf()], &HashSet::new()).unwrap();
         assert_eq!(install.find_hero_art(2622380, None), None);
 
         // One subfolder deep (hashed layout like Nightreign): found.
@@ -603,8 +586,7 @@ mod tests {
 
     #[test]
     fn custom_grid_art_wins_over_librarycache_and_png_wins_over_jpg() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = fake_steam_root(&dir);
+        let root = fake_steam_root();
         // SteamID64 = 76561198000000000 => account id = 39734272.
         let steam_id64 = "76561198000000000";
         let account_id = 39_734_272u32;
@@ -615,7 +597,7 @@ mod tests {
         let custom_jpg = root.join(format!("userdata/{account_id}/config/grid/374320_hero.jpg"));
         write_jpeg_header(&custom_jpg, 1920, 620);
 
-        let install = discover(std::slice::from_ref(&root), &HashSet::new()).unwrap();
+        let install = discover(&[root.to_path_buf()], &HashSet::new()).unwrap();
         // Without a Steam ID, flat librarycache wins.
         assert_eq!(install.find_hero_art(374320, None).unwrap().hero, flat);
         // With the Steam ID, custom grid jpg beats flat librarycache.
@@ -633,8 +615,7 @@ mod tests {
 
     #[test]
     fn returns_none_when_no_hero_cached() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = fake_steam_root(&dir);
+        let root = fake_steam_root();
         // Only a header and icon exist, no library_hero.jpg (common in Steam).
         write_jpeg_header(
             &root.join("appcache/librarycache/1888160/header.jpg"),
@@ -647,15 +628,14 @@ mod tests {
             32,
         );
 
-        let install = discover(std::slice::from_ref(&root), &HashSet::new()).unwrap();
+        let install = discover(&[root.to_path_buf()], &HashSet::new()).unwrap();
         assert_eq!(install.find_hero_art(1888160, None), None);
         assert_eq!(install.find_hero_art(999999, None), None);
     }
 
     #[test]
     fn ignores_hero_images_with_wrong_aspect_ratio_or_corrupt_header() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = fake_steam_root(&dir);
+        let root = fake_steam_root();
 
         // Square image named library_hero.jpg (1:1).
         write_jpeg_header(
@@ -674,7 +654,7 @@ mod tests {
         fs::create_dir_all(corrupt.parent().unwrap()).unwrap();
         fs::write(&corrupt, b"not an image").unwrap();
 
-        let install = discover(std::slice::from_ref(&root), &HashSet::new()).unwrap();
+        let install = discover(&[root.to_path_buf()], &HashSet::new()).unwrap();
         assert_eq!(install.find_hero_art(100, None), None);
         assert_eq!(install.find_hero_art(200, Some("76561198000000000")), None);
         assert_eq!(install.find_hero_art(300, None), None);

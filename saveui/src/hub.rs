@@ -355,11 +355,7 @@ impl Hub {
         let text = text.into();
         if let Some(file) = self.log_file.lock().unwrap().as_mut() {
             use std::io::Write;
-            let level_name = match level {
-                LogLevel::Info => "info",
-                LogLevel::Warning => "warning",
-                LogLevel::Error => "error",
-            };
+            let level_name = level.label().to_lowercase();
             let _ = writeln!(
                 file,
                 "{} {level_name:<7} {text}",

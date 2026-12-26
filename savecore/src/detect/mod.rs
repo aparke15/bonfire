@@ -72,6 +72,11 @@ impl Game {
     }
 }
 
+/// The files the game itself loads, in the order [`location`] prefers them.
+pub(crate) fn main_files(format: SaveFormat) -> &'static [&'static str] {
+    Game::of(format).main_files
+}
+
 /// Where the character being played is in a new snapshot's `files` (paths
 /// in the save directory, and contents), named for the snapshot's location.
 /// Only the game's main save files are read, never `practicing/ER0000.sl2`

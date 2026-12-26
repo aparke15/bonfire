@@ -202,6 +202,7 @@ fn decode_hero_art(path: &Utf8Path) -> Option<egui::ColorImage> {
 mod tests {
     use super::*;
     use image::{ImageFormat, Rgb, RgbImage};
+    use savecore::test_support::temp_dir;
     use std::{
         fs,
         time::{Duration, Instant},
@@ -215,8 +216,7 @@ mod tests {
 
     #[test]
     fn decodes_and_downscales_hero_png_and_jpeg() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let base = temp_dir();
 
         let big_jpg = base.join("hero.jpg");
         write_solid_image(&big_jpg, 1920, 620, ImageFormat::Jpeg);
@@ -231,8 +231,7 @@ mod tests {
 
     #[test]
     fn rejects_decoded_images_with_wrong_aspect_ratio_or_corrupt_bytes() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let base = temp_dir();
 
         let header = base.join("header.jpg");
         write_solid_image(&header, 460, 215, ImageFormat::Jpeg);
@@ -249,14 +248,13 @@ mod tests {
 
     #[test]
     fn caches_texture_once_per_game_and_caches_missing_art() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let root = temp_dir();
         let hero = root.join("appcache/librarycache/1245620/library_hero.jpg");
         write_solid_image(&hero, 620, 200, ImageFormat::Jpeg);
 
         let ctx = egui::Context::default();
         let mut cache = GameArtCache::new(Shared::default());
-        let roots = vec![root.clone()];
+        let roots = [root.to_path_buf()];
 
         // First call spawns a single background load.
         let _ = cache.backdrop(&ctx, "elden-ring", 1245620, None, &roots);

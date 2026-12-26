@@ -1324,12 +1324,12 @@ impl SaveUiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use camino::Utf8PathBuf;
+    use savecore::test_support::{TestDir, temp_dir};
     use std::fs;
 
-    fn temp_form(contents: &str) -> (tempfile::TempDir, SettingsForm) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = Utf8PathBuf::from_path_buf(dir.path().join("config.toml")).unwrap();
+    fn temp_form(contents: &str) -> (TestDir, SettingsForm) {
+        let dir = temp_dir();
+        let path = dir.join("config.toml");
         if !contents.is_empty() {
             fs::write(&path, contents).unwrap();
         }

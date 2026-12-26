@@ -3113,7 +3113,6 @@ dependencies = [
  "ksni",
  "notify-rust",
  "savecore",
- "tempfile",
  "tokio",
  "tray-icon",
  "windows-sys 0.59.0",

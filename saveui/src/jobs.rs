@@ -536,18 +536,16 @@ fn organize(ctx: &Context, game: &str, action: &Organize) -> anyhow::Result<Orga
         }
         Organize::MoveMany { moves } => {
             let mut moved = Vec::with_capacity(moves.len());
-            let mut first_folder: Option<Option<String>> = None;
-            let mut same_folder = true;
             for (id, folder) in moves {
                 let summary = api::move_snapshot(ctx, id, folder.as_deref())?;
-                match &first_folder {
-                    None => first_folder = Some(summary.folder.clone()),
-                    Some(first) if *first != summary.folder => same_folder = false,
-                    Some(_) => {}
-                }
                 moved.push((id.clone(), summary.folder));
             }
-            let uniform_folder = same_folder.then_some(first_folder).flatten();
+            let uniform_folder = match moved.as_slice() {
+                [(_, first), rest @ ..] if rest.iter().all(|(_, folder)| folder == first) => {
+                    Some(first.clone())
+                }
+                _ => None,
+            };
             let count = moved.len();
             let message = match (count, &uniform_folder) {
                 (1, Some(Some(folder))) => format!("Moved {} back to \"{folder}\"", moved[0].0),

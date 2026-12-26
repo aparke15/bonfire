@@ -414,7 +414,7 @@ pub fn show(
     if let Some(backdrop) = backdrop {
         let inset = 0.5;
         let inner_rect = card_rect.shrink(inset);
-        let inner_radius = (f32::from(corner_radius.ne) - inset).max(0.0);
+        let inner_radius = f32::from(corner_radius.ne) - inset;
         let shape = build_backdrop_shape(
             inner_rect,
             inner_radius,
@@ -487,9 +487,6 @@ pub fn text_scrim_alpha(tokens: &Tokens, card_fill: Color32) -> u8 {
 /// Aspect-preserving `cover` UV rectangle so `image_size` fills `target_size`
 /// without stretching.
 fn cover_uv(target_size: Vec2, image_size: Vec2) -> Rect {
-    if target_size.x <= 0.0 || target_size.y <= 0.0 || image_size.x <= 0.0 || image_size.y <= 0.0 {
-        return Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    }
     let target_aspect = target_size.x / target_size.y;
     let image_aspect = image_size.x / image_size.y;
     if image_aspect > target_aspect {
@@ -508,7 +505,7 @@ fn cover_uv(target_size: Vec2, image_size: Vec2) -> Rect {
 /// right corners so text stays readable in every theme and buttons pop cleanly.
 fn build_backdrop_shape(
     inner_rect: Rect,
-    corner_radius: f32,
+    radius: f32,
     card_fill: Color32,
     tokens: &Tokens,
     backdrop: CardBackdrop,
@@ -521,9 +518,6 @@ fn build_backdrop_shape(
 
     let art_left = inner_rect.left() + inner_rect.width() * 0.30;
     let art_rect = Rect::from_min_max(pos2(art_left, inner_rect.top()), inner_rect.right_bottom());
-    let radius = corner_radius
-        .min(art_rect.width() * 0.5)
-        .min(art_rect.height() * 0.5);
     let uv = cover_uv(art_rect.size(), backdrop.size);
 
     let text_alpha = text_scrim_alpha(tokens, card_fill);
@@ -540,25 +534,18 @@ fn build_backdrop_shape(
 
     // Build sorted x-stops covering the gradient breakpoints and rounded right
     // corners so each vertical strip has exact corner curvature and alpha.
-    let arc_start = (art_rect.right() - radius).max(art_rect.left());
+    let arc_start = art_rect.right() - radius;
     let mut xs = vec![art_rect.left(), text_stop_x, arc_start];
-    if radius > 0.5 {
-        const ARC_STEPS: usize = 10;
-        for step in 1..=ARC_STEPS {
-            let angle = (step as f32 / ARC_STEPS as f32) * std::f32::consts::FRAC_PI_2;
-            xs.push(arc_start + radius * angle.sin());
-        }
-    } else {
-        xs.push(art_rect.right());
+    const ARC_STEPS: usize = 10;
+    for step in 1..=ARC_STEPS {
+        let angle = (step as f32 / ARC_STEPS as f32) * std::f32::consts::FRAC_PI_2;
+        xs.push(arc_start + radius * angle.sin());
     }
     xs.sort_by(f32::total_cmp);
     xs.dedup_by(|a, b| (*a - *b).abs() < 0.25);
-    if xs.len() < 2 {
-        return Shape::Noop;
-    }
 
     let corner_inset_y = |x: f32| -> f32 {
-        if radius <= 0.5 || x <= arc_start {
+        if x <= arc_start {
             0.0
         } else {
             let dx = (x - arc_start).min(radius);

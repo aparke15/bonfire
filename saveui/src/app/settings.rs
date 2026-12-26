@@ -195,10 +195,6 @@ impl SettingsForm {
         self.backup_root = normalize_optional_path(&self.backup_root).unwrap_or_default();
         self.steam_root_override =
             normalize_optional_path(&self.steam_root_override).unwrap_or_default();
-        if let Ok(core) = &mut self.core {
-            core.paths.backup_root = normalize_optional_path(&self.backup_root);
-            core.paths.steam_root_override = normalize_optional_path(&self.steam_root_override);
-        }
         self.app.quicksave_key = self.app.quicksave_key.trim().to_string();
         self.app.quickload_key = self.app.quickload_key.trim().to_string();
         self.app.quitout_key = self.app.quitout_key.trim().to_string();

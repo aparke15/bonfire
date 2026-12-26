@@ -154,34 +154,25 @@ impl GameArtCache {
 }
 
 fn load_art_worker(key: ArtKey, sender: &Sender<ArtUpdate>, shared: &Shared) {
-    let Some(found) = steam::find_hero_art(&key.roots, key.appid, key.steam_id64.as_deref()) else {
-        let _ = sender.send(ArtUpdate {
-            key,
-            image: None,
-            is_final: true,
-        });
-        shared.wake();
-        return;
-    };
-
-    if let Some(blur_path) = &found.blur
-        && let Some(blur_image) = decode_hero_art(blur_path, MAX_HERO_WIDTH)
-    {
+    let send = |image, is_final| {
         let _ = sender.send(ArtUpdate {
             key: key.clone(),
-            image: Some(blur_image),
-            is_final: false,
+            image,
+            is_final,
         });
         shared.wake();
+    };
+    let found = steam::find_hero_art(&key.roots, key.appid, key.steam_id64.as_deref());
+    if let Some(blur) = found
+        .as_ref()
+        .and_then(|art| decode_hero_art(art.blur.as_ref()?, MAX_HERO_WIDTH))
+    {
+        send(Some(blur), false);
     }
-
-    let full_image = decode_hero_art(&found.hero, MAX_HERO_WIDTH);
-    let _ = sender.send(ArtUpdate {
-        key,
-        image: full_image,
-        is_final: true,
-    });
-    shared.wake();
+    send(
+        found.and_then(|art| decode_hero_art(&art.hero, MAX_HERO_WIDTH)),
+        true,
+    );
 }
 
 /// Decodes a locally cached PNG or JPEG hero image, checks that its decoded

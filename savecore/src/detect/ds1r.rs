@@ -23,9 +23,8 @@
 
 mod places;
 
-use super::summary::{InUse, Layout, Menu};
+use super::summary::{InUse, Layout};
 use crate::characters::layout::{Container, Encrypted, Level, SaveLayout, u32_at};
-use crate::snapshot::PlayTimes;
 
 /// The main save file. The game's backup (`DRAKS0005.sl2.bak`) is another
 /// copy.
@@ -63,32 +62,6 @@ pub(crate) const SAVE: SaveLayout = SaveLayout {
     level: Some(Level::U32(0x24)),
     place: |summary| places::name(u32_at(summary, LAYOUT.place_id)),
 };
-
-/// Where the character being played is (see [`Menu::played`]) in the main
-/// save file `current`, named with the game's own text ([`places`]).
-/// `previous` holds the [`play_times`] of the same file in the game's
-/// previous snapshot, if any.
-/// `None` on any doubt: a file that isn't a Dark Souls Remastered save, a
-/// menu block that doesn't decrypt, no clear character, or a place the
-/// game's text doesn't name.
-pub fn detect_location(current: &[u8], previous: Option<&PlayTimes>) -> Option<String> {
-    let menu = read_menu(current)?;
-    let index = menu.played(previous)?;
-    places::name(menu.slots[index].place_id).map(str::to_string)
-}
-
-/// The summaries in `bytes`, when it's a Dark Souls Remastered save whose
-/// menu block decrypts.
-fn read_menu(bytes: &[u8]) -> Option<Menu> {
-    LAYOUT.read(&SAVE.menu(bytes)?)
-}
-
-/// The play times the game's next snapshot compares with this file's (see
-/// [`PlayTimes`]), when `bytes` is a Dark Souls Remastered save whose
-/// menu block decrypts.
-pub fn play_times(bytes: &[u8]) -> Option<PlayTimes> {
-    read_menu(bytes).map(|menu| menu.recorded())
-}
 
 #[cfg(test)]
 pub(crate) mod fake {
@@ -171,9 +144,9 @@ mod tests {
     use super::*;
     use crate::detect::{ds3, sl2};
 
-    /// [`super::detect_location`], given the previous file itself.
+    /// [`SaveLayout::detect_location`], given the previous file itself.
     fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
-        super::detect_location(current, previous.and_then(play_times).as_ref())
+        SAVE.detect_location(current, previous.and_then(|p| SAVE.play_times(p)).as_ref())
     }
 
     /// Three characters, as on the route seen in real snapshots: a new one

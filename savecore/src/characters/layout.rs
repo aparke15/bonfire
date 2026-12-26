@@ -20,6 +20,7 @@ use crate::detect::{
     sl2,
     summary::{self, InUse, SLOT_COUNT},
 };
+use crate::snapshot::PlayTimes;
 use anyhow::{Context as _, anyhow, bail, ensure};
 use md5::{Digest, Md5};
 use std::{borrow::Cow, ops::Range};
@@ -204,6 +205,26 @@ impl SaveLayout {
     /// block matches its MD5.
     pub fn menu<'a>(&self, bytes: &'a [u8]) -> Option<Cow<'a, [u8]>> {
         self.checked_menu(bytes, "its").ok()
+    }
+
+    /// The play times the game's next snapshot compares with this file's
+    /// (see [`PlayTimes`]), when `bytes` is this game's save and its menu
+    /// block can be read.
+    pub fn play_times(&self, bytes: &[u8]) -> Option<PlayTimes> {
+        let menu = self.summaries.read(&self.menu(bytes)?)?;
+        Some(menu.recorded())
+    }
+
+    /// Where the character being played is (see [`summary::Menu::played`])
+    /// in the main save file `current`, named with the game's own text.
+    /// `previous` holds the [`play_times`](Self::play_times) of the same
+    /// file in the game's previous snapshot, if any. `None` on any doubt: a
+    /// file that isn't this game's save, a menu block that can't be read, no
+    /// clear character, or a place the game's text doesn't name.
+    pub fn detect_location(&self, current: &[u8], previous: Option<&PlayTimes>) -> Option<String> {
+        let menu = self.menu(current)?;
+        let index = self.summaries.read(&menu)?.played(previous)?;
+        (self.place)(menu.get(self.summary(index))?).map(str::to_string)
     }
 
     /// The menu block's data, or why it can't be read: the file isn't this

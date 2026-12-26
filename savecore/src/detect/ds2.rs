@@ -30,9 +30,8 @@
 
 mod places;
 
-use super::summary::{InUse, Layout, Menu};
+use super::summary::{InUse, Layout};
 use crate::characters::layout::{Container, Encrypted, Level, SaveLayout, u32_at};
-use crate::snapshot::PlayTimes;
 
 /// The original release's main save file. The game's backup
 /// (`DARKSII0000.sl2.bak`) is another copy.
@@ -82,45 +81,6 @@ const fn save_layout(what: &'static str, key: [u8; 16]) -> SaveLayout {
         level: Some(Level::U16(0x4E)),
         place: |summary| places::name(u32_at(summary, LAYOUT.place_id)),
     }
-}
-
-/// Where the character being played is (see [`Menu::played`]) in the
-/// original release's main save file `current`, named with the game's own
-/// text ([`places`]). `previous` holds the [`play_times`] of the same file
-/// in the game's previous snapshot, if any. `None` on any doubt: a file
-/// that isn't this release's save, a menu block that doesn't decrypt, no
-/// clear character, or a place the game's text doesn't name.
-pub fn detect_location(current: &[u8], previous: Option<&PlayTimes>) -> Option<String> {
-    detect(&SAVE, current, previous)
-}
-
-/// [`detect_location`] for Scholar of the First Sin.
-pub fn detect_sotfs_location(current: &[u8], previous: Option<&PlayTimes>) -> Option<String> {
-    detect(&SOTFS_SAVE, current, previous)
-}
-
-fn detect(save: &SaveLayout, current: &[u8], previous: Option<&PlayTimes>) -> Option<String> {
-    let menu = read_menu(save, current)?;
-    let index = menu.played(previous)?;
-    places::name(menu.slots[index].place_id).map(str::to_string)
-}
-
-/// The play times the game's next snapshot compares with this file's (see
-/// [`PlayTimes`]), when `bytes` is the original release's save whose menu
-/// block decrypts.
-pub fn play_times(bytes: &[u8]) -> Option<PlayTimes> {
-    read_menu(&SAVE, bytes).map(|menu| menu.recorded())
-}
-
-/// [`play_times`] for Scholar of the First Sin.
-pub fn sotfs_play_times(bytes: &[u8]) -> Option<PlayTimes> {
-    read_menu(&SOTFS_SAVE, bytes).map(|menu| menu.recorded())
-}
-
-/// The summaries in `bytes`, when it's `save`'s release's save whose menu
-/// block decrypts.
-fn read_menu(save: &SaveLayout, bytes: &[u8]) -> Option<Menu> {
-    LAYOUT.read(&save.menu(bytes)?)
 }
 
 #[cfg(test)]
@@ -213,14 +173,9 @@ mod tests {
     use crate::detect::{ds3, sl2};
     use std::ops::Range;
 
-    /// [`super::detect_location`], given the previous file itself.
+    /// [`SaveLayout::detect_location`], given the previous file itself.
     fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
-        super::detect_location(current, previous.and_then(play_times).as_ref())
-    }
-
-    /// [`super::detect_sotfs_location`], given the previous file itself.
-    fn detect_sotfs_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
-        super::detect_sotfs_location(current, previous.and_then(sotfs_play_times).as_ref())
+        SAVE.detect_location(current, previous.and_then(|p| SAVE.play_times(p)).as_ref())
     }
 
     fn character(slot: usize, seconds_played: u32, place_id: u32) -> Character {
@@ -286,12 +241,12 @@ mod tests {
     fn each_release_reads_its_own_saves_with_its_own_key() {
         let sotfs = save(SOTFS, &[character(0, 192_573, 10_150_000)]);
         assert_eq!(
-            detect_sotfs_location(&sotfs, None).as_deref(),
+            SOTFS_SAVE.detect_location(&sotfs, None).as_deref(),
             Some("Aldia's Keep")
         );
         assert_eq!(detect_location(&sotfs, None), None);
         let original = two([247_627, 60_000]);
-        assert_eq!(detect_sotfs_location(&original, None), None);
+        assert_eq!(SOTFS_SAVE.detect_location(&original, None), None);
     }
 
     #[test]

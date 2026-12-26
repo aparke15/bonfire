@@ -12,50 +12,49 @@ pub(crate) mod sekiro;
 pub(crate) mod sl2;
 pub(crate) mod summary;
 
-use crate::{LocationFormat, characters::elden_ring, snapshot::PlayTimes};
+use crate::{
+    LocationFormat,
+    characters::{elden_ring, layout::SaveLayout},
+    snapshot::PlayTimes,
+};
 use std::collections::BTreeMap;
-
-/// The play times a main save file records (see [`PlayTimes`]), or `None`
-/// when it isn't a readable save of the game.
-type ReadPlayTimes = fn(&[u8]) -> Option<PlayTimes>;
-/// Where the character being played is in a main save file, given the play
-/// times of the same file in the game's previous snapshot.
-type Detect = fn(&[u8], Option<&PlayTimes>) -> Option<String>;
 
 /// How a game's location is read.
 struct Game {
     /// The main save files, in the order [`location`] prefers them.
     main_files: &'static [&'static str],
-    play_times: ReadPlayTimes,
-    detect: Detect,
+    /// `None` for Elden Ring, which names graces and compares accounts too.
+    save: Option<&'static SaveLayout>,
 }
 
 impl Game {
     fn of(format: LocationFormat) -> Self {
-        let (main_files, play_times, detect): (&[&str], ReadPlayTimes, Detect) = match format {
-            LocationFormat::EldenRing => (
-                &elden_ring::MAIN_FILES,
-                elden_ring::play_times,
-                elden_ring::detect_location,
-            ),
-            LocationFormat::Sekiro => (
-                &sekiro::MAIN_FILES,
-                sekiro::play_times,
-                sekiro::detect_location,
-            ),
-            LocationFormat::Ds1r => (&ds1r::MAIN_FILES, ds1r::play_times, ds1r::detect_location),
-            LocationFormat::Ds2 => (&ds2::MAIN_FILES, ds2::play_times, ds2::detect_location),
-            LocationFormat::Ds2Sotfs => (
-                &ds2::SOTFS_MAIN_FILES,
-                ds2::sotfs_play_times,
-                ds2::detect_sotfs_location,
-            ),
-            LocationFormat::Ds3 => (&ds3::MAIN_FILES, ds3::play_times, ds3::detect_location),
+        let (main_files, save): (&[&str], _) = match format {
+            LocationFormat::EldenRing => (&elden_ring::MAIN_FILES, None),
+            LocationFormat::Sekiro => (&sekiro::MAIN_FILES, Some(&sekiro::SAVE)),
+            LocationFormat::Ds1r => (&ds1r::MAIN_FILES, Some(&ds1r::SAVE)),
+            LocationFormat::Ds2 => (&ds2::MAIN_FILES, Some(&ds2::SAVE)),
+            LocationFormat::Ds2Sotfs => (&ds2::SOTFS_MAIN_FILES, Some(&ds2::SOTFS_SAVE)),
+            LocationFormat::Ds3 => (&ds3::MAIN_FILES, Some(&ds3::SAVE)),
         };
-        Self {
-            main_files,
-            play_times,
-            detect,
+        Self { main_files, save }
+    }
+
+    /// The play times a main save file records (see [`PlayTimes`]), or
+    /// `None` when it isn't a readable save of the game.
+    fn play_times(&self, bytes: &[u8]) -> Option<PlayTimes> {
+        match self.save {
+            Some(save) => save.play_times(bytes),
+            None => elden_ring::play_times(bytes),
+        }
+    }
+
+    /// Where the character being played is in a main save file, given the
+    /// play times of the same file in the game's previous snapshot.
+    fn detect(&self, current: &[u8], previous: Option<&PlayTimes>) -> Option<String> {
+        match self.save {
+            Some(save) => save.detect_location(current, previous),
+            None => elden_ring::detect_location(current, previous),
         }
     }
 
@@ -108,15 +107,15 @@ pub(crate) fn location(
         Some((path, current)) => {
             let previous = previous(path).and_then(|previous| match previous {
                 Previous::PlayTimes(play_times) => Some(play_times),
-                Previous::Contents(bytes) => (game.play_times)(&bytes),
+                Previous::Contents(bytes) => game.play_times(&bytes),
             });
-            (game.detect)(current, previous.as_ref())
+            game.detect(current, previous.as_ref())
         }
         None => {
             // Compared with itself, no slot changed: the same as having no
             // previous snapshot.
             let (_, current) = candidates.first()?;
-            (game.detect)(current, None)
+            game.detect(current, None)
         }
     }
 }
@@ -131,7 +130,7 @@ pub(crate) fn play_times(
     let game = Game::of(format);
     game.main_files(files)
         .into_iter()
-        .filter_map(|(path, bytes)| Some((path.clone(), (game.play_times)(bytes)?)))
+        .filter_map(|(path, bytes)| Some((path.clone(), game.play_times(bytes)?)))
         .collect()
 }
 

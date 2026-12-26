@@ -346,7 +346,7 @@ pub(crate) fn copy(
 #[cfg(test)]
 mod tests {
     use super::elden_ring::fake::{self, Character};
-    use crate::{api, test_support::Fixture, types::*};
+    use crate::{api, context::Context, test_support::Fixture, types::*};
     use std::fs;
 
     const ME: u64 = 76_561_198_000_000_000;
@@ -354,6 +354,14 @@ mod tests {
 
     fn live(fixture: &Fixture) -> Vec<u8> {
         fs::read(fixture.save_dir.join("ER0000.sl2")).unwrap()
+    }
+
+    fn list(ctx: &Context) -> CharactersResult {
+        let request = CharactersRequest {
+            game_slug: "elden-ring".into(),
+            ..Default::default()
+        };
+        api::list_characters(ctx, &request).unwrap()
     }
 
     fn names(result: &CharactersResult) -> Vec<Option<String>> {
@@ -372,16 +380,7 @@ mod tests {
             }],
         ));
         let ctx = fixture.ctx();
-        let snapshot = api::backup_game(
-            &ctx,
-            &BackupRequest {
-                game_slug: "elden-ring".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .snapshot_id
-        .unwrap();
+        let snapshot = fixture.backup("elden-ring").snapshot_id.unwrap();
         // Play on: the runner's slot now holds someone else.
         fs::write(
             fixture.save_dir.join("ER0000.sl2"),
@@ -436,14 +435,7 @@ mod tests {
         assert_eq!(result.replaced, None);
         let safety = result.safety_backup.unwrap();
 
-        let now = api::list_characters(
-            &ctx,
-            &CharactersRequest {
-                game_slug: "elden-ring".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let now = list(&ctx);
         assert_eq!(names(&now)[0].as_deref(), Some("Main"));
         assert_eq!(names(&now)[1].as_deref(), Some("Runner"));
         assert!(now.slots.iter().all(|slot| slot.checksum_ok));
@@ -512,16 +504,7 @@ mod tests {
         );
         fs::write(fixture.save_dir.join("ER0000.sl2"), &friend).unwrap();
         let ctx = fixture.ctx();
-        let snapshot = api::backup_game(
-            &ctx,
-            &BackupRequest {
-                game_slug: "elden-ring".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .snapshot_id
-        .unwrap();
+        let snapshot = fixture.backup("elden-ring").snapshot_id.unwrap();
         fs::write(fixture.save_dir.join("ER0000.sl2"), fake::save(ME, &[])).unwrap();
 
         let result = api::copy_character(
@@ -564,14 +547,7 @@ mod tests {
 
         for (account, name) in [(ME, "Mine"), (FRIEND, "Second")] {
             fixture.write_config(&format!("[steam_ids]\nelden-ring = \"{account}\"\n"));
-            let listed = api::list_characters(
-                &fixture.ctx(),
-                &CharactersRequest {
-                    game_slug: "elden-ring".into(),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+            let listed = list(&fixture.ctx());
             assert_eq!(listed.steam_id64, Some(account.to_string()));
             assert_eq!(names(&listed)[0].as_deref(), Some(name));
         }
@@ -815,16 +791,7 @@ mod tests {
         assert_eq!(files, ["DS30000.co2", "DS30000.sl2"]);
         assert_eq!(listed.steam_id64, Some(FRIEND.to_string()));
         assert_eq!(listed.slots[4].label(), "Guest, level 88");
-        let snapshot = api::backup_game(
-            &ctx,
-            &BackupRequest {
-                game_slug: "ds3".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .snapshot_id
-        .unwrap();
+        let snapshot = fixture.backup("ds3").snapshot_id.unwrap();
         fs::write(fixture.save_file(), ds3::save(&[])).unwrap();
 
         let result = api::copy_character(
@@ -894,14 +861,7 @@ mod tests {
         );
 
         // Listing only reads, so it doesn't wait for the game to close.
-        let listed = api::list_characters(
-            &fixture.ctx_running("eldenring.exe"),
-            &CharactersRequest {
-                game_slug: "elden-ring".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let listed = list(&fixture.ctx_running("eldenring.exe"));
         assert_eq!(names(&listed)[0].as_deref(), Some("Main"));
 
         let error = api::list_characters(

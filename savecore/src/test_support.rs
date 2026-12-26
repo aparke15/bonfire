@@ -10,7 +10,7 @@ use crate::{
     context::Context,
     process::{ProcessInfo, ProcessProvider},
     snapshot::{METADATA_FILE, SnapshotKind},
-    types::SnapshotFilter,
+    types::{BackupRequest, BackupResult, SnapshotFilter},
 };
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, Duration, Utc};
@@ -361,6 +361,15 @@ impl Fixture {
 
     pub fn ctx_running(&self, exe: &str) -> Context {
         self.ctx_with(FakeProcesses(vec![process_named(exe)]))
+    }
+
+    /// A manual snapshot of `game`'s live save.
+    pub fn backup(&self, game: &str) -> BackupResult {
+        let request = BackupRequest {
+            game_slug: game.into(),
+            ..Default::default()
+        };
+        crate::api::backup_game(&self.ctx(), &request).unwrap()
     }
 
     /// A context for the fixture that sees `processes` as the process table

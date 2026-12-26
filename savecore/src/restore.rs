@@ -622,17 +622,7 @@ mod tests {
     #[test]
     fn a_restore_reads_the_process_table_once() {
         let fixture = Fixture::ds3();
-        let ctx = fixture.ctx();
-        let snapshot = crate::api::backup_game(
-            &ctx,
-            &BackupRequest {
-                game_slug: "ds3".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .snapshot_id
-        .unwrap();
+        let snapshot = fixture.backup("ds3").snapshot_id.unwrap();
         fs::write(fixture.save_file(), b"changed since").unwrap();
         let processes = crate::test_support::CountedProcesses::running("DarkSoulsIII.exe");
         let ctx = fixture.ctx_with(processes.clone());
@@ -667,12 +657,7 @@ mod tests {
     /// restoring it left, which are all that retention keeps.
     fn full_of_safety_snapshots(fixture: &Fixture) -> (String, String) {
         fixture.write_config("[retention]\nsafety = 2\n");
-        let request = BackupRequest {
-            game_slug: "ds3".into(),
-            ..Default::default()
-        };
-        let manual = crate::api::backup_game(&fixture.ctx(), &request).unwrap();
-        let manual = manual.snapshot_id.unwrap();
+        let manual = fixture.backup("ds3").snapshot_id.unwrap();
         let [oldest, _] = ["first try", "second try"].map(|contents| {
             fs::write(fixture.save_file(), contents).unwrap();
             let result = restore(fixture, &manual).unwrap();

@@ -683,7 +683,7 @@ mod tests {
     use std::fs;
 
     fn backup(fixture: &Fixture) -> BackupResult {
-        backup_of(&fixture.ctx(), None)
+        fixture.backup("ds3")
     }
 
     fn backup_of(ctx: &Context, steam_id64: Option<&str>) -> BackupResult {

@@ -441,10 +441,7 @@ fn prepare_out_dir(dir: &Utf8Path) -> anyhow::Result<Utf8PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        test_support::Fixture,
-        types::{BackupRequest, RestoreRequest},
-    };
+    use crate::{test_support::Fixture, types::RestoreRequest};
 
     fn reading<'a>(ctx: &'a Context) -> SaveReading<'a> {
         read_save(
@@ -481,16 +478,7 @@ mod tests {
             snapshot: snapshot.into(),
             ..Default::default()
         };
-        let manual = crate::api::backup_game(
-            &fixture.ctx(),
-            &BackupRequest {
-                game_slug: "ds3".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .snapshot_id
-        .unwrap();
+        let manual = fixture.backup("ds3").snapshot_id.unwrap();
         fs::write(fixture.save_file(), b"attempt 1").unwrap();
         let first_safety = crate::api::restore_game(&fixture.ctx(), &request(&manual), false)
             .unwrap()

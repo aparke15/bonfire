@@ -383,14 +383,7 @@ mod tests {
     #[test]
     fn unchanged_saves_are_not_backed_up_again() {
         let fixture = Fixture::ds3();
-        let manual = api::backup_game(
-            &fixture.ctx(),
-            &crate::types::BackupRequest {
-                game_slug: "ds3".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let manual = fixture.backup("ds3");
         let (_service, events) = AutoBackup::start(
             fixture.ctx(),
             "ds3",

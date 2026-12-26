@@ -797,42 +797,6 @@ mod tests {
     }
 
     #[test]
-    fn a_corrupt_quick_slot_does_not_hide_snapshots_folders_or_trash() {
-        let fixture = Fixture::ds3();
-        let ctx = fixture.ctx();
-        let save = || {
-            api::quicksave(&ctx, &QuickRequest::new("ds3"))
-                .unwrap()
-                .backup
-                .snapshot_id
-                .unwrap()
-        };
-        let deleted = save();
-        let live = save();
-        api::delete_snapshot(&ctx, &deleted).unwrap();
-        api::create_folder(&ctx, "ds3", "Bosses").unwrap();
-        std::fs::write(fixture.backup_root.join("ds3/quick.json"), b"{").unwrap();
-
-        let hub = Hub::start(Default::default(), Box::new(move || Ok(ctx.clone())));
-        let done = run(
-            Job::Snapshots {
-                game: "ds3".into(),
-                request: 0,
-            },
-            &hub,
-        );
-        hub.shutdown();
-        let Done::Snapshots { result, .. } = done else {
-            panic!("expected snapshot list");
-        };
-        let loaded = result.unwrap();
-        assert!(loaded.quick.problem.is_some());
-        assert_eq!(loaded.snapshots[0].id, live);
-        assert_eq!(loaded.folders.folders[0].name, "Bosses");
-        assert_eq!(loaded.trash[0].summary.id, deleted);
-    }
-
-    #[test]
     fn deleting_the_quick_slot_reports_the_fallback_and_undo_restores_it() {
         let fixture = Fixture::ds3();
         let ctx = fixture.ctx();

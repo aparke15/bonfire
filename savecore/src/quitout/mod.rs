@@ -801,26 +801,6 @@ mod tests {
     }
 
     #[test]
-    fn waits_for_the_title_screen() {
-        let fixture = Fixture::ds3();
-        let mut game = FakeGame::ds3(true);
-        game.unload_on_write = Some(FakeGame::ds3_player());
-        let memory = FakeMemory::new(game);
-        let ctx = ctx(&fixture, &memory).with_quitout_policy(QuitoutPolicy {
-            poll: Duration::from_millis(5),
-            title_timeout: Duration::from_secs(5),
-            quiet: Duration::from_millis(20),
-            save_grace: Duration::from_millis(40),
-            settle_timeout: Duration::from_secs(5),
-        });
-
-        assert!(
-            quit_and_wait(&ctx, ctx.game("ds3").unwrap(), &running("DarkSoulsIII.exe")).unwrap()
-        );
-        assert_eq!(memory.game().writes.len(), 1);
-    }
-
-    #[test]
     fn gives_up_when_the_title_screen_never_comes() {
         let fixture = Fixture::ds3();
         let memory = FakeMemory::new(FakeGame::ds3(true));

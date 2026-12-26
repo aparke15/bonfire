@@ -28,8 +28,10 @@ use std::{
 pub struct Hotkeys {
     manager: Option<GlobalHotKeyManager>,
     registered: Vec<HotKey>,
-    /// The actions with a key in the settings.
-    bound: Vec<QuickAction>,
+    /// The actions with a key in the settings; none while hotkeys are off or
+    /// paused.
+    bound: Arc<Mutex<Vec<QuickAction>>>,
+    paused: bool,
     actions: Arc<Mutex<HashMap<u32, QuickAction>>>,
     status: String,
     #[cfg(target_os = "linux")]
@@ -44,7 +46,8 @@ impl Hotkeys {
         Self {
             manager: None,
             registered: Vec::new(),
-            bound: Vec::new(),
+            bound: Arc::default(),
+            paused: false,
             actions: Arc::default(),
             status: String::new(),
             #[cfg(target_os = "linux")]
@@ -74,7 +77,8 @@ impl Hotkeys {
         Self {
             manager,
             registered: Vec::new(),
-            bound: Vec::new(),
+            bound: Arc::default(),
+            paused: false,
             actions,
             status,
             #[cfg(target_os = "linux")]
@@ -83,23 +87,42 @@ impl Hotkeys {
         }
     }
 
-    /// Registers the keys from `settings`, replacing any previous ones.
-    pub fn apply(&mut self, settings: &AppSettings) {
+    /// Lets go of every key.
+    fn release(&mut self) {
         if let Some(manager) = &self.manager {
             let _ = manager.unregister_all(&self.registered);
         }
         self.registered.clear();
-        self.bound.clear();
+        self.bound.lock().unwrap().clear();
         self.actions.lock().unwrap().clear();
+        #[cfg(windows)]
+        crate::keyhook::set_bindings(self.hub.clone(), &[]);
+    }
+
+    /// Lets go of every key until the next [`Self::apply`], so pressing one
+    /// that is bound only reaches the window.
+    pub fn pause(&mut self) {
+        if !self.paused {
+            self.release();
+            self.paused = true;
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Registers the keys from `settings`, replacing any previous ones.
+    pub fn apply(&mut self, settings: &AppSettings) {
+        self.release();
+        self.paused = false;
         if !settings.hotkeys_enabled {
-            #[cfg(windows)]
-            crate::keyhook::set_bindings(self.hub.clone(), &[]);
             self.status = "Hotkeys are turned off".into();
             return;
         }
 
         let bindings = bindings(settings);
-        self.bound = bindings.iter().map(|(action, _)| *action).collect();
+        *self.bound.lock().unwrap() = bindings.iter().map(|(action, _)| *action).collect();
         let mut problems = Vec::new();
         if let Some(manager) = &self.manager {
             for &(action, key) in &bindings {
@@ -139,11 +162,13 @@ impl Hotkeys {
         if std::env::var_os("WAYLAND_DISPLAY").is_some() && self.portal.is_none() {
             // The portal session is bound once per run; key changes apply to
             // it after a restart (some desktops let the user rebind there).
+            // An action that loses its key stops working at once.
             self.portal = Some(portal::Portal::start(
                 bindings
                     .iter()
                     .map(|(action, key)| (*action, portal::trigger(key)))
                     .collect(),
+                self.bound.clone(),
                 self.hub.clone(),
             ));
         }
@@ -152,7 +177,7 @@ impl Hotkeys {
     /// Whether every bound action has a registered shortcut on this desktop.
     pub fn fully_registered(&self) -> bool {
         let actions = self.actions.lock().unwrap();
-        self.bound.iter().copied().all(|action| {
+        self.bound.lock().unwrap().iter().copied().all(|action| {
             #[cfg(target_os = "linux")]
             if self
                 .portal
@@ -212,7 +237,13 @@ mod portal {
     }
 
     impl Portal {
-        pub fn start(bindings: Vec<(QuickAction, String)>, hub: Sender<HubCommand>) -> Self {
+        /// Asks the desktop for `bindings`. A shortcut only does something
+        /// while its action is in `active`.
+        pub fn start(
+            bindings: Vec<(QuickAction, String)>,
+            active: Arc<Mutex<Vec<QuickAction>>>,
+            hub: Sender<HubCommand>,
+        ) -> Self {
             let status = Arc::new(Mutex::new(Status {
                 message: "connecting".into(),
                 bound: Vec::new(),
@@ -225,14 +256,15 @@ mod portal {
                         .enable_all()
                         .build();
                     let message = match result {
-                        Ok(runtime) => match runtime.block_on(run(&bindings, &hub, &thread_status))
-                        {
-                            Ok(()) => "disconnected".into(),
-                            Err(ashpd::Error::PortalNotFound(_)) => {
-                                "not offered by this desktop".into()
+                        Ok(runtime) => {
+                            match runtime.block_on(run(&bindings, &active, &hub, &thread_status)) {
+                                Ok(()) => "disconnected".into(),
+                                Err(ashpd::Error::PortalNotFound(_)) => {
+                                    "not offered by this desktop".into()
+                                }
+                                Err(error) => format!("unavailable ({error})"),
                             }
-                            Err(error) => format!("unavailable ({error})"),
-                        },
+                        }
                         Err(error) => format!("unavailable ({error})"),
                     };
                     *thread_status.lock().unwrap() = Status {
@@ -254,6 +286,7 @@ mod portal {
 
     async fn run(
         bindings: &[(QuickAction, String)],
+        active: &Mutex<Vec<QuickAction>>,
         hub: &Sender<HubCommand>,
         status: &Mutex<Status>,
     ) -> ashpd::Result<()> {
@@ -302,7 +335,8 @@ mod portal {
                 .collect(),
         };
         while let Some(event) = activated.next().await {
-            if let Some(action) = action(event.shortcut_id()) {
+            let action = action(event.shortcut_id());
+            if let Some(action) = action.filter(|action| active.lock().unwrap().contains(action)) {
                 let _ = hub.send(HubCommand::quick(action));
             }
         }

@@ -542,6 +542,10 @@ impl SaveUiApp {
             }
         }
 
+        // The hotkeys go on working without the window.
+        if ctx.input(|input| input.viewport().close_requested()) {
+            self.stop_recording();
+        }
         // Windows can hide the window and keep the event loop (and with it
         // the tray and hotkeys) running. Linux closes it instead; `run`
         // decides there whether the process stays.
@@ -782,6 +786,7 @@ impl eframe::App for SaveUiApp {
             View::Game => self.game_view(ui),
             View::Settings => self.settings_view(ui),
         });
+        self.pause_hotkeys_while_recording(root.ctx());
         self.show_folder_dialog(root.ctx());
         self.show_restore_dialog(root.ctx());
         self.show_backup_dialog(root.ctx());

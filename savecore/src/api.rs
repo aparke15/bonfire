@@ -1576,6 +1576,7 @@ mod tests {
         let ctx = quitout_ctx(&fixture, &memory);
 
         assert!(quitout(&ctx, "ds3").unwrap().quit_out);
+        assert_eq!(memory.game().writes, [(FakeGame::ds3_flag(), vec![1])]);
 
         let memory = FakeMemory::new(FakeGame::ds3(false));
         let ctx = quitout_ctx(&fixture, &memory);
@@ -1587,6 +1588,7 @@ mod tests {
                 quit_out: false,
             }
         );
+        assert!(memory.game().writes.is_empty());
         assert!(quitout(&ctx, "nope").is_err());
     }
 

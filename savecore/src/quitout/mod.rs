@@ -669,28 +669,6 @@ mod tests {
     }
 
     #[test]
-    fn quits_out_when_a_character_is_loaded() {
-        let fixture = Fixture::ds3();
-        let memory = FakeMemory::new(FakeGame::ds3(true));
-        let ctx = ctx(&fixture, &memory);
-
-        assert!(quit(&ctx, ctx.game("ds3").unwrap()).unwrap());
-
-        assert_eq!(memory.game().writes, [(FakeGame::ds3_flag(), vec![1])]);
-    }
-
-    #[test]
-    fn writes_nothing_at_the_title_screen() {
-        let fixture = Fixture::ds3();
-        let memory = FakeMemory::new(FakeGame::ds3(false));
-        let ctx = ctx(&fixture, &memory);
-
-        assert!(!quit(&ctx, ctx.game("ds3").unwrap()).unwrap());
-
-        assert!(memory.game().writes.is_empty());
-    }
-
-    #[test]
     fn resolves_once_per_process() {
         let fixture = Fixture::ds3();
         let memory = FakeMemory::new(FakeGame::ds3(false));

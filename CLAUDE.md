@@ -1,5 +1,9 @@
 # CLAUDE.md
 
+## Waiting for long commands
+
+Don't wait for a background command with `sleep N; cat output` or an `until` loop. You are notified when it finishes, so do other work or end your turn. If the result is all you need next, run the command in the foreground with a long enough `timeout` instead.
+
 ## Agent skills
 
 ### Issue tracker

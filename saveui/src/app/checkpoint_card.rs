@@ -57,7 +57,7 @@ pub struct CardInput<'a> {
 }
 
 /// State of the `‹ Older · n of N · Newer › · ⤒ Newest` stepper.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Stepper {
     /// 1-based `(n, N)` in chronological (oldest → newest) time order of
     /// quicksaves when the confirmed quick slot is a quicksave.
@@ -170,11 +170,9 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
                 detail: problem.to_string(),
             },
             Stepper {
-                position: None,
-                can_older: false,
-                can_newer: false,
                 can_newest: has_quicksaves,
                 busy: pending,
+                ..Default::default()
             },
             None,
         )
@@ -216,11 +214,9 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
         (
             CardState::Empty { detail },
             Stepper {
-                position: None,
-                can_older: false,
-                can_newer: false,
                 can_newest: !quicksaves.is_empty(),
                 busy: pending,
+                ..Default::default()
             },
             None,
         )

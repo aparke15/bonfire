@@ -466,7 +466,6 @@ pub fn manifest(slug: &str) -> GameManifest {
             linux: Vec::new(),
         },
         patterns: Vec::new(),
-        notes: None,
         characters: None,
         locations: None,
     }

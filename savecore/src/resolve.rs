@@ -682,7 +682,6 @@ mod tests {
                 linux: vec!["{steamLibrary}/compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII/{steamId64}".to_string()],
             },
             patterns: vec!["DS*.sl2".to_string()],
-            notes: None,
             characters: None,
             locations: None,
         };

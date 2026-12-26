@@ -259,8 +259,7 @@ To add a game or change a built-in one, put a `games.json` next to `config.toml`
       "windows": ["%AppData%/DarkSoulsIII/{steamId64Hex}"],
       "linux": ["{steamLibrary}/compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII/{steamId64Hex}"]
     },
-    "patterns": ["DS3*.sl2", "DS3*.sl2.bak"],
-    "notes": null
+    "patterns": ["DS3*.sl2", "DS3*.sl2.bak"]
   }
 ]
 ```

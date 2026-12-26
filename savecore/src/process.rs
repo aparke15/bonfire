@@ -13,8 +13,6 @@ use crate::{GameManifest, types::*};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProcessInfo {
     pub pid: u32,
-    /// Basename of `argv[0]`.
-    pub argv0_name: Option<String>,
     /// Basename of the executable image.
     pub exe_name: Option<String>,
     /// Linux `comm` (at most 15 bytes).
@@ -25,13 +23,20 @@ pub struct ProcessInfo {
 }
 
 impl ProcessInfo {
+    /// The file names this process goes by, the most descriptive first.
+    fn names(&self) -> impl Iterator<Item = &str> {
+        let path_name = self.path.as_deref().map(basename);
+        [path_name, self.exe_name.as_deref(), self.comm.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter(|name| !name.is_empty())
+    }
+
     /// The most descriptive name, for display.
     pub fn display_name(&self) -> String {
-        self.argv0_name
-            .clone()
-            .or_else(|| self.exe_name.clone())
-            .or_else(|| self.comm.clone())
-            .unwrap_or_else(|| format!("pid {}", self.pid))
+        self.names()
+            .next()
+            .map_or_else(|| format!("pid {}", self.pid), str::to_string)
     }
 
     /// Whether this process is the one `hint` names. A bare file name
@@ -50,11 +55,7 @@ impl ProcessInfo {
             return path_ends_with(path, hint);
         }
         let hint = basename(hint);
-        let equal = |name: &Option<String>| {
-            name.as_deref()
-                .is_some_and(|name| name.eq_ignore_ascii_case(hint))
-        };
-        if equal(&self.argv0_name) || equal(&self.exe_name) || equal(&self.comm) {
+        if self.names().any(|name| name.eq_ignore_ascii_case(hint)) {
             return true;
         }
         // comm is truncated to 15 bytes; compare prefixes for longer names.
@@ -162,7 +163,7 @@ fn non_empty(name: &str) -> Option<String> {
 
 #[cfg(not(target_os = "windows"))]
 mod platform {
-    use super::{ProcessInfo, basename, non_empty};
+    use super::{ProcessInfo, non_empty};
     use std::{fs, path::Path};
 
     pub fn running_processes() -> anyhow::Result<Vec<ProcessInfo>> {
@@ -187,7 +188,6 @@ mod platform {
             let argv0 = bytes.split(|byte| *byte == 0).next()?;
             non_empty(&String::from_utf8_lossy(argv0))
         });
-        let argv0_name = argv0.as_deref().map(basename).and_then(non_empty);
         let exe_name = fs::read_link(dir.join("exe")).ok().and_then(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
@@ -198,13 +198,12 @@ mod platform {
             .and_then(|comm| non_empty(&comm));
         let info = ProcessInfo {
             pid,
-            argv0_name,
             exe_name,
             comm,
             path: argv0,
         };
-        (info.argv0_name.is_some() || info.exe_name.is_some() || info.comm.is_some())
-            .then_some(info)
+        let named = info.names().next().is_some();
+        named.then_some(info)
     }
 }
 
@@ -329,7 +328,6 @@ mod platform {
                 }
                 ProcessInfo {
                     pid: entry.pid,
-                    argv0_name: None,
                     exe_name: path.as_deref().map(basename).and_then(non_empty),
                     comm: entry.name.as_deref().map(basename).and_then(non_empty),
                     path,
@@ -545,7 +543,6 @@ mod tests {
     fn proton_game_matches_on_argv0_and_comm_not_exe() {
         let process = ProcessInfo {
             pid: 4693,
-            argv0_name: Some(basename(r"S:\steamapps\common\ELDEN RING\Game\eldenring.exe").into()),
             exe_name: Some("wine64-preloader".into()),
             comm: Some("eldenring.exe".into()),
             path: Some(r"S:\steamapps\common\ELDEN RING\Game\eldenring.exe".into()),
@@ -640,7 +637,8 @@ mod tests {
 
         assert_eq!(processes.len(), 1);
         assert_eq!(processes[0].pid, 456);
-        assert_eq!(processes[0].argv0_name.as_deref(), Some("eldenring.exe"));
+        assert!(processes[0].matches("Game/eldenring.exe"));
+        assert_eq!(processes[0].display_name(), "eldenring.exe");
         assert_eq!(processes[0].comm.as_deref(), Some("eldenring.exe"));
     }
 

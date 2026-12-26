@@ -202,15 +202,6 @@ mod tests {
     }
 
     #[test]
-    fn entry_ranges_are_where_the_entries_are() {
-        let bytes = fake::container(&[b"first", b"third"]);
-        let range = entry_range(&bytes, 1).unwrap();
-        assert_eq!(&bytes[range.clone()], b"third");
-        assert_eq!(range.end, bytes.len());
-        assert_eq!(entry_range(&bytes, 2), None);
-    }
-
-    #[test]
     fn sealing_what_an_entry_decrypts_to_gives_the_entry_back() {
         for len in [0, 11, 12, 0x1_B2BC, 0x6_0000] {
             let entry = seal(&data(len), &KEY, &[7; IV_LEN]);

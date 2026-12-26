@@ -3,7 +3,8 @@
 
 use super::SaveUiApp;
 use crate::{
-    hub::{LogEntry, LogLevel},
+    file_manager,
+    hub::{Hub, LogEntry, LogLevel},
     theme,
 };
 use eframe::egui::{self, RichText};
@@ -157,7 +158,7 @@ impl SaveUiApp {
                     let state = hub.state.lock().unwrap();
                     (state.log.entries.clone(), state.log.unread_warnings)
                 };
-                draw_activity(ui, &log, filter);
+                draw_activity(ui, hub, &log, filter);
                 unread
             });
         if self.activity_open
@@ -204,7 +205,7 @@ fn level_color(level: LogLevel, colors: &theme::Tokens) -> egui::Color32 {
     }
 }
 
-fn draw_activity(ui: &mut egui::Ui, log: &[LogEntry], filter: &mut Option<LogLevel>) {
+fn draw_activity(ui: &mut egui::Ui, hub: &Hub, log: &[LogEntry], filter: &mut Option<LogLevel>) {
     let colors = theme::tokens(ui.ctx());
     ui.horizontal(|ui| {
         ui.strong("Activity");
@@ -226,7 +227,7 @@ fn draw_activity(ui: &mut egui::Ui, log: &[LogEntry], filter: &mut Option<LogLev
                     .on_hover_text(path.as_str())
                     .clicked()
             {
-                reveal(&path);
+                file_manager::show_item_in_background(hub.clone(), path);
             }
             if ui
                 .small_button("Copy all")
@@ -278,19 +279,4 @@ fn log_text(log: &[LogEntry]) -> String {
         .map(|entry| format!("{}  {}", entry.time, entry.text))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// Shows `path` in the system file manager.
-fn reveal(path: &camino::Utf8Path) {
-    #[cfg(windows)]
-    let result = std::process::Command::new("explorer")
-        .arg(format!("/select,{}", path.as_str().replace('/', "\\")))
-        .spawn();
-    #[cfg(not(windows))]
-    let result = std::process::Command::new("xdg-open")
-        .arg(path.parent().unwrap_or(path).as_str())
-        .spawn();
-    if let Err(error) = result {
-        eprintln!("can't open the file manager: {error}");
-    }
 }

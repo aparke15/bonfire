@@ -218,9 +218,7 @@ impl SaveUiApp {
     pub(super) fn backup_shortcut(&mut self, ctx: &egui::Context) {
         if self.view == View::Game
             && self.selected_game().is_some()
-            && !self.modal_open()
-            && !ctx.text_edit_focused()
-            && !egui::Popup::is_any_open(ctx)
+            && self.keys_free(ctx)
             && !self.backup_busy()
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::B))
         {

@@ -27,7 +27,7 @@ impl SaveUiApp {
     }
 
     /// No dialog, popup, text field or label editor has the keyboard.
-    fn keys_free(&self, ctx: &egui::Context) -> bool {
+    pub(super) fn keys_free(&self, ctx: &egui::Context) -> bool {
         !self.modal_open()
             && self.rename.is_none()
             && !ctx.text_edit_focused()
@@ -235,15 +235,9 @@ impl SaveUiApp {
                 }
             }
             Item::Delete => {
-                let Some(action) = snapshot_menu::item_action(&target, item) else {
-                    return;
-                };
-                let removed = match &action {
-                    SnapshotAction::DeleteAll { ids } => ids.clone(),
-                    _ => vec![snapshot.id.clone()],
-                };
-                let next = next_after_removal(order, Some(&snapshot.id), &removed);
-                self.dispatch(ctx, &game.slug, action);
+                let ids = target.ids();
+                let next = next_after_removal(order, Some(&snapshot.id), &ids);
+                self.dispatch(ctx, &game.slug, SnapshotAction::Delete { ids });
                 // The next row takes over, so Del can be pressed again.
                 let details_open = self.details_open;
                 self.select_snapshot(next.clone());
@@ -287,7 +281,7 @@ impl SaveUiApp {
     }
 
     /// The label editor closed: saves the label unless it was cancelled or
-    /// didn't change. The table shows the new label at once.
+    /// didn't change.
     pub(super) fn end_rename(&mut self, ctx: &egui::Context, cancelled: bool) {
         let Some(rename) = self.rename.take() else {
             return;
@@ -295,15 +289,21 @@ impl SaveUiApp {
         let Some(label) = rename.commit(cancelled) else {
             return;
         };
+        self.save_label(ctx, &rename.game, &rename.id, label);
+    }
+
+    /// Saves a label and shows it at once; the list reload after the job
+    /// confirms it.
+    pub(super) fn save_label(&mut self, ctx: &egui::Context, game: &str, id: &str, label: String) {
         self.dispatch(
             ctx,
-            &rename.game,
+            game,
             SnapshotAction::Rename {
-                id: rename.id.clone(),
+                id: id.to_owned(),
                 label: label.clone(),
             },
         );
-        if let Some(snapshot) = self.snapshots.iter_mut().find(|s| s.id == rename.id) {
+        if let Some(snapshot) = self.snapshots.iter_mut().find(|s| s.id == id) {
             snapshot.label = (!label.is_empty()).then_some(label);
         }
     }

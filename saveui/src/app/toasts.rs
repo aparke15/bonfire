@@ -784,12 +784,14 @@ impl SaveUiApp {
         self.toasts.sync_hub_error(error);
     }
 
-    pub(super) fn remember_move(&mut self, id: &str) {
-        let old_folder = self
-            .snapshots
-            .by_id(id)
-            .and_then(|snapshot| snapshot.folder.clone());
-        self.toasts.remember_move(id, old_folder);
+    pub(super) fn remember_moves(&mut self, ids: &[String]) {
+        for id in ids {
+            let old_folder = self
+                .snapshots
+                .by_id(id)
+                .and_then(|snapshot| snapshot.folder.clone());
+            self.toasts.remember_move(id, old_folder);
+        }
     }
 
     pub(super) fn remember_rename(&mut self, game: &str, id: &str) {

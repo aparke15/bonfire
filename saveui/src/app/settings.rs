@@ -4,7 +4,7 @@
 use super::{SaveUiApp, View};
 use crate::{
     app_config::{self, AppSettings},
-    autostart,
+    autostart, file_manager,
     hub::{HubCommand, LogLevel},
     jobs::Job,
     theme,
@@ -75,18 +75,7 @@ struct SettingsSnapshot {
     backup_root: Option<String>,
     steam_root_override: Option<String>,
     retention: Option<Retention>,
-    hotkeys_enabled: bool,
-    quicksave_key: String,
-    quickload_key: String,
-    quitout_key: String,
-    quickload_quits_out: bool,
-    notifications: bool,
-    sounds: bool,
-    close_to_tray: bool,
-    start_minimized: bool,
-    start_on_login: bool,
-    show_game_art: bool,
-    show_attempt_count: bool,
+    app: AppSettings,
 }
 
 pub(super) struct SettingsForm {
@@ -139,18 +128,14 @@ impl SettingsForm {
             backup_root: normalize_optional_path(&self.backup_root),
             steam_root_override: normalize_optional_path(&self.steam_root_override),
             retention: self.core.as_ref().ok().map(|core| core.retention),
-            hotkeys_enabled: self.app.hotkeys_enabled,
-            quicksave_key: self.app.quicksave_key.trim().to_string(),
-            quickload_key: self.app.quickload_key.trim().to_string(),
-            quitout_key: self.app.quitout_key.trim().to_string(),
-            quickload_quits_out: self.app.quickload_quits_out,
-            notifications: self.app.notifications,
-            sounds: self.app.sounds,
-            close_to_tray: self.app.close_to_tray,
-            start_minimized: self.app.start_minimized,
-            start_on_login: self.app.start_on_login,
-            show_game_art: self.app.show_game_art,
-            show_attempt_count: self.app.show_attempt_count,
+            app: AppSettings {
+                quicksave_key: self.app.quicksave_key.trim().to_string(),
+                quickload_key: self.app.quickload_key.trim().to_string(),
+                quitout_key: self.app.quitout_key.trim().to_string(),
+                theme: String::new(),
+                themes: Vec::new(),
+                ..self.app.clone()
+            },
         }
     }
 
@@ -174,18 +159,11 @@ impl SettingsForm {
         if let (Ok(core), Some(retention)) = (&mut self.core, self.baseline.retention) {
             core.retention = retention;
         }
-        self.app.hotkeys_enabled = self.baseline.hotkeys_enabled;
-        self.app.quicksave_key = self.baseline.quicksave_key.clone();
-        self.app.quickload_key = self.baseline.quickload_key.clone();
-        self.app.quitout_key = self.baseline.quitout_key.clone();
-        self.app.quickload_quits_out = self.baseline.quickload_quits_out;
-        self.app.notifications = self.baseline.notifications;
-        self.app.sounds = self.baseline.sounds;
-        self.app.close_to_tray = self.baseline.close_to_tray;
-        self.app.start_minimized = self.baseline.start_minimized;
-        self.app.start_on_login = self.baseline.start_on_login;
-        self.app.show_game_art = self.baseline.show_game_art;
-        self.app.show_attempt_count = self.baseline.show_attempt_count;
+        self.app = AppSettings {
+            theme: std::mem::take(&mut self.app.theme),
+            themes: std::mem::take(&mut self.app.themes),
+            ..self.baseline.app.clone()
+        };
         self.recording = None;
         self.confirm_close = None;
         self.error = None;
@@ -360,21 +338,6 @@ fn capture_recorded_hotkey(ctx: &egui::Context) -> CaptureOutcome {
         }
         outcome
     })
-}
-
-/// Shows `path` in the system file manager.
-fn reveal(path: &camino::Utf8Path) {
-    #[cfg(windows)]
-    let result = std::process::Command::new("explorer")
-        .arg(format!("/select,{}", path.as_str().replace('/', "\\")))
-        .spawn();
-    #[cfg(not(windows))]
-    let result = std::process::Command::new("xdg-open")
-        .arg(path.parent().unwrap_or(path).as_str())
-        .spawn();
-    if let Err(error) = result {
-        eprintln!("can't open the file manager: {error}");
-    }
 }
 
 impl SaveUiApp {
@@ -1038,7 +1001,7 @@ impl SaveUiApp {
                         .on_hover_text("Show in file manager")
                         .clicked()
                     {
-                        reveal(&path);
+                        file_manager::show_item_in_background(self.deps.hub.clone(), path);
                     }
                 });
                 ui.end_row();

@@ -1807,7 +1807,15 @@ mod tests {
         assert_eq!(trash.entries.len(), 1);
         assert_eq!(trash.entries[0].summary.id, second);
         assert_eq!(trash.entries[0].summary.kind, Some(SnapshotKind::Quick));
-        assert!(trash.entries[0].expires_at.is_some());
+        let expiry = |days: u32| {
+            fixture.write_config(&format!("[retention]\ntrash_days = {days}\n"));
+            let mut trash = list_trash(&fixture.ctx(), Some("ds3")).unwrap();
+            trash.entries.remove(0).expires_at
+        };
+        // Follows the current setting, not the one when it was deleted.
+        assert_eq!(expiry(7).as_deref(), Some("2026-01-08T12:00:00.000Z"));
+        assert_eq!(expiry(0), None);
+        assert_eq!(expiry(30).as_deref(), Some("2026-01-31T12:00:00.000Z"));
         // Trashed snapshots can't be restored or used as IDs directly.
         assert!(plan_restore(&fixture.ctx(), &restore_request(&second)).is_err());
         assert!(plan_restore(&fixture.ctx(), &restore_request("ds3/.trash")).is_err());

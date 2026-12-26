@@ -7,7 +7,7 @@ use super::{
     checkpoint_card::marker_for_game,
     format::{kind_title, when},
     snapshot_menu::{Item, MenuContext, MenuTarget, State, item_action, snapshot_menu, state},
-    snapshot_table::{QUICK_SLOT_TOOLTIP, size_label},
+    snapshot_table::{QUICK_SLOT_TOOLTIP, incomplete_reason, size_label},
     snapshots::SnapshotAction,
 };
 use crate::{
@@ -16,9 +16,7 @@ use crate::{
     theme,
 };
 use eframe::egui::{self, RichText, text::CCursorRange};
-use savecore::types::{
-    DetectGame, ShowSnapshotResult, SnapshotIntegrity, SnapshotSummary, SnapshotWarning,
-};
+use savecore::types::{DetectGame, ShowSnapshotResult, SnapshotIntegrity, SnapshotSummary};
 
 /// Below this width beside the navigator, the panel floats over the table
 /// instead of taking room from it.
@@ -123,11 +121,7 @@ impl SaveUiApp {
             return;
         };
         if self.details_open
-            && self.dialog.is_none()
-            && self.restore.is_none()
-            && self.rename.is_none()
-            && !ctx.text_edit_focused()
-            && !egui::Popup::is_any_open(&ctx)
+            && self.keys_free(&ctx)
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.details_open = false;
@@ -228,7 +222,7 @@ impl SaveUiApp {
             },
         };
 
-        self.label_field(ui, summary, &target, actions);
+        self.label_field(ui, summary, &target);
         ui.label(
             RichText::new(format!("{} · {}", kind_title(summary), when(summary))).color(colors.dim),
         );
@@ -287,8 +281,8 @@ impl SaveUiApp {
             ui.label(RichText::new("Notes").color(colors.dim));
             ui.label(notes);
         }
-        for warning in &summary.warnings {
-            ui.colored_label(colors.warn, warning_text(*warning));
+        if !summary.warnings.is_empty() {
+            ui.colored_label(colors.warn, incomplete_reason(summary));
         }
         if let Some(metadata) = metadata {
             egui::CollapsingHeader::new(format!("Files ({})", metadata.files.len()))
@@ -347,13 +341,7 @@ impl SaveUiApp {
 
     /// The label, renamed in place: Enter or clicking elsewhere saves, Esc
     /// cancels, and an empty label clears it.
-    fn label_field(
-        &mut self,
-        ui: &mut egui::Ui,
-        summary: &SnapshotSummary,
-        target: &MenuTarget,
-        actions: &mut Vec<SnapshotAction>,
-    ) {
+    fn label_field(&mut self, ui: &mut egui::Ui, summary: &SnapshotSummary, target: &MenuTarget) {
         let saved = summary.label.clone().unwrap_or_default();
         let id = egui::Id::unique("details_label").with(&summary.id);
         let rename = state(target, Item::Rename);
@@ -382,19 +370,9 @@ impl SaveUiApp {
             edit.state.store(ui.ctx(), response.id);
         }
         if response.lost_focus() {
-            let cancelled = ui.input(|input| input.key_pressed(egui::Key::Escape));
             let label = self.label_edit.trim().to_owned();
-            if cancelled {
-                self.label_edit = saved;
-            } else if label != saved {
-                actions.push(SnapshotAction::Rename {
-                    id: summary.id.clone(),
-                    label: label.clone(),
-                });
-                // Shown at once; the list reload after the job confirms it.
-                if let Some(snapshot) = self.snapshots.iter_mut().find(|s| s.id == summary.id) {
-                    snapshot.label = (!label.is_empty()).then_some(label);
-                }
+            if label != saved.trim() {
+                self.save_label(ui.ctx(), &summary.game_slug, &summary.id, label);
             }
         }
     }
@@ -442,15 +420,6 @@ fn explain(response: egui::Response, state: &State, what: &str) {
         State::Enabled => {
             response.on_hover_text(what);
         }
-    }
-}
-
-fn warning_text(warning: SnapshotWarning) -> &'static str {
-    match warning {
-        SnapshotWarning::MissingMetadata => "metadata.json is missing (incomplete snapshot)",
-        SnapshotWarning::InvalidMetadata => "metadata.json is unreadable",
-        SnapshotWarning::UnsupportedFormatVersion => "Made by an incompatible version",
-        SnapshotWarning::MissingArchive => "payload.zip is missing",
     }
 }
 

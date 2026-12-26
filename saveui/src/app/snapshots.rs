@@ -21,7 +21,6 @@ use savecore::{
     config::ConfigDocument,
     types::{DetectGame, FolderInfo, QuickSelection, SnapshotSummary},
 };
-use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SnapshotEmpty {
@@ -73,15 +72,17 @@ pub(super) enum SnapshotAction {
         id: String,
         label: String,
     },
+    /// Move these snapshots to one folder.
     Move {
-        id: String,
+        ids: Vec<String>,
         folder: Option<String>,
     },
     ResetAttempts {
         id: String,
     },
+    /// Move these snapshots to the Trash.
     Delete {
-        id: String,
+        ids: Vec<String>,
     },
     /// Select it and open the Restore dialog.
     OpenRestore {
@@ -100,24 +101,12 @@ pub(super) enum SnapshotAction {
     CopyCharacterFrom {
         id: String,
     },
-    CopyId {
-        id: String,
+    /// Copy these snapshots' IDs, one per line.
+    CopyIds {
+        ids: Vec<String>,
     },
     ShowInFileManager {
         dir: String,
-    },
-    /// Move every selected snapshot to one folder.
-    MoveAll {
-        ids: Vec<String>,
-        folder: Option<String>,
-    },
-    /// Move every selected snapshot to the Trash.
-    DeleteAll {
-        ids: Vec<String>,
-    },
-    /// Copy the selected snapshots' IDs, one per line.
-    CopyIds {
-        ids: Vec<String>,
     },
     /// Ask for a location and set it on these snapshots.
     SetLocation {
@@ -130,20 +119,12 @@ impl SnapshotAction {
     fn into_job(self, game: &str) -> Option<Job> {
         Some(match self {
             Self::Rename { id, label } => Job::Label { id, label },
-            Self::Move { id, folder } => Job::Organize {
+            Self::Move { ids, folder } => Job::Organize {
                 game: game.to_owned(),
-                action: Organize::Move { id, folder },
+                action: Organize::Move { ids, folder },
             },
             Self::ResetAttempts { id } => Job::SetAttempts { id, attempts: 0 },
-            Self::Delete { id } => Job::Organize {
-                game: game.to_owned(),
-                action: Organize::Delete { ids: vec![id] },
-            },
-            Self::MoveAll { ids, folder } => Job::Organize {
-                game: game.to_owned(),
-                action: Organize::MoveAll { ids, folder },
-            },
-            Self::DeleteAll { ids } => Job::Organize {
+            Self::Delete { ids } => Job::Organize {
                 game: game.to_owned(),
                 action: Organize::Delete { ids },
             },
@@ -152,7 +133,6 @@ impl SnapshotAction {
             | Self::StartRename { .. }
             | Self::MoveToNewFolder { .. }
             | Self::CopyCharacterFrom { .. }
-            | Self::CopyId { .. }
             | Self::CopyIds { .. }
             | Self::SetLocation { .. }
             | Self::ShowInFileManager { .. } => return None,
@@ -161,28 +141,22 @@ impl SnapshotAction {
 }
 
 impl SaveUiApp {
-    fn sort_for_game(&self, game: &str) -> Sort {
-        self.snapshot_sort.get(game).copied().unwrap_or_default()
-    }
-
     /// Saves `game`'s snapshot table sort order in `config.toml` under
     /// `[app.snapshot_sort]`, outside the Settings draft.
     fn set_game_sort(&mut self, game: &str, sort: Sort) {
-        self.snapshot_sort.insert(game.to_owned(), sort);
         let value = sort.as_config();
+        self.deps
+            .hub
+            .settings
+            .lock()
+            .unwrap()
+            .snapshot_sort
+            .insert(game.to_owned(), value.to_owned());
         let result = (|| -> anyhow::Result<()> {
             let path = self.config_path()?;
             let mut doc = ConfigDocument::load(&path)?;
-            app_config::set_snapshot_sort(&mut doc, game, value)?;
-            doc.save()?;
-            self.deps
-                .hub
-                .settings
-                .lock()
-                .unwrap()
-                .snapshot_sort
-                .insert(game.to_owned(), value.to_owned());
-            Ok(())
+            app_config::set_snapshot_sort(&mut doc, game, &value)?;
+            doc.save()
         })();
         if let Err(error) = result {
             self.log_error(format!("couldn't save the sort order: {error:#}"));
@@ -329,7 +303,11 @@ impl SaveUiApp {
         let now = chrono::Local::now();
         let filter_active = !self.text_filter.trim().is_empty();
         let columns = snapshot_table::columns(show_folder);
-        let sort = self.sort_for_game(&game.slug);
+        let sort = settings
+            .snapshot_sort
+            .get(&game.slug)
+            .map(|raw| Sort::from_config(raw))
+            .unwrap_or_default();
         let writing = self.jobs.writing() || self.deps.hub.state.lock().unwrap().busy;
         let folders: Vec<FolderInfo> = self
             .folders
@@ -622,40 +600,27 @@ impl SaveUiApp {
             }
             SnapshotAction::SetLocation { ids } => self.open_set_location(ids),
             SnapshotAction::CopyCharacterFrom { id } => self.copy_character_from(id),
-            SnapshotAction::CopyId { id } => {
-                ctx.copy_text(id.clone());
-                self.deps
-                    .hub
-                    .log(LogLevel::Info, format!("Copied the snapshot ID {id}"));
-                self.toasts.push_info("Copied snapshot ID");
-            }
             SnapshotAction::CopyIds { ids } => {
                 ctx.copy_text(ids.join("\n"));
-                self.deps
-                    .hub
-                    .log(LogLevel::Info, format!("Copied {} snapshot IDs", ids.len()));
-                self.toasts
-                    .push_info(format!("Copied {} snapshot IDs", ids.len()));
+                let (log, toast) = match ids.as_slice() {
+                    [id] => (
+                        format!("Copied the snapshot ID {id}"),
+                        "Copied snapshot ID".to_owned(),
+                    ),
+                    ids => {
+                        let copied = format!("Copied {} snapshot IDs", ids.len());
+                        (copied.clone(), copied)
+                    }
+                };
+                self.deps.hub.log(LogLevel::Info, log);
+                self.toasts.push_info(toast);
             }
             SnapshotAction::ShowInFileManager { dir } => {
-                let hub = self.deps.hub.clone();
-                std::thread::spawn(move || {
-                    if let Err(error) = file_manager::show_item(Path::new(&dir)) {
-                        hub.log(
-                            LogLevel::Warning,
-                            format!("couldn't show {dir} in the file manager: {error}"),
-                        );
-                    }
-                });
+                file_manager::show_item_in_background(self.deps.hub.clone(), dir.into());
             }
             action => {
                 match &action {
-                    SnapshotAction::Move { id, .. } => self.remember_move(id),
-                    SnapshotAction::MoveAll { ids, .. } => {
-                        for id in ids {
-                            self.remember_move(id);
-                        }
-                    }
+                    SnapshotAction::Move { ids, .. } => self.remember_moves(ids),
                     SnapshotAction::Rename { id, .. } => self.remember_rename(game, id),
                     SnapshotAction::ResetAttempts { id } => self.remember_reset_attempts(game, id),
                     _ => {}
@@ -754,16 +719,16 @@ mod tests {
     #[test]
     fn a_multi_selection_moves_and_deletes_together() {
         let ids = vec![ID.to_owned(), "ds3/20000102T000000.000Z".to_owned()];
-        let action = SnapshotAction::MoveAll {
+        let action = SnapshotAction::Move {
             ids: ids.clone(),
             folder: Some("Bosses".into()),
         };
         assert!(matches!(
             action.into_job("ds3").unwrap(),
-            Job::Organize { game, action: Organize::MoveAll { ids: moved, folder: Some(folder) } }
+            Job::Organize { game, action: Organize::Move { ids: moved, folder: Some(folder) } }
                 if game == "ds3" && moved == ids && folder == "Bosses"
         ));
-        let action = SnapshotAction::DeleteAll { ids: ids.clone() };
+        let action = SnapshotAction::Delete { ids: ids.clone() };
         assert!(matches!(
             action.into_job("ds3").unwrap(),
             Job::Organize { action: Organize::Delete { ids: deleted }, .. } if deleted == ids
@@ -775,16 +740,6 @@ mod tests {
             "Set location asks for the location first"
         );
         assert!(SnapshotAction::CopyIds { ids }.into_job("ds3").is_none());
-    }
-
-    #[test]
-    fn delete_moves_the_snapshot_to_the_trash() {
-        let action = SnapshotAction::Delete { id: ID.into() };
-        assert!(matches!(
-            action.into_job("ds3").unwrap(),
-            Job::Organize { game, action: Organize::Delete { ids } }
-                if game == "ds3" && ids == [ID]
-        ));
     }
 
     #[test]

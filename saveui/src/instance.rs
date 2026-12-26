@@ -9,7 +9,7 @@
 //! second launch falls back to "show".
 
 use anyhow::Context as _;
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
 use std::{
     fs::{self, File, TryLockError},
     io::{BufRead, BufReader, Write},
@@ -45,15 +45,10 @@ pub struct Guard {
     _lock: File,
 }
 
-/// The directory for the lock and port files.
-pub fn runtime_dir() -> Option<Utf8PathBuf> {
-    let dirs = directories::ProjectDirs::from("", "", "soft-souls")?;
-    Utf8PathBuf::from_path_buf(dirs.data_local_dir().to_path_buf()).ok()
-}
-
 /// Becomes the primary instance (calling `on_request` whenever another
 /// launch asks for something), or signals the running one. `admin` says
-/// whether this process runs as administrator.
+/// whether this process runs as administrator. The lock and port files go
+/// in `dir`.
 pub fn acquire(
     dir: &Utf8Path,
     admin: bool,

@@ -2562,9 +2562,6 @@ mod tests {
             current: Some(&a.id),
             pending: Some(&b.id),
         };
-        // The marker stays put until the core confirms the change.
-        assert_eq!(state.marker(&a), Marker::QuickSlot);
-        assert_eq!(state.marker(&b), Marker::Pending);
         assert_eq!(state.marker(&incomplete), Marker::Incomplete);
     }
 

@@ -8,7 +8,7 @@
 
 use crate::{
     quick,
-    store::{Location, LockedSnapshotStore, SnapshotId, SnapshotStore},
+    store::{Location, LockedSnapshotStore, SnapshotId, SnapshotStore, StoredSnapshot},
     types::{SnapshotSummary, TrashEntry},
 };
 use anyhow::bail;
@@ -27,13 +27,22 @@ pub(crate) fn move_to_trash(
 }
 
 /// The trashed snapshots of one game or all, most recently trashed first.
+fn trashed(
+    store: &SnapshotStore<'_>,
+    game_slug: Option<&str>,
+) -> anyhow::Result<Vec<StoredSnapshot>> {
+    let mut entries = store.list(game_slug, Location::Trash)?;
+    entries.sort_by(|left, right| (right.trashed_at, &right.id).cmp(&(left.trashed_at, &left.id)));
+    Ok(entries)
+}
+
+/// [`trashed`], with when each snapshot was trashed and expires.
 pub(crate) fn list(
     store: &SnapshotStore<'_>,
     game_slug: Option<&str>,
     trash_days: u32,
 ) -> anyhow::Result<Vec<TrashEntry>> {
-    let mut entries = store
-        .list(game_slug, Location::Trash)?
+    Ok(trashed(store, game_slug)?
         .into_iter()
         .map(|entry| {
             let expires_at = entry
@@ -46,14 +55,7 @@ pub(crate) fn list(
                 expires_at: expires_at.map(rfc3339),
             }
         })
-        .collect::<Vec<_>>();
-    entries.sort_by(|left, right| {
-        right
-            .trashed_at
-            .cmp(&left.trashed_at)
-            .then_with(|| right.summary.id.cmp(&left.summary.id))
-    });
-    Ok(entries)
+        .collect())
 }
 
 fn rfc3339(at: DateTime<Utc>) -> String {
@@ -75,18 +77,11 @@ pub(crate) fn select(
     {
         bail!("{missing} is not in the trash");
     }
-    let mut entries = store
-        .list(game_slug, Location::Trash)?
+    Ok(trashed(store, game_slug)?
         .into_iter()
         .filter(|entry| ids.is_none_or(|ids| ids.contains(&entry.id)))
-        .collect::<Vec<_>>();
-    entries.sort_by(|left, right| {
-        right
-            .trashed_at
-            .cmp(&left.trashed_at)
-            .then_with(|| right.id.cmp(&left.id))
-    });
-    Ok(entries.into_iter().map(|entry| entry.id).collect())
+        .map(|entry| entry.id)
+        .collect())
 }
 
 /// Permanently deletes the trashed snapshots [`select`] picks. Returns the

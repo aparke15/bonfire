@@ -2,7 +2,7 @@
 //! marker in a gutter on the left and day separators between days.
 //!
 //! The parts:
-//! - [`Row`] and [`rows`]: the row model, sorted by a [`Sort`]. The window
+//! - [`Row`]: the row model, sorted by a [`Sort`]. The window
 //!   keeps its rows in a [`RowCache`], which filters and sorts them only
 //!   when the snapshots, the filters or the sort change.
 //! - [`Column`] and [`Layout`]: which columns show and where they are, shared
@@ -520,26 +520,6 @@ fn live_row(snapshot: &SnapshotSummary, sort: Sort) -> Row<'_> {
         deleted_at: None,
         expires_at: None,
     }
-}
-
-/// The rows for `snapshots`, in `sort` order. The window's own rows come
-/// from a [`RowCache`], which sorts the same way.
-#[cfg(test)]
-pub(super) fn rows<'a>(
-    snapshots: &'a [SnapshotSummary],
-    quick: QuickSlotState<'_>,
-    sort: Sort,
-    folder_order: &[FolderInfo],
-) -> Vec<Row<'a>> {
-    let mut rows: Vec<Row> = snapshots
-        .iter()
-        .map(|snapshot| Row {
-            marker: quick.marker(snapshot),
-            ..live_row(snapshot, sort)
-        })
-        .collect();
-    rows.sort_by(|a, b| compare_rows(sort, folder_order, a, b));
-    rows
 }
 
 /// What the snapshot table's rows are made from: the snapshots, which of
@@ -1953,6 +1933,25 @@ mod tests {
         date(y, m, d).and_hms_opt(h, min, 0).unwrap()
     }
 
+    /// Every one of `snapshots` as the table shows them.
+    fn rows<'a>(
+        snapshots: &'a SnapshotList,
+        quick: QuickSlotState,
+        sort: Sort,
+        folders: &'a [FolderInfo],
+    ) -> Vec<Row<'a>> {
+        let input = RowsInput {
+            snapshots,
+            kinds: KindFilter::ALL,
+            view: &FolderView::All,
+            text: "",
+            sort,
+            folders,
+            now: Local::now(),
+        };
+        RowCache::default().rows(input, quick)
+    }
+
     #[test]
     fn a_separator_starts_each_new_day_only_when_sorted_by_time() {
         let tue = Some(date(2026, 12, 8));
@@ -2264,16 +2263,12 @@ mod tests {
             assert_eq!(first.descending, case.descending_first, "{first:?}");
             let second = first.toggle(case.column);
             assert_eq!(second.descending, !first.descending);
+            let snapshots = case.snapshots.clone().into();
             for (sort, expected) in [(first, &case.first), (second, &case.second)] {
-                let ids: Vec<_> = rows(
-                    &case.snapshots,
-                    QuickSlotState::default(),
-                    sort,
-                    &case.folders,
-                )
-                .iter()
-                .map(|row| row.snapshot.id.trim_start_matches("ds3/"))
-                .collect();
+                let ids: Vec<_> = rows(&snapshots, QuickSlotState::default(), sort, &case.folders)
+                    .iter()
+                    .map(|row| row.snapshot.id.trim_start_matches("ds3/"))
+                    .collect();
                 assert_eq!(ids, *expected, "{sort:?}");
             }
         }
@@ -2382,23 +2377,6 @@ mod tests {
         assert!(!matches_text_filter(&broken, None, now, "today"));
     }
 
-    /// The rows' IDs as the window worked them out every frame before
-    /// [`RowCache`]: filter the snapshots, then sort them.
-    fn fresh_ids(input: RowsInput) -> Vec<String> {
-        let now = input.now.naive_local();
-        let shown: Vec<SnapshotSummary> = input
-            .snapshots
-            .iter()
-            .filter(|s| input.kinds.shows(s) && input.view.shows(s))
-            .filter(|s| matches_text_filter(s, local_created(s), now, input.text))
-            .cloned()
-            .collect();
-        rows(&shown, QuickSlotState::default(), input.sort, input.folders)
-            .iter()
-            .map(|row| row.snapshot.id.clone())
-            .collect()
-    }
-
     fn cache_fixture() -> Vec<SnapshotSummary> {
         let mut boss = snapshot(
             "20261210T100000.000Z",
@@ -2471,7 +2449,8 @@ mod tests {
         // step tests something.
         let mut check = |cache: &mut RowCache, input: RowsInput, step: &str, changes: bool| {
             let got = ids_of(&cache.rows(input, QuickSlotState::default()));
-            assert_eq!(got, fresh_ids(input), "{step}");
+            let fresh = RowCache::default().rows(input, QuickSlotState::default());
+            assert_eq!(got, ids_of(&fresh), "{step}");
             assert_eq!(*cache.update(input).ids(), *got, "{step}: IDs");
             if changes {
                 assert_ne!(got, previous, "{step}: should change the rows");
@@ -2798,7 +2777,8 @@ mod tests {
             current: Some(current),
             pending: None,
         };
-        let rows = rows(snapshots, quick, Sort::default(), &[]);
+        let snapshots = snapshots.to_vec().into();
+        let rows = rows(&snapshots, quick, Sort::default(), &[]);
         let frame = |events: Vec<egui::Event>| {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(700.0, 400.0))),
@@ -2855,7 +2835,8 @@ mod tests {
     ) -> (Vec<TableEvent>, Option<InlineRename>) {
         let ctx = egui::Context::default();
         let columns = columns(true);
-        let rows = rows(snapshots, QuickSlotState::default(), Sort::default(), &[]);
+        let snapshots = snapshots.to_vec().into();
+        let rows = rows(&snapshots, QuickSlotState::default(), Sort::default(), &[]);
         let mut reported = Vec::new();
         let mut ended = None;
         for events in frames {

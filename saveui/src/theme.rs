@@ -389,7 +389,7 @@ pub fn to_hex(color: Color32) -> String {
 }
 
 /// `a` moved `t` (0 to 1) of the way toward `b`, per sRGB channel.
-fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+pub(crate) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let channel = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
     Color32::from_rgb(
         channel(a.r(), b.r()),
@@ -417,7 +417,7 @@ pub fn contrast(a: Color32, b: Color32) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-fn black_or_white_on(background: Color32) -> Color32 {
+pub(crate) fn black_or_white_on(background: Color32) -> Color32 {
     if contrast(Color32::BLACK, background) >= contrast(Color32::WHITE, background) {
         Color32::BLACK
     } else {

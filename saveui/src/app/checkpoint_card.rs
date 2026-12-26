@@ -322,7 +322,7 @@ pub fn show(
     let is_problem = matches!(model.state, CardState::Problem { .. });
     let corner_radius = CornerRadius::same(8);
     let card_fill = if !is_problem && flash > 0.0 {
-        mix(tokens.surfaces.panel, tokens.accent, 0.12 * flash)
+        theme::mix(tokens.surfaces.panel, tokens.accent, 0.12 * flash)
     } else {
         tokens.surfaces.panel
     };
@@ -521,8 +521,9 @@ pub fn text_scrim_alpha(tokens: &Tokens, card_fill: Color32) -> u8 {
     let text_colors = [tokens.ink, tokens.body, tokens.dim, tokens.warn];
     // Start high enough that the scrim always feels cohesive over busy art.
     for alpha in 185u8..=255 {
-        let over_black = blend_over_srgb(card_fill, alpha, Color32::BLACK);
-        let over_white = blend_over_srgb(card_fill, alpha, Color32::WHITE);
+        let opacity = f32::from(alpha) / 255.0;
+        let over_black = theme::mix(Color32::BLACK, card_fill, opacity);
+        let over_white = theme::mix(Color32::WHITE, card_fill, opacity);
         let readable = text_colors.iter().all(|&fg| {
             theme::contrast(fg, over_black) >= theme::MIN_TEXT_CONTRAST
                 && theme::contrast(fg, over_white) >= theme::MIN_TEXT_CONTRAST
@@ -532,13 +533,6 @@ pub fn text_scrim_alpha(tokens: &Tokens, card_fill: Color32) -> u8 {
         }
     }
     255
-}
-
-fn blend_over_srgb(fg: Color32, alpha: u8, bg: Color32) -> Color32 {
-    let a = f32::from(alpha) / 255.0;
-    let inv = 1.0 - a;
-    let ch = |f: u8, b: u8| (f32::from(f) * a + f32::from(b) * inv).round() as u8;
-    Color32::from_rgb(ch(fg.r(), bg.r()), ch(fg.g(), bg.g()), ch(fg.b(), bg.b()))
 }
 
 /// Aspect-preserving `cover` UV rectangle so `image_size` fills `target_size`
@@ -1021,15 +1015,15 @@ fn measure_buttons_width(ui: &Ui, keycaps: Option<&Keycaps>) -> f32 {
 /// purely from theme tokens so text stays ≥ 4.5:1 across every theme.
 fn primary_button_palette(tokens: &Tokens) -> (Color32, Color32, Color32, Color32, Color32) {
     let fill = tokens.accent;
-    let text = best_contrast_on(fill);
+    let text = theme::black_or_white_on(fill);
     let away_from_text = if text == Color32::WHITE {
         Color32::BLACK
     } else {
         Color32::WHITE
     };
-    let hover_fill = mix(fill, away_from_text, 0.12);
-    let active_fill = mix(fill, away_from_text, 0.22);
-    let keycap_fill = mix(fill, away_from_text, 0.16);
+    let hover_fill = theme::mix(fill, away_from_text, 0.12);
+    let active_fill = theme::mix(fill, away_from_text, 0.22);
+    let keycap_fill = theme::mix(fill, away_from_text, 0.16);
     (fill, hover_fill, active_fill, text, keycap_fill)
 }
 
@@ -1208,23 +1202,6 @@ fn newest_atom<'a>() -> Atom<'a> {
             stroke,
         ));
     })
-}
-
-fn best_contrast_on(background: Color32) -> Color32 {
-    if theme::contrast(Color32::BLACK, background) >= theme::contrast(Color32::WHITE, background) {
-        Color32::BLACK
-    } else {
-        Color32::WHITE
-    }
-}
-
-fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
-    let channel = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
-    Color32::from_rgb(
-        channel(a.r(), b.r()),
-        channel(a.g(), b.g()),
-        channel(a.b(), b.b()),
-    )
 }
 
 /// Visual preview of the checkpoint card across themes and widths, used by
@@ -1921,7 +1898,7 @@ mod tests {
                 built_in.id
             );
             for (art_name, art_pixel) in [("black", Color32::BLACK), ("white", Color32::WHITE)] {
-                let blended = blend_over_srgb(panel, alpha, art_pixel);
+                let blended = theme::mix(art_pixel, panel, f32::from(alpha) / 255.0);
                 for (token_name, fg) in [
                     ("ink", tokens.ink),
                     ("body", tokens.body),

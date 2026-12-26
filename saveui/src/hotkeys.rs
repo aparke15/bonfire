@@ -38,6 +38,21 @@ pub struct Hotkeys {
 }
 
 impl Hotkeys {
+    /// Hotkeys that never reach the system.
+    #[cfg(test)]
+    pub(crate) fn inert(hub: Sender<HubCommand>) -> Self {
+        Self {
+            manager: None,
+            registered: Vec::new(),
+            bound: Vec::new(),
+            actions: Arc::default(),
+            status: String::new(),
+            #[cfg(target_os = "linux")]
+            portal: None,
+            hub,
+        }
+    }
+
     pub fn new(hub: Sender<HubCommand>) -> Self {
         let actions: Arc<Mutex<HashMap<u32, QuickAction>>> = Arc::default();
         let (manager, status) = match GlobalHotKeyManager::new() {

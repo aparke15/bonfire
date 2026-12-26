@@ -45,6 +45,8 @@ mod snapshot_table;
 mod snapshots;
 mod toasts;
 mod trash;
+#[cfg(test)]
+mod window_tests;
 use characters::CharacterRead;
 
 pub struct AppDeps {
@@ -196,14 +198,21 @@ pub struct SaveUiApp {
 
 impl SaveUiApp {
     pub fn new(cc: &eframe::CreationContext<'_>, deps: AppDeps) -> Self {
-        *deps.shared.ctx.lock().unwrap() = Some(cc.egui_ctx.clone());
-        follow_system_theme(&cc.egui_ctx, &deps.shared);
         #[cfg(windows)]
         let tray = crate::tray::build(
             deps.window_sender.clone(),
             deps.hub.sender(),
             deps.shared.clone(),
         );
+        let app = Self::without_tray(&cc.egui_ctx, deps);
+        #[cfg(windows)]
+        let app = Self { _tray: tray, ..app };
+        app
+    }
+
+    fn without_tray(ctx: &egui::Context, deps: AppDeps) -> Self {
+        *deps.shared.ctx.lock().unwrap() = Some(ctx.clone());
+        follow_system_theme(ctx, &deps.shared);
         let (active_game, filter) = {
             let settings = deps.hub.settings.lock().unwrap();
             (settings.active_game.clone(), settings.snapshot_kinds)
@@ -271,9 +280,9 @@ impl SaveUiApp {
             toasts: toasts::Toasts::default(),
             game_art: crate::game_art::GameArtCache::new(shared_for_art),
             #[cfg(windows)]
-            _tray: tray,
+            _tray: None,
         };
-        app.show_theme(&cc.egui_ctx);
+        app.show_theme(ctx);
         let first_refresh = if app.deps.fresh_context {
             Job::Detect
         } else {

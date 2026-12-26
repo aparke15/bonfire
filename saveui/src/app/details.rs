@@ -346,7 +346,7 @@ impl SaveUiApp {
         let id = egui::Id::unique("details_label").with(&summary.id);
         let rename = state(target, Item::Rename);
         // Until it's being edited, the field follows the snapshot.
-        if !ui.memory(|memory| memory.has_focus(id)) && !self.focus_label {
+        if self.focus_label || !ui.memory(|memory| memory.has_focus(id)) {
             self.label_edit.clone_from(&saved);
         }
         let mut edit = ui

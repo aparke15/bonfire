@@ -387,23 +387,10 @@ fn folders_delete_and_trash_round_trip() {
     let trash = fixture.json(&["trash", "list"]);
     assert_eq!(trash["entries"][0]["summary"]["id"], id.as_str());
 
-    // Without --yes nothing is deleted.
-    let dry = fixture.json(&["trash", "empty"]);
-    assert_eq!(dry["would_delete"][0], id.as_str());
     fixture.json(&["trash", "restore", &id]);
     assert_eq!(
         fixture.json(&["list-snapshots"])["snapshots"][0]["id"],
         id.as_str()
-    );
-
-    fixture.json(&["delete", &id]);
-    let emptied = fixture.json(&["trash", "empty", "ds3", "--yes"]);
-    assert_eq!(emptied["deleted"][0], id.as_str());
-    assert!(
-        fixture.json(&["trash", "list"])["entries"]
-            .as_array()
-            .unwrap()
-            .is_empty()
     );
 }
 

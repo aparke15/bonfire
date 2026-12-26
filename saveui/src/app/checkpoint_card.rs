@@ -81,7 +81,6 @@ pub struct Stepper {
 pub struct ReadySlot {
     pub snapshot_id: String,
     pub headline: String,
-    pub headline_is_fallback: bool,
     pub meta: String,
     /// True when the snapshot is present in the loaded snapshot list so
     /// clicking the headline can select and scroll to it.
@@ -206,14 +205,11 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
         };
         let slot = match summary {
             Some(snapshot) => {
-                let (headline, headline_is_fallback) = match trimmed(snapshot.label.as_deref()) {
-                    Some(label) => (label.to_string(), false),
-                    None => (kind_and_time(snapshot, input.today), true),
-                };
+                let headline = trimmed(snapshot.label.as_deref())
+                    .map_or_else(|| kind_and_time(snapshot, input.today), str::to_string);
                 ReadySlot {
                     snapshot_id: current_id.to_string(),
                     headline,
-                    headline_is_fallback,
                     meta: format_meta(snapshot, input.today),
                     clickable: in_list.is_some(),
                 }
@@ -221,7 +217,6 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
             None => ReadySlot {
                 snapshot_id: current_id.to_string(),
                 headline: short_id(current_id).to_string(),
-                headline_is_fallback: true,
                 meta: current_id.to_string(),
                 clickable: false,
             },
@@ -1452,7 +1447,6 @@ mod tests {
             panic!("expected ready state");
         };
         assert_eq!(slot.headline, "Margit, fog gate");
-        assert!(!slot.headline_is_fallback);
         assert_eq!(slot.meta, "quick · today 14:21 · Bosses");
         assert!(slot.clickable);
         assert_eq!(model.attempts, None);
@@ -1468,7 +1462,6 @@ mod tests {
             panic!("expected ready state");
         };
         assert_eq!(slot.headline, "Quicksave · 14:21");
-        assert!(slot.headline_is_fallback);
         assert_eq!(slot.meta, "quick · today 14:21");
 
         let quick_yesterday = QuickSlotsResult {
@@ -1482,7 +1475,6 @@ mod tests {
             panic!("expected ready state");
         };
         assert_eq!(slot.headline, "Manual snapshot · yesterday 23:05");
-        assert!(slot.headline_is_fallback);
         assert_eq!(slot.meta, "manual · yesterday 23:05 · Any%");
 
         let quick_older = QuickSlotsResult {

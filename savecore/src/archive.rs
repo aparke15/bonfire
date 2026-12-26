@@ -4,6 +4,7 @@
 //! no `..`, no backslashes, regular files only. Anything else fails the whole
 //! read, so a crafted archive can never write outside the restore target.
 
+use crate::atomic::atomic_write;
 use anyhow::{Context as _, bail};
 use camino::Utf8Path;
 use sha2::{Digest, Sha256};
@@ -56,15 +57,7 @@ pub fn write(path: &Utf8Path, entries: &[(String, Vec<u8>)]) -> anyhow::Result<S
     let bytes = zip.finish()?.into_inner();
     let checksum = sha256_bytes(&bytes);
 
-    let partial = path.with_extension("zip.partial");
-    {
-        let mut file =
-            fs::File::create(&partial).with_context(|| format!("failed to create {partial}"))?;
-        file.write_all(&bytes)
-            .with_context(|| format!("failed to write {partial}"))?;
-        file.sync_all()?;
-    }
-    fs::rename(&partial, path).with_context(|| format!("failed to move {partial} into place"))?;
+    atomic_write(path, &bytes)?;
     Ok(checksum)
 }
 

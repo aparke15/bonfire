@@ -164,7 +164,6 @@ pub enum AutoStatus {
 pub struct QuickEvent {
     pub seq: u64,
     pub game: String,
-    pub action: QuickAction,
     pub at: Instant,
     /// For quickload, the restored snapshot ID and its confirmed attempt count.
     pub quickload_attempts: Option<(String, u32)>,
@@ -486,7 +485,6 @@ impl Worker {
                 state.last_quick = Some(QuickEvent {
                     seq,
                     game: result.game.clone(),
-                    action,
                     at: Instant::now(),
                     quickload_attempts: result.quickload_attempts.clone(),
                 });
@@ -1348,7 +1346,6 @@ mod tests {
                 .expect("quicksave recorded");
             assert_eq!(first.seq, 1);
             assert_eq!(first.game, "ds3");
-            assert_eq!(first.action, QuickAction::Quicksave);
             assert_eq!(first.quickload_attempts, None);
 
             // Succeeds via window route for quickload.
@@ -1366,7 +1363,6 @@ mod tests {
                 .expect("quickload recorded");
             assert_eq!(second.seq, 2);
             assert_eq!(second.game, "ds3");
-            assert_eq!(second.action, QuickAction::Quickload);
             assert_eq!(second.quickload_attempts.as_ref().map(|(_, n)| *n), Some(1));
 
             // A second quickload increments the confirmed count to 2.

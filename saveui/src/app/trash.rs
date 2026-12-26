@@ -99,15 +99,11 @@ impl SaveUiApp {
                 }
             },
             |ui| {
-                let button = ui.add_enabled(!writing, egui::Button::new("Empty trash…"));
-                if button.clicked() {
-                    open_empty_trash = true;
-                }
-                if writing {
-                    button.on_disabled_hover_text(WAIT);
-                } else {
-                    button.on_hover_text("Permanently delete every snapshot in the Trash");
-                }
+                open_empty_trash = ui
+                    .add_enabled(!writing, egui::Button::new("Empty trash…"))
+                    .on_hover_text("Permanently delete every snapshot in the Trash")
+                    .on_disabled_hover_text(WAIT)
+                    .clicked();
             },
         );
         ui.add_space(4.0);

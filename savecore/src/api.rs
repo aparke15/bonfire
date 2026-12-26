@@ -1521,15 +1521,8 @@ mod tests {
             deaths += 1;
             fs::write(fixture.save_file(), format!("died {deaths} times")).unwrap();
             let processes = crate::test_support::CountedProcesses::running("DarkSoulsIII.exe");
-            let ctx = fixture
-                .ctx_with(processes.clone())
-                .with_memory_provider(FakeMemory::new(game))
-                .with_quitout_policy(quitout::QuitoutPolicy {
-                    poll: std::time::Duration::from_millis(5),
-                    quiet: std::time::Duration::from_millis(10),
-                    save_grace: std::time::Duration::from_millis(20),
-                    ..quitout::QuitoutPolicy::default()
-                });
+            let ctx = quitout_ctx(&fixture, &FakeMemory::new(game))
+                .with_process_provider(processes.clone());
             let result = quickload(&ctx, request).unwrap();
             assert_eq!(fs::read(fixture.save_file()).unwrap(), b"before the boss");
             assert!(result.restore.safety_backup.is_some());

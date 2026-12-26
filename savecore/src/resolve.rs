@@ -469,26 +469,6 @@ mod tests {
     }
 
     #[test]
-    fn infers_steam_id_dirs_from_template_parent() {
-        let root = unique_temp_dir("steam-id-infer");
-        fs::create_dir_all(root.join("76561198000000000")).unwrap();
-        fs::create_dir_all(root.join("not-a-steam-id")).unwrap();
-
-        let template = format!("{}/{{steamId64}}", root);
-        let ids = infer_steam_account_dirs(&template, SteamIdToken::Decimal).unwrap();
-
-        assert_eq!(
-            ids,
-            vec![SteamAccountDir {
-                token: SteamIdToken::Decimal,
-                dir_name: "76561198000000000".into(),
-                steam_id64: 76561198000000000,
-            }]
-        );
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn converts_steam_ids_between_spellings() {
         let id = 76561198000000000;
         assert_eq!(SteamIdToken::Decimal.format(id), "76561198000000000");

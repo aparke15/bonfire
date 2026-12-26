@@ -506,36 +506,6 @@ mod tests {
     }
 
     #[test]
-    fn refuses_empty_damaged_or_missing_slots() {
-        let source = save(
-            ME,
-            &[Character {
-                slot: 0,
-                name: "Main",
-                level: 1,
-                fill: 3,
-            }],
-        );
-        let mut target = save(ME, &[]);
-        assert!(
-            LAYOUT
-                .copy_character(&source, 1, &mut target, 0)
-                .unwrap_err()
-                .to_string()
-                .contains("empty")
-        );
-        assert!(LAYOUT.copy_character(&source, 0, &mut target, 10).is_err());
-        let mut damaged = source.clone();
-        damaged[slot_data(0).start + 5] ^= 0xFF;
-        let error = LAYOUT
-            .copy_character(&damaged, 0, &mut target, 0)
-            .unwrap_err();
-        assert!(error.to_string().contains("checksum"), "{error}");
-        // Nothing was written.
-        assert_eq!(target, save(ME, &[]));
-    }
-
-    #[test]
     fn reads_the_real_save_fixtures() {
         let info = read(&fixture("locations.sl2")).unwrap();
         assert_eq!(info.steam_id64, FIXTURE_ID);

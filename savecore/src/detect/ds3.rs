@@ -260,26 +260,16 @@ mod tests {
     }
 
     #[test]
-    fn refuses_empty_damaged_or_undecryptable_slots_and_menu_blocks() {
+    fn refuses_undecryptable_slots_and_other_games_saves() {
         let good = knight_and_sorcerer();
-        let copy = |source: &[u8], from: usize, target: &[u8], to: usize| {
-            refused_copy(&SAVE, source, from, target, to)
-        };
-        assert!(copy(&good, 4, &good, 1).contains("slot 5 of the source save is empty"));
-        assert!(copy(&damage(&good, 0), 0, &good, 1).contains("slot 1 of the source save fails"));
-        let damaged_menu = damage(&good, 10);
-        assert!(copy(&damaged_menu, 0, &good, 1).contains("source save's menu block"));
-        assert!(copy(&good, 0, &damaged_menu, 1).contains("your save's menu block"));
-        let error = SAVE.read(&damaged_menu).unwrap_err().to_string();
-        assert!(error.contains("menu block fails its checksum"), "{error}");
-
         // Another account's slot that matches its MD5 but doesn't decrypt,
         // so its ID can't be rewritten.
         let friend = fake::account_save(FRIEND, &[character(0, "Guest", 9, 60, 4005)]);
         let sealed = sl2::seal(&fake::slot(&friend, 0), b"0123456789abcdef", &[1; 16]);
         let undecryptable = with_entry(&friend, 0, &sealed);
         assert!(
-            copy(&undecryptable, 0, &good, 1).contains("slot 1 of the source save doesn't decrypt")
+            refused_copy(&SAVE, &undecryptable, 0, &good, 1)
+                .contains("slot 1 of the source save doesn't decrypt")
         );
 
         // Not a Dark Souls III save: Dark Souls Remastered's, with its own

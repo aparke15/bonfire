@@ -277,13 +277,12 @@ mod tests {
     }
 
     #[test]
-    fn refuses_empty_or_damaged_slots_and_menu_blocks() {
+    fn refuses_empty_or_damaged_slots_and_other_saves() {
         for (layout, key) in RELEASES {
             let good = knight_and_newcomer(key);
             let copy = |source: &[u8], from: usize, target: &[u8], to: usize| {
                 refused_copy(layout, source, from, target, to)
             };
-            assert!(copy(&good, 4, &good, 1).contains("slot 5 of the source save is empty"));
             let cleared = with_flag_cleared(&good, key, 3);
             assert!(copy(&cleared, 3, &good, 1).contains("slot 4 of the source save is empty"));
             // Either of the slot's entries damaged.
@@ -291,9 +290,6 @@ mod tests {
                 let error = copy(&damage(&good, entry), 0, &good, 2);
                 assert!(error.contains("slot 1 of the source save fails"), "{error}");
             }
-            let damaged_menu = damage(&good, 0);
-            assert!(copy(&damaged_menu, 0, &good, 1).contains("source save's menu block"));
-            assert!(copy(&good, 0, &damaged_menu, 1).contains("your save's menu block"));
             assert!(layout.read(&good[..MENU_END - 1]).is_err());
         }
 

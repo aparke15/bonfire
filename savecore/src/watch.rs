@@ -30,6 +30,7 @@ use crate::{
 use anyhow::Context as _;
 use camino::Utf8PathBuf;
 use notify::{EventKind, RecursiveMode, Watcher, event::AccessKind};
+use serde::Serialize;
 use std::{
     path::Path,
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -57,14 +58,17 @@ impl Default for AutoBackupOptions {
 }
 
 /// Why a backup was attempted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AutoTrigger {
     Started,
     SaveChanged,
     GameExited,
 }
 
-#[derive(Debug)]
+/// Serialized as the CLI's `watch --json` output.
+#[derive(Debug, Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
 pub enum AutoBackupEvent {
     /// Watching has begun.
     Watching {

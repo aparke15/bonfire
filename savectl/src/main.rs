@@ -4,11 +4,11 @@ use clap::{Parser, Subcommand};
 use savecore::{
     Context, SettingsOverrides, api,
     types::{
-        ActivityWarning, AutoBackupResult, BackupRequest, CharactersRequest, CopyCharacterRequest,
-        QuickRequest, QuickSelection, RestorePlanWarning, RestoreRequest, RestoreResult,
-        SetLocationResult, SnapshotFilter, SnapshotSummary,
+        ActivityWarning, BackupRequest, CharactersRequest, CopyCharacterRequest, QuickRequest,
+        QuickSelection, RestorePlanWarning, RestoreRequest, RestoreResult, SetLocationResult,
+        SnapshotFilter, SnapshotSummary,
     },
-    watch::{AutoBackup, AutoBackupEvent, AutoBackupOptions, AutoTrigger},
+    watch::{AutoBackup, AutoBackupEvent, AutoBackupOptions},
 };
 use serde::Serialize;
 use std::{
@@ -1011,7 +1011,7 @@ fn watch(
             Ok(event) => {
                 let stopped = matches!(event, AutoBackupEvent::Stopped);
                 if json {
-                    print_json_line(&WatchEvent::from(&event))?;
+                    print_json_line(&event)?;
                 } else {
                     print_watch_event(&event);
                 }
@@ -1052,53 +1052,6 @@ fn print_watch_event(event: &AutoBackupEvent) {
         }
         AutoBackupEvent::Error { message } => eprintln!("[{time}] error: {message}"),
         AutoBackupEvent::Stopped => println!("[{time}] stopped"),
-    }
-}
-
-#[derive(Serialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
-enum WatchEvent<'a> {
-    Watching {
-        save_dir: &'a str,
-        game_running: bool,
-    },
-    SaveChanged,
-    GameStarted,
-    GameExited,
-    Backup {
-        trigger: &'static str,
-        result: &'a AutoBackupResult,
-    },
-    Error {
-        message: &'a str,
-    },
-    Stopped,
-}
-
-impl<'a> From<&'a AutoBackupEvent> for WatchEvent<'a> {
-    fn from(event: &'a AutoBackupEvent) -> Self {
-        match event {
-            AutoBackupEvent::Watching {
-                save_dir,
-                game_running,
-            } => Self::Watching {
-                save_dir: save_dir.as_str(),
-                game_running: *game_running,
-            },
-            AutoBackupEvent::SaveChanged => Self::SaveChanged,
-            AutoBackupEvent::GameStarted => Self::GameStarted,
-            AutoBackupEvent::GameExited => Self::GameExited,
-            AutoBackupEvent::Backup { trigger, result } => Self::Backup {
-                trigger: match trigger {
-                    AutoTrigger::Started => "started",
-                    AutoTrigger::SaveChanged => "save_changed",
-                    AutoTrigger::GameExited => "game_exited",
-                },
-                result,
-            },
-            AutoBackupEvent::Error { message } => Self::Error { message },
-            AutoBackupEvent::Stopped => Self::Stopped,
-        }
     }
 }
 

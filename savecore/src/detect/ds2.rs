@@ -148,6 +148,7 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::{self, ORIGINAL, SOTFS, save};
     use super::*;
+    use crate::characters::layout::testing::{refused_copy, shown};
     use crate::detect::{
         ds3,
         sl2::{
@@ -217,20 +218,7 @@ mod tests {
             let saved = knight_and_newcomer(key);
             let info = layout.read(&saved).unwrap();
             assert_eq!(info.steam_id64, None);
-            let slots: Vec<_> = info
-                .slots
-                .iter()
-                .map(|slot| {
-                    (
-                        slot.active,
-                        slot.name.as_deref(),
-                        slot.level,
-                        slot.seconds_played,
-                        slot.place,
-                        slot.checksum_ok,
-                    )
-                })
-                .collect();
+            let slots: Vec<_> = info.slots.iter().map(shown).collect();
             let knight = (
                 true,
                 Some("Knight"),
@@ -293,14 +281,7 @@ mod tests {
         for (layout, key) in RELEASES {
             let good = knight_and_newcomer(key);
             let copy = |source: &[u8], from: usize, target: &[u8], to: usize| {
-                let mut written = target.to_vec();
-                let error = layout
-                    .copy_character(source, from, &mut written, to)
-                    .unwrap_err()
-                    .to_string();
-                // Nothing was written.
-                assert_eq!(written, target);
-                error
+                refused_copy(layout, source, from, target, to)
             };
             assert!(copy(&good, 4, &good, 1).contains("slot 5 of the source save is empty"));
             let cleared = with_flag_cleared(&good, key, 3);

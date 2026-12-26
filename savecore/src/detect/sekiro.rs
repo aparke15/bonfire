@@ -136,6 +136,7 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::{self, Character, ME, save};
     use super::*;
+    use crate::characters::layout::testing::{refused_copy, shown};
 
     fn two(seconds: [u32; 2]) -> Vec<u8> {
         save(&[
@@ -201,30 +202,24 @@ mod tests {
         let bytes = save(&[character(0, 3_725, 1100), character(3, 60_000, 2000)]);
         let info = SAVE.read(&bytes).unwrap();
         assert_eq!(info.steam_id64, Some(ME));
-        let slots: Vec<_> = info
-            .slots
-            .iter()
-            .map(|slot| {
-                (
-                    slot.active,
-                    slot.seconds_played,
-                    slot.place,
-                    slot.checksum_ok,
-                )
-            })
-            .collect();
-        assert_eq!(slots[0], (true, 3_725, Some("Ashina Outskirts"), true));
+        // Sekiro's load menu shows no names or levels.
+        let slots: Vec<_> = info.slots.iter().map(shown).collect();
+        assert_eq!(
+            slots[0],
+            (true, None, None, 3_725, Some("Ashina Outskirts"), true)
+        );
         assert_eq!(
             slots[3],
-            (true, 60_000, Some("Senpou Temple, Mt. Kongo"), true)
+            (
+                true,
+                None,
+                None,
+                60_000,
+                Some("Senpou Temple, Mt. Kongo"),
+                true
+            )
         );
-        assert_eq!(slots[1], (false, 0, None, true));
-        // Sekiro's load menu shows no names or levels.
-        assert!(
-            info.slots
-                .iter()
-                .all(|slot| slot.name.is_none() && slot.level.is_none())
-        );
+        assert_eq!(slots[1], (false, None, None, 0, None, true));
     }
 
     #[test]
@@ -292,14 +287,7 @@ mod tests {
     fn refuses_empty_or_damaged_slots_and_menu_blocks() {
         let good = save(&[character(0, 3_725, 1100)]);
         let copy = |source: &[u8], from: usize, target: &[u8], to: usize| {
-            let mut written = target.to_vec();
-            let error = SAVE
-                .copy_character(source, from, &mut written, to)
-                .unwrap_err()
-                .to_string();
-            // Nothing was written.
-            assert_eq!(written, target);
-            error
+            refused_copy(&SAVE, source, from, target, to)
         };
         assert!(copy(&good, 4, &good, 1).contains("slot 5 of the source save is empty"));
         assert!(copy(&good, 0, &good, 10).contains("slot 11 doesn't exist"));

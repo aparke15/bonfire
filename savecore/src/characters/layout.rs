@@ -527,6 +527,49 @@ fn replace_all(data: &mut [u8], old: &[u8; 8], new: &[u8; 8]) -> usize {
     count
 }
 
+/// What the games' own tests check.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// All of `slot` but its index.
+    pub fn shown(
+        slot: &Slot,
+    ) -> (
+        bool,
+        Option<&str>,
+        Option<u32>,
+        u32,
+        Option<&'static str>,
+        bool,
+    ) {
+        (
+            slot.active,
+            slot.name.as_deref(),
+            slot.level,
+            slot.seconds_played,
+            slot.place,
+            slot.checksum_ok,
+        )
+    }
+
+    /// The error of a copy that's refused, and writes nothing.
+    pub fn refused_copy(
+        save: &SaveLayout,
+        source: &[u8],
+        from: usize,
+        target: &[u8],
+        to: usize,
+    ) -> String {
+        let mut written = target.to_vec();
+        let error = save
+            .copy_character(source, from, &mut written, to)
+            .unwrap_err();
+        assert_eq!(written, target);
+        error.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

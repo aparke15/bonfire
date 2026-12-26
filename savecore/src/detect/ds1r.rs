@@ -116,6 +116,7 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::{self, save};
     use super::*;
+    use crate::characters::layout::testing::{refused_copy, shown};
     use crate::detect::{
         ds3,
         sl2::{
@@ -160,20 +161,7 @@ mod tests {
         let info = SAVE.read(&two()).unwrap();
         // The save records no account.
         assert_eq!(info.steam_id64, None);
-        let slots: Vec<_> = info
-            .slots
-            .iter()
-            .map(|slot| {
-                (
-                    slot.active,
-                    slot.name.as_deref(),
-                    slot.level,
-                    slot.seconds_played,
-                    slot.place,
-                    slot.checksum_ok,
-                )
-            })
-            .collect();
+        let slots: Vec<_> = info.slots.iter().map(shown).collect();
         assert_eq!(
             slots[0],
             (
@@ -246,14 +234,7 @@ mod tests {
     fn refuses_empty_damaged_or_mismatched_slots_and_menu_blocks() {
         let good = two();
         let copy = |source: &[u8], from: usize, target: &[u8], to: usize| {
-            let mut written = target.to_vec();
-            let error = SAVE
-                .copy_character(source, from, &mut written, to)
-                .unwrap_err()
-                .to_string();
-            // Nothing was written.
-            assert_eq!(written, target);
-            error
+            refused_copy(&SAVE, source, from, target, to)
         };
         assert!(copy(&good, 4, &good, 1).contains("slot 5 of the source save is empty"));
         assert!(copy(&good, 0, &good, 10).contains("slot 11 doesn't exist"));

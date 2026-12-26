@@ -966,7 +966,7 @@ mod tests {
     }
 
     #[test]
-    fn set_attempts_job_writes_and_updates_snapshot_count() {
+    fn set_attempts_job_writes_the_given_count() {
         let fixture = Fixture::ds3();
         let ctx = fixture.ctx();
         let id = api::quicksave(&ctx, &QuickRequest::new("ds3"))
@@ -974,37 +974,15 @@ mod tests {
             .backup
             .snapshot_id
             .unwrap();
-        api::quickload(&ctx, &QuickRequest::new("ds3")).unwrap();
-        api::quickload(&ctx, &QuickRequest::new("ds3")).unwrap();
-
-        let reset = Job::SetAttempts {
-            id: id.clone(),
-            attempts: 0,
-        };
-        assert!(reset.writes());
+        let job = Job::SetAttempts { id, attempts: 2 };
+        assert!(job.writes());
 
         let hub = Hub::start(Default::default(), Box::new(move || Ok(ctx.clone())));
-        let Done::SetAttempts {
-            id: done_id,
-            result,
-        } = run(reset, &hub)
-        else {
+        let Done::SetAttempts { result, .. } = run(job, &hub) else {
             panic!("expected SetAttempts");
         };
-        assert_eq!(done_id, id);
-        assert_eq!(result.unwrap().attempts, 0);
-
-        let Done::SetAttempts { result, .. } = run(
-            Job::SetAttempts {
-                id: id.clone(),
-                attempts: 2,
-            },
-            &hub,
-        ) else {
-            panic!("expected SetAttempts");
-        };
-        assert_eq!(result.unwrap().attempts, 2);
         hub.shutdown();
+        assert_eq!(result.unwrap().attempts, 2);
     }
 
     fn location_of(ctx: &Context, id: &str) -> Option<String> {

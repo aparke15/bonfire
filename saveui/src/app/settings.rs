@@ -644,17 +644,7 @@ impl SaveUiApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.add_space(8.0);
-                        let settings = self.settings();
-                        let form = self.settings_form.as_ref().expect("loaded above");
-                        let themes = Themes {
-                            current: &settings.theme,
-                            custom: &settings.themes,
-                            problems: &app_config::custom_themes(&form.doc).1,
-                        };
-                        if let Some(change) = self.theme_settings.show(ui, &themes) {
-                            self.change_theme(&change);
-                        }
-                        self.show_theme(ui.ctx());
+                        self.theme_controls(ui);
                     });
             });
         } else {
@@ -739,7 +729,7 @@ impl SaveUiApp {
         close_clicked
     }
 
-    fn section_appearance(&mut self, ui: &mut egui::Ui, colors: theme::Tokens) {
+    fn theme_controls(&mut self, ui: &mut egui::Ui) {
         let settings = self.settings();
         let form = self.settings_form.as_ref().expect("loaded above");
         let themes = Themes {
@@ -751,6 +741,10 @@ impl SaveUiApp {
             self.change_theme(&change);
         }
         self.show_theme(ui.ctx());
+    }
+
+    fn section_appearance(&mut self, ui: &mut egui::Ui, colors: theme::Tokens) {
+        self.theme_controls(ui);
         ui.add_space(6.0);
         ui.label(RichText::new("Theme choices apply and save immediately.").color(colors.dim));
         ui.add_space(14.0);

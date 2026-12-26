@@ -66,11 +66,7 @@ pub(crate) fn decrypt(entry: &[u8], key: &[u8; 16]) -> Option<Vec<u8>> {
     if !md5_ok(entry) {
         return None;
     }
-    let (iv, ciphertext) = entry[MD5_LEN..].split_at_checked(IV_LEN)?;
-    if ciphertext.is_empty() || ciphertext.len() % BLOCK_LEN != 0 {
-        return None;
-    }
-    let iv: &[u8; IV_LEN] = iv.try_into().ok()?;
+    let (iv, ciphertext) = entry[MD5_LEN..].split_first_chunk::<IV_LEN>()?;
     let mut data = ciphertext.to_vec();
     cbc::Decryptor::<Aes128>::new(key.into(), iv.into())
         .decrypt_padded::<NoPadding>(&mut data)

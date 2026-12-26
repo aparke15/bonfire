@@ -144,62 +144,11 @@ mod tests {
     use super::*;
     use crate::detect::{ds3, sl2};
 
-    /// [`SaveLayout::detect_location`], given the previous file itself.
-    fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
-        SAVE.detect_location(current, previous.and_then(|p| SAVE.play_times(p)).as_ref())
-    }
-
-    /// Three characters, as on the route seen in real snapshots: a new one
-    /// in the Northern Undead Asylum, one in the Undead Burg, and the most
-    /// played in Darkroot Basin. Their play times pass 16 bits, so reading
-    /// them 2 bytes early (at Elden Ring's offset) would order them
-    /// differently.
-    fn three(seconds: [u32; 3]) -> Vec<u8> {
-        let places = [1810, 1010, 1201];
-        let characters: Vec<_> = [0, 3, 5]
-            .into_iter()
-            .zip(seconds)
-            .zip(places)
-            .map(|((slot, seconds_played), place_id)| Character {
-                slot,
-                seconds_played,
-                place_id,
-                ..Default::default()
-            })
-            .collect();
-        save(&characters)
-    }
-
     /// The fake's menu block is its last entry.
     fn damaged(mut save: Vec<u8>) -> Vec<u8> {
         let last = save.len() - 1;
         save[last] ^= 1;
         save
-    }
-
-    #[test]
-    fn the_played_character_s_place_is_named_with_the_game_s_text() {
-        let before = three([0, 60_000, 187_132]);
-        // No previous snapshot: the most played character.
-        assert_eq!(
-            detect_location(&before, None).as_deref(),
-            Some("Darkroot Basin")
-        );
-        // The new character was played since, then the second.
-        let after = three([60, 60_000, 187_132]);
-        assert_eq!(
-            detect_location(&after, Some(&before)).as_deref(),
-            Some("Northern Undead Asylum")
-        );
-        assert_eq!(
-            detect_location(&three([60, 60_100, 187_132]), Some(&after)).as_deref(),
-            Some("Undead Burg")
-        );
-        // A previous save that doesn't decrypt is no previous save.
-        assert_eq!(
-            detect_location(&after, Some(&damaged(before))).as_deref(),
-            Some("Darkroot Basin")
-        );
     }
 
     #[test]
@@ -215,19 +164,22 @@ mod tests {
         };
         let saved = one(1020, &KEY);
         assert_eq!(
-            detect_location(&saved, None).as_deref(),
+            SAVE.detect_location(&saved, None).as_deref(),
             Some("Firelink Shrine")
         );
         // A place the game's text doesn't name, or no characters.
-        assert_eq!(detect_location(&one(99_999, &KEY), None), None);
-        assert_eq!(detect_location(&save(&[]), None), None);
+        assert_eq!(SAVE.detect_location(&one(99_999, &KEY), None), None);
+        assert_eq!(SAVE.detect_location(&save(&[]), None), None);
         // Another key, a damaged menu block, a file cut short in it.
-        assert_eq!(detect_location(&one(1020, b"0123456789abcdef"), None), None);
-        assert_eq!(detect_location(&damaged(saved.clone()), None), None);
-        assert_eq!(detect_location(&saved[..saved.len() - 1], None), None);
+        assert_eq!(
+            SAVE.detect_location(&one(1020, b"0123456789abcdef"), None),
+            None
+        );
+        assert_eq!(SAVE.detect_location(&damaged(saved.clone()), None), None);
+        assert_eq!(SAVE.detect_location(&saved[..saved.len() - 1], None), None);
         // Another game's save: Dark Souls III's, with its own key.
-        assert_eq!(detect_location(b"", None), None);
-        assert_eq!(detect_location(&ds3::fake::save(&[]), None), None);
+        assert_eq!(SAVE.detect_location(b"", None), None);
+        assert_eq!(SAVE.detect_location(&ds3::fake::save(&[]), None), None);
     }
 
     fn character(

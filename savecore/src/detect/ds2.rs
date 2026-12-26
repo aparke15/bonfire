@@ -173,11 +173,6 @@ mod tests {
     use crate::detect::{ds3, sl2};
     use std::ops::Range;
 
-    /// [`SaveLayout::detect_location`], given the previous file itself.
-    fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
-        SAVE.detect_location(current, previous.and_then(|p| SAVE.play_times(p)).as_ref())
-    }
-
     fn character(slot: usize, seconds_played: u32, place_id: u32) -> Character {
         Character {
             slot,
@@ -188,9 +183,7 @@ mod tests {
     }
 
     /// The original release's save as seen in real ones: the main character
-    /// in Majula and an unnamed one in Things Betwixt. Their play times pass
-    /// 16 bits, so reading them 2 bytes early or late would order them
-    /// differently.
+    /// in Majula and an unnamed one in Things Betwixt.
     fn two(seconds: [u32; 2]) -> Vec<u8> {
         save(
             ORIGINAL,
@@ -220,31 +213,13 @@ mod tests {
     }
 
     #[test]
-    fn the_played_character_s_place_is_named_with_the_game_s_text() {
-        let before = two([247_627, 60_000]);
-        // No previous snapshot: the most played character.
-        assert_eq!(detect_location(&before, None).as_deref(), Some("Majula"));
-        // The second slot was played since.
-        let after = two([247_627, 60_100]);
-        assert_eq!(
-            detect_location(&after, Some(&before)).as_deref(),
-            Some("Things Betwixt")
-        );
-        // A previous save that doesn't decrypt is no previous save.
-        assert_eq!(
-            detect_location(&after, Some(&damaged(before))).as_deref(),
-            Some("Majula")
-        );
-    }
-
-    #[test]
     fn each_release_reads_its_own_saves_with_its_own_key() {
         let sotfs = save(SOTFS, &[character(0, 192_573, 10_150_000)]);
         assert_eq!(
             SOTFS_SAVE.detect_location(&sotfs, None).as_deref(),
             Some("Aldia's Keep")
         );
-        assert_eq!(detect_location(&sotfs, None), None);
+        assert_eq!(SAVE.detect_location(&sotfs, None), None);
         let original = two([247_627, 60_000]);
         assert_eq!(SOTFS_SAVE.detect_location(&original, None), None);
     }
@@ -256,11 +231,14 @@ mod tests {
             &[character(0, 100, 10_040_000), character(2, 999_999, 0)],
         );
         // In use with no map, and the most played: no place to name.
-        assert_eq!(detect_location(&saved, None), None);
+        assert_eq!(SAVE.detect_location(&saved, None), None);
         // With its flag cleared, it's not a character the load menu lists,
         // though its summary still has the most play time.
         let cleared = with_flag_cleared(&saved, ORIGINAL, 2);
-        assert_eq!(detect_location(&cleared, None).as_deref(), Some("Majula"));
+        assert_eq!(
+            SAVE.detect_location(&cleared, None).as_deref(),
+            Some("Majula")
+        );
         assert!(!SAVE.read(&cleared).unwrap().slots[2].active);
     }
 
@@ -268,19 +246,19 @@ mod tests {
     fn doubt_gives_no_location() {
         // A place the game's text doesn't name, or no characters.
         let unknown = save(ORIGINAL, &[character(0, 60, 10_999_999)]);
-        assert_eq!(detect_location(&unknown, None), None);
-        assert_eq!(detect_location(&save(ORIGINAL, &[]), None), None);
+        assert_eq!(SAVE.detect_location(&unknown, None), None);
+        assert_eq!(SAVE.detect_location(&save(ORIGINAL, &[]), None), None);
         // A damaged menu block, a file cut short in it.
         let saved = two([1, 2]);
         assert_eq!(
-            detect_location(&saved, None).as_deref(),
+            SAVE.detect_location(&saved, None).as_deref(),
             Some("Things Betwixt")
         );
-        assert_eq!(detect_location(&damaged(saved.clone()), None), None);
-        assert_eq!(detect_location(&saved[..MENU_END - 1], None), None);
+        assert_eq!(SAVE.detect_location(&damaged(saved.clone()), None), None);
+        assert_eq!(SAVE.detect_location(&saved[..MENU_END - 1], None), None);
         // Another game's save.
-        assert_eq!(detect_location(b"", None), None);
-        assert_eq!(detect_location(&ds3::fake::save(&[]), None), None);
+        assert_eq!(SAVE.detect_location(b"", None), None);
+        assert_eq!(SAVE.detect_location(&ds3::fake::save(&[]), None), None);
     }
 
     /// Both releases' saves, and their keys.

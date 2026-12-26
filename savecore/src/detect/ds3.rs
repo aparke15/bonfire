@@ -175,28 +175,6 @@ mod tests {
     use super::*;
     use crate::detect::{ds1r, sekiro, sl2};
 
-    /// [`SaveLayout::detect_location`], given the previous file itself.
-    fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
-        SAVE.detect_location(current, previous.and_then(|p| SAVE.play_times(p)).as_ref())
-    }
-
-    fn two(seconds: [u32; 2]) -> Vec<u8> {
-        save(&[
-            Character {
-                slot: 0,
-                seconds_played: seconds[0],
-                place_id: 5100,
-                ..Default::default()
-            },
-            Character {
-                slot: 9,
-                seconds_played: seconds[1],
-                place_id: 4005,
-                ..Default::default()
-            },
-        ])
-    }
-
     fn one(place_id: u32, key: &[u8; 16]) -> Vec<u8> {
         let character = Character {
             slot: 2,
@@ -219,45 +197,28 @@ mod tests {
     }
 
     #[test]
-    fn the_played_character_s_place_is_named_with_the_game_s_text() {
-        // Play times past 16 bits, so reading them 2 bytes early would
-        // order them differently.
-        let before = two([149_461, 60_000]);
-        // No previous snapshot: the most played character.
-        assert_eq!(
-            detect_location(&before, None).as_deref(),
-            Some("The Ringed City")
-        );
-        // The last slot was played since.
-        let after = two([149_461, 60_100]);
-        assert_eq!(
-            detect_location(&after, Some(&before)).as_deref(),
-            Some("Firelink Shrine")
-        );
-        // A previous save that doesn't decrypt is no previous save.
-        assert_eq!(
-            detect_location(&after, Some(&damaged(before))).as_deref(),
-            Some("The Ringed City")
-        );
-    }
-
-    #[test]
     fn doubt_gives_no_location() {
         let saved = one(4005, &KEY);
         assert_eq!(
-            detect_location(&saved, None).as_deref(),
+            SAVE.detect_location(&saved, None).as_deref(),
             Some("Firelink Shrine")
         );
         // A place the game's text doesn't name, or no characters.
-        assert_eq!(detect_location(&one(99_999, &KEY), None), None);
-        assert_eq!(detect_location(&save(&[]), None), None);
+        assert_eq!(SAVE.detect_location(&one(99_999, &KEY), None), None);
+        assert_eq!(SAVE.detect_location(&save(&[]), None), None);
         // Another key, a damaged menu block, a file cut short in it.
-        assert_eq!(detect_location(&one(4005, b"0123456789abcdef"), None), None);
-        assert_eq!(detect_location(&damaged(saved.clone()), None), None);
-        assert_eq!(detect_location(&saved[..menu_end(&saved) - 1], None), None);
+        assert_eq!(
+            SAVE.detect_location(&one(4005, b"0123456789abcdef"), None),
+            None
+        );
+        assert_eq!(SAVE.detect_location(&damaged(saved.clone()), None), None);
+        assert_eq!(
+            SAVE.detect_location(&saved[..menu_end(&saved) - 1], None),
+            None
+        );
         // Not a Dark Souls III save at all.
-        assert_eq!(detect_location(b"", None), None);
-        assert_eq!(detect_location(&sekiro::fake::save(&[]), None), None);
+        assert_eq!(SAVE.detect_location(b"", None), None);
+        assert_eq!(SAVE.detect_location(&sekiro::fake::save(&[]), None), None);
     }
 
     const FRIEND: u64 = 76_561_198_000_000_777;

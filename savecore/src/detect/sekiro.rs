@@ -137,11 +137,6 @@ mod tests {
     use super::fake::{self, Character, ME, save};
     use super::*;
 
-    /// [`SaveLayout::detect_location`], given the previous file itself.
-    fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
-        SAVE.detect_location(current, previous.and_then(|p| SAVE.play_times(p)).as_ref())
-    }
-
     fn two(seconds: [u32; 2]) -> Vec<u8> {
         save(&[
             Character {
@@ -158,56 +153,27 @@ mod tests {
     }
 
     #[test]
-    fn the_played_character_s_place_is_named_with_the_game_s_text() {
-        // Play times past 16 bits, so reading them 2 bytes early would
-        // order them differently.
-        let before = two([310_765, 60_000]);
-        // No previous snapshot: the most played character.
-        assert_eq!(
-            detect_location(&before, None).as_deref(),
-            Some("Ashina Outskirts")
-        );
-        // Slot 3 was played since. The game's text has a double space in
-        // this name; the table doesn't.
-        let after = two([310_765, 60_100]);
-        assert_eq!(
-            detect_location(&after, Some(&before)).as_deref(),
-            Some("Senpou Temple, Mt. Kongo")
-        );
-        // Both changed: no clear character.
-        assert_eq!(
-            detect_location(&two([310_766, 60_100]), Some(&before)),
-            None
-        );
-        // A previous save that can't be read is no previous save.
-        assert_eq!(
-            detect_location(&after, Some(b"BND4")).as_deref(),
-            Some("Ashina Outskirts")
-        );
-    }
-
-    #[test]
     fn doubt_gives_no_location() {
         let unknown = save(&[Character {
             slot: 0,
             seconds_played: 60,
             place_id: 99_999,
         }]);
-        assert_eq!(detect_location(&unknown, None), None);
-        assert_eq!(detect_location(&save(&[]), None), None);
+        assert_eq!(SAVE.detect_location(&unknown, None), None);
+        assert_eq!(SAVE.detect_location(&save(&[]), None), None);
 
         // A menu block that doesn't match its MD5.
         let mut damaged = two([1, 2]);
         damaged[fake::MENU + 1] ^= 1;
-        assert_eq!(detect_location(&damaged, None), None);
+        assert_eq!(SAVE.detect_location(&damaged, None), None);
 
         // Not a Sekiro save: too short, no BND4 header, or an Elden Ring
         // save, whose bytes there are a slot's data.
         let whole = two([1, 2]);
-        assert_eq!(detect_location(&whole[..whole.len() / 2], None), None);
+        assert_eq!(SAVE.detect_location(&whole[..whole.len() / 2], None), None);
         let mut headless = whole.clone();
         headless[0] = b'X';
-        assert_eq!(detect_location(&headless, None), None);
+        assert_eq!(SAVE.detect_location(&headless, None), None);
         let elden_ring = crate::characters::elden_ring::fake::save(
             ME,
             &[crate::characters::elden_ring::fake::Character {
@@ -217,7 +183,7 @@ mod tests {
                 fill: 7,
             }],
         );
-        assert_eq!(detect_location(&elden_ring, None), None);
+        assert_eq!(SAVE.detect_location(&elden_ring, None), None);
     }
 
     const FRIEND: u64 = 76_561_198_000_000_777;

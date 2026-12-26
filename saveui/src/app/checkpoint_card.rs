@@ -720,11 +720,11 @@ fn draw_headline(
 ) {
     match &model.state {
         CardState::Ready(slot) => {
+            let mut text = RichText::new(&slot.headline)
+                .size(17.0)
+                .strong()
+                .color(tokens.ink);
             if slot.clickable {
-                let mut text = RichText::new(&slot.headline)
-                    .size(17.0)
-                    .strong()
-                    .color(tokens.ink);
                 let id = ui.make_persistent_id(("checkpoint_headline", &slot.snapshot_id));
                 let hovered = ui
                     .ctx()
@@ -749,15 +749,7 @@ fn draw_headline(
                     *action = Some(CardAction::RevealSnapshot(slot.snapshot_id.clone()));
                 }
             } else {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&slot.headline)
-                            .size(17.0)
-                            .strong()
-                            .color(tokens.ink),
-                    )
-                    .truncate(),
-                );
+                ui.add(egui::Label::new(text).truncate());
             }
         }
         CardState::Problem { detail, .. } => {

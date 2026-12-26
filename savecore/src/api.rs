@@ -983,6 +983,41 @@ mod tests {
         );
     }
 
+    /// The game is installed, but it hasn't made its save folder yet.
+    #[test]
+    fn restore_on_a_new_pc_uses_the_snapshots_account() {
+        let fixture = Fixture::ds3();
+        let id = backup(&fixture).snapshot_id.unwrap();
+        fs::remove_dir_all(&fixture.save_dir).unwrap();
+
+        let result = restore_game(&fixture.ctx(), &restore_request(&id), false).unwrap();
+
+        assert_eq!(destination(&result.plan), Some(fixture.save_dir.as_path()));
+        assert_eq!(fs::read(fixture.save_file()).unwrap(), b"fake save");
+    }
+
+    #[test]
+    fn restore_without_any_known_account_is_refused() {
+        let fixture = Fixture::ds3();
+        let id = backup(&fixture).snapshot_id.unwrap();
+        let metadata = fixture.backup_root.join(&id).join("metadata.json");
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&metadata).unwrap()).unwrap();
+        json["steam_id64"] = serde_json::Value::Null;
+        fs::write(&metadata, json.to_string()).unwrap();
+        fs::remove_dir_all(&fixture.save_dir).unwrap();
+
+        let plan = plan_restore(&fixture.ctx(), &restore_request(&id)).unwrap();
+        assert_eq!(
+            plan.blocking_warnings,
+            [RestorePlanWarning::NoRestoreTargetResolved]
+        );
+        assert_eq!(destination(&plan), None);
+        restore_game(&fixture.ctx(), &restore_request(&id), false).unwrap_err();
+        let folders = fs::read_dir(fixture.save_dir.parent().unwrap()).unwrap();
+        assert_eq!(folders.count(), 0);
+    }
+
     #[test]
     fn explicit_steam_id_for_new_account_creates_the_directory() {
         let fixture = Fixture::ds3();

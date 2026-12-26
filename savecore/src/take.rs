@@ -360,6 +360,12 @@ impl SaveReading<'_> {
                     .then(|| detect::play_times(format, &files).remove(path))
                     .flatten()
             },
+            previous.as_ref().and_then(|(metadata, _)| {
+                metadata
+                    .location
+                    .as_deref()
+                    .filter(|_| metadata.location_source == Some(LocationSource::Detected))
+            }),
         )
     }
 

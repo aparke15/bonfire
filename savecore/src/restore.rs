@@ -73,12 +73,18 @@ fn plan_inner<'a>(
         warnings.push(RestorePlanWarning::SnapshotAppearsIncompatible);
     }
 
-    let candidates = resolve::resolve_save_candidates(
-        manifest,
-        game.steam_app,
-        request.steam_id64.as_deref(),
-        ctx.environment(),
-    )?;
+    let resolve_for = |steam_id64: Option<&str>| {
+        resolve::resolve_save_candidates(manifest, game.steam_app, steam_id64, ctx.environment())
+    };
+    let mut candidates = resolve_for(request.steam_id64.as_deref())?;
+    // Without an account folder, as on a new PC, the snapshot's own account
+    // is the one to restore into.
+    if snapshot.metadata.steam_id64.is_some()
+        && !candidates.is_empty()
+        && candidates.iter().all(resolve::needs_account)
+    {
+        candidates = resolve_for(snapshot.metadata.steam_id64.as_deref())?;
+    }
     if candidates
         .iter()
         .filter(|candidate| candidate.exists)
@@ -91,7 +97,10 @@ fn plan_inner<'a>(
         }
     }
     let target = resolve::select_best_candidate(&candidates)
-        .or_else(|| (candidates.len() == 1).then(|| &candidates[0]))
+        .or_else(|| match candidates.as_slice() {
+            [only] if !resolve::needs_account(only) => Some(only),
+            _ => None,
+        })
         .cloned();
     let target_exists = target.as_ref().is_some_and(|target| target.exists);
     match &target {

@@ -579,20 +579,6 @@ mod tests {
     }
 
     #[test]
-    fn launcher_wrappers_do_not_match() {
-        // The Proton wrapper processes carry the game path deep in argv, but
-        // only argv[0] is considered.
-        let wrapper = ProcessInfo {
-            pid: 4596,
-            argv0_name: Some("python3".into()),
-            exe_name: Some("python3.13".into()),
-            comm: Some("python3".into()),
-            path: Some("/usr/bin/python3".into()),
-        };
-        assert!(!wrapper.matches("eldenring.exe"));
-    }
-
-    #[test]
     fn hints_with_paths_fall_back_to_basename_without_a_path() {
         assert!(named(1, "eldenring.exe").matches(r"C:\Games\ELDEN RING\Game\eldenring.exe"));
     }

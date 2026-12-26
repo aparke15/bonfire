@@ -810,6 +810,13 @@ fn draw_meta(ui: &mut Ui, model: &CheckpointCardModel, tokens: &Tokens) {
 fn draw_stepper(ui: &mut Ui, stepper: &Stepper, tokens: &Tokens, action: &mut Option<CardAction>) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+        let disabled_hover = |reason| {
+            if stepper.busy {
+                "Updating quick slot…"
+            } else {
+                reason
+            }
+        };
 
         let older_enabled = stepper.can_older && !stepper.busy;
         let older = ui
@@ -818,11 +825,7 @@ fn draw_stepper(ui: &mut Ui, stepper: &Stepper, tokens: &Tokens, action: &mut Op
                 egui::Button::new((icons::atom(Icon::ChevronLeft), "Older")).small(),
             )
             .on_hover_text("Step to the older quicksave")
-            .on_disabled_hover_text(if stepper.busy {
-                "Updating quick slot…"
-            } else {
-                "No older quicksave"
-            });
+            .on_disabled_hover_text(disabled_hover("No older quicksave"));
         if older.clicked() {
             *action = Some(CardAction::Step(QuickSelection::Older));
         }
@@ -842,11 +845,7 @@ fn draw_stepper(ui: &mut Ui, stepper: &Stepper, tokens: &Tokens, action: &mut Op
                 egui::Button::new(("Newer", icons::atom(Icon::ChevronRight))).small(),
             )
             .on_hover_text("Step to the newer quicksave")
-            .on_disabled_hover_text(if stepper.busy {
-                "Updating quick slot…"
-            } else {
-                "No newer quicksave"
-            });
+            .on_disabled_hover_text(disabled_hover("No newer quicksave"));
         if newer.clicked() {
             *action = Some(CardAction::Step(QuickSelection::Newer));
         }
@@ -858,11 +857,7 @@ fn draw_stepper(ui: &mut Ui, stepper: &Stepper, tokens: &Tokens, action: &mut Op
                 egui::Button::new((icons::atom(Icon::Newest), "Newest")).small(),
             )
             .on_hover_text("Jump to the newest quicksave")
-            .on_disabled_hover_text(if stepper.busy {
-                "Updating quick slot…"
-            } else {
-                "Already at the newest quicksave"
-            });
+            .on_disabled_hover_text(disabled_hover("Already at the newest quicksave"));
         if newest.clicked() {
             *action = Some(CardAction::Step(QuickSelection::Newest));
         }

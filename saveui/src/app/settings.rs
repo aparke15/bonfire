@@ -290,6 +290,18 @@ fn hotkey_key_name(key: egui::Key) -> Option<&'static str> {
     })
 }
 
+fn modifier_names(modifiers: egui::Modifiers) -> Vec<&'static str> {
+    [
+        (modifiers.ctrl, "Ctrl"),
+        (modifiers.alt, "Alt"),
+        (modifiers.shift, "Shift"),
+        (modifiers.mac_cmd, "Super"),
+    ]
+    .into_iter()
+    .filter_map(|(held, name)| held.then_some(name))
+    .collect()
+}
+
 /// Formats a captured key press into the config string format (e.g. `F5`,
 /// `Ctrl+F9`, `Alt+Shift+Q`). Returns `None` for Escape, standalone modifiers,
 /// or keys that cannot be bound as global hotkeys.
@@ -302,38 +314,14 @@ pub(super) fn format_hotkey(
         return None;
     }
     let key_name = hotkey_key_name(key).or_else(|| physical_key.and_then(hotkey_key_name))?;
-    let mut parts = Vec::with_capacity(5);
-    if modifiers.ctrl {
-        parts.push("Ctrl");
-    }
-    if modifiers.alt {
-        parts.push("Alt");
-    }
-    if modifiers.shift {
-        parts.push("Shift");
-    }
-    if modifiers.mac_cmd {
-        parts.push("Super");
-    }
+    let mut parts = modifier_names(modifiers);
     parts.push(key_name);
     Some(parts.join("+"))
 }
 
 /// Label shown inside an active hotkey recorder button while waiting for a key.
 fn format_recording_prompt(modifiers: egui::Modifiers) -> String {
-    let mut parts = Vec::with_capacity(5);
-    if modifiers.ctrl {
-        parts.push("Ctrl");
-    }
-    if modifiers.alt {
-        parts.push("Alt");
-    }
-    if modifiers.shift {
-        parts.push("Shift");
-    }
-    if modifiers.mac_cmd {
-        parts.push("Super");
-    }
+    let mut parts = modifier_names(modifiers);
     if parts.is_empty() {
         "Press a key…".into()
     } else {

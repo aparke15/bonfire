@@ -4,6 +4,9 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Changed
+- The desktop app uses less CPU in the tray: with its window closed it checks which games are running every 10 seconds instead of every 2. Hotkeys and quick actions still check at the moment you use them, and auto-backup checks as before. The warning that a game started as administrator hides hotkeys can come up to 10 seconds after it starts.
+
 ### Fixed
 - A restore, quickload or character copy never deletes the safety snapshot it has just taken. With the clock behind the safety snapshots already kept (after a dead CMOS battery, for example), retention took the new one for the oldest and removed it, so the replaced save was lost. Retention also spares the snapshot being restored or copied from, so it is still there if writing the save fails.
 

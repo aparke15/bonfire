@@ -526,6 +526,7 @@ impl SaveUiApp {
         for command in commands {
             match command {
                 WindowCommand::Show => {
+                    self.deps.hub.set_window_shown(true);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -548,6 +549,7 @@ impl SaveUiApp {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.deps.hub.set_window_shown(false);
         }
     }
 

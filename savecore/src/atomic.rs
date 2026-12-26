@@ -2,18 +2,27 @@
 
 use anyhow::Context as _;
 use camino::{Utf8Path, Utf8PathBuf};
-use std::fs;
+use std::{fs, io::Write as _};
 
 /// Writes `bytes` to `path` atomically: first to `<path>.partial` next to
-/// it, then renamed over `path`. Readers see either the old file or the new
-/// one, never a mix. Creates missing parent directories.
+/// it, synced, then renamed over `path`. Readers see either the old file or
+/// the new one, never a mix. Creates missing parent directories.
 pub fn atomic_write(path: &Utf8Path, bytes: &[u8]) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("failed to create {parent}"))?;
     }
     let partial = Utf8PathBuf::from(format!("{path}.partial"));
-    fs::write(&partial, bytes).with_context(|| format!("failed to write {partial}"))?;
+    write_synced(&partial, bytes)?;
     fs::rename(&partial, path).with_context(|| format!("failed to move {partial} into place"))
+}
+
+/// Writes `bytes` to `path` and flushes them to disk.
+pub(crate) fn write_synced(path: &Utf8Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let mut file = fs::File::create(path).with_context(|| format!("failed to write {path}"))?;
+    file.write_all(bytes)
+        .with_context(|| format!("failed to write {path}"))?;
+    file.sync_all()
+        .with_context(|| format!("failed to flush {path}"))
 }
 
 #[cfg(test)]

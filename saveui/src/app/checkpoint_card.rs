@@ -91,22 +91,14 @@ pub struct ReadySlot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CardState {
     Ready(ReadySlot),
-    Problem {
-        summary: String,
-        guidance: String,
-        detail: String,
-    },
-    Empty {
-        headline: String,
-        detail: String,
-    },
+    Problem { guidance: String, detail: String },
+    Empty { detail: String },
 }
 
 /// Everything the checkpoint card renders, computed purely from app state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointCardModel {
     pub marker: Icon,
-    pub eyebrow: &'static str,
     pub state: CardState,
     pub stepper: Stepper,
     pub can_quicksave: bool,
@@ -182,7 +174,6 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
         };
         (
             CardState::Problem {
-                summary: "Quick slot unreadable".to_string(),
                 guidance,
                 detail: problem.to_string(),
             },
@@ -231,10 +222,7 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
             "Click Quicksave to make one.".to_string()
         };
         (
-            CardState::Empty {
-                headline: "No quicksave yet".to_string(),
-                detail,
-            },
+            CardState::Empty { detail },
             Stepper {
                 position: None,
                 can_older: false,
@@ -255,7 +243,6 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
 
     CheckpointCardModel {
         marker: marker_for_game(input.game_slug),
-        eyebrow: "QUICKLOAD RESTORES",
         state,
         stepper,
         can_quicksave: !input.hub_busy,
@@ -745,7 +732,7 @@ fn draw_eyebrow(ui: &mut Ui, model: &CheckpointCardModel, tokens: &Tokens) {
         icons::paint_toned(ui, rect, icon, tone);
         let text_color = if is_problem { tokens.warn } else { tokens.dim };
         ui.label(
-            RichText::new(model.eyebrow)
+            RichText::new("QUICKLOAD RESTORES")
                 .small()
                 .strong()
                 .color(text_color),
@@ -797,12 +784,10 @@ fn draw_headline(ui: &mut Ui, model: &CheckpointCardModel, tokens: &Tokens) -> O
             }
             None
         }
-        CardState::Problem {
-            summary, detail, ..
-        } => {
+        CardState::Problem { detail, .. } => {
             ui.add(
                 egui::Label::new(
-                    RichText::new(summary)
+                    RichText::new("Quick slot unreadable")
                         .size(16.0)
                         .strong()
                         .color(tokens.warn),
@@ -812,10 +797,10 @@ fn draw_headline(ui: &mut Ui, model: &CheckpointCardModel, tokens: &Tokens) -> O
             .on_hover_text(detail);
             None
         }
-        CardState::Empty { headline, .. } => {
+        CardState::Empty { .. } => {
             ui.add(
                 egui::Label::new(
-                    RichText::new(headline)
+                    RichText::new("No quicksave yet")
                         .size(16.0)
                         .strong()
                         .color(tokens.body),
@@ -838,13 +823,11 @@ fn draw_meta(ui: &mut Ui, model: &CheckpointCardModel, tokens: &Tokens) {
                 }
             });
         }
-        CardState::Problem {
-            guidance, detail, ..
-        } => {
+        CardState::Problem { guidance, detail } => {
             ui.add(egui::Label::new(RichText::new(guidance).color(tokens.dim)).wrap())
                 .on_hover_text(detail);
         }
-        CardState::Empty { detail, .. } => {
+        CardState::Empty { detail } => {
             ui.add(egui::Label::new(RichText::new(detail).color(tokens.dim)).wrap());
         }
     }
@@ -1624,7 +1607,6 @@ mod tests {
         assert_eq!(
             model.state,
             CardState::Empty {
-                headline: "No quicksave yet".into(),
                 detail: "Press F5 in game to make one.".into(),
             }
         );
@@ -1640,7 +1622,6 @@ mod tests {
         assert_eq!(
             model_no_keys.state,
             CardState::Empty {
-                headline: "No quicksave yet".into(),
                 detail: "Click Quicksave to make one.".into(),
             }
         );
@@ -1664,8 +1645,7 @@ mod tests {
         let model = build_model(&base_input(Some(&quick), &[q1]));
         assert!(matches!(
             model.state,
-            CardState::Problem { ref summary, ref detail, .. }
-                if summary == "Quick slot unreadable" && detail == "quick.json is corrupt"
+            CardState::Problem { ref detail, .. } if detail == "quick.json is corrupt"
         ));
         assert!(model.can_quicksave);
         assert!(!model.can_quickload);

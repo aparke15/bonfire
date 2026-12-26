@@ -224,24 +224,18 @@ pub fn app_settings(doc: &ConfigDocument) -> AppSettings {
             .get("snapshot_kinds")
             .and_then(Item::as_array)
             .map(|kinds| {
-                let mut filter = KindFilter {
-                    manual: false,
-                    quick: false,
-                    auto: false,
-                    safety: false,
+                let has = |name: &str| {
+                    kinds
+                        .iter()
+                        .filter_map(toml_edit::Value::as_str)
+                        .any(|kind| kind.eq_ignore_ascii_case(name))
                 };
-                for kind in kinds.iter().filter_map(toml_edit::Value::as_str) {
-                    if kind.eq_ignore_ascii_case("manual") {
-                        filter.manual = true;
-                    } else if kind.eq_ignore_ascii_case("quick") {
-                        filter.quick = true;
-                    } else if kind.eq_ignore_ascii_case("auto") {
-                        filter.auto = true;
-                    } else if kind.eq_ignore_ascii_case("safety") {
-                        filter.safety = true;
-                    }
+                KindFilter {
+                    manual: has("manual"),
+                    quick: has("quick"),
+                    auto: has("auto"),
+                    safety: has("safety"),
                 }
-                filter
             })
             .unwrap_or_default(),
     }

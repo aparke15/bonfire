@@ -125,18 +125,10 @@ fn key_down(vk: u32) {
     if !state.held.insert(vk) {
         return; // auto-repeat
     }
-    if !state
-        .bindings
-        .iter()
-        .any(|binding| u32::from(binding.vk) == vk)
-    {
-        return;
-    }
-    let mods = current_mods();
     if let Some(binding) = state
         .bindings
         .iter()
-        .find(|binding| u32::from(binding.vk) == vk && binding.mods == mods)
+        .find(|binding| u32::from(binding.vk) == vk && binding.mods == current_mods())
     {
         let _ = state.hub.send(HubCommand::quick(binding.action));
     }

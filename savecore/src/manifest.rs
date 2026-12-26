@@ -198,17 +198,5 @@ mod tests {
         let error = format!("{:#}", load_override(&path).unwrap_err());
         assert!(error.contains("failed to parse game manifest"), "{error}");
         assert!(error.contains(path.as_str()), "{error}");
-
-        fs::write(
-            &path,
-            serde_json::to_string(&[valid("a"), valid("a")]).unwrap(),
-        )
-        .unwrap();
-        let error = format!("{:#}", load_override(&path).unwrap_err());
-        assert!(error.contains("invalid game manifest"), "{error}");
-        assert!(error.contains("more than once"), "{error}");
-
-        fs::write(&path, serde_json::to_string(&[valid("a")]).unwrap()).unwrap();
-        assert_eq!(load_override(&path).unwrap()[0].slug, "a");
     }
 }

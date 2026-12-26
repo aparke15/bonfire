@@ -343,7 +343,7 @@ impl SaveUiApp {
         // The rows in table order, for the selection and the keys. They are
         // filtered and sorted again only when something they come from
         // changed.
-        let (ids, visible, total_in_view) = {
+        let (ids, total_in_view) = {
             let rows = self.table_rows.update(RowsInput {
                 snapshots: &self.snapshots,
                 kinds: self.filter,
@@ -353,8 +353,9 @@ impl SaveUiApp {
                 folders: &folders,
                 now,
             });
-            (rows.ids(), rows.len(), rows.in_view())
+            (rows.ids(), rows.in_view())
         };
+        let visible = ids.len();
         let order: Vec<&str> = ids.iter().map(String::as_str).collect();
         self.sync_selection(&order);
         let mut menu_selection = self.multi_selection();

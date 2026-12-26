@@ -682,11 +682,6 @@ impl RowCache {
         self.ids.clone()
     }
 
-    /// How many rows the table shows.
-    pub fn len(&self) -> usize {
-        self.rows.len()
-    }
-
     /// How many snapshots the kind filter and the view show, before the
     /// text filter.
     pub fn in_view(&self) -> usize {
@@ -2531,7 +2526,6 @@ mod tests {
             let got = ids_of(&cache.rows(input, QuickSlotState::default()));
             assert_eq!(got, fresh_ids(input), "{step}");
             assert_eq!(*cache.update(input).ids(), *got, "{step}: IDs");
-            assert_eq!(cache.len(), got.len(), "{step}: count");
             if changes {
                 assert_ne!(got, previous, "{step}: should change the rows");
             }
@@ -2582,7 +2576,6 @@ mod tests {
         check(&mut cache, input!(), "new snapshot", true);
         snapshots.clear();
         check(&mut cache, input!(), "game switch", true);
-        assert_eq!(cache.len(), 0);
     }
 
     #[test]
@@ -2654,11 +2647,11 @@ mod tests {
             now: Local::now(),
         };
         let rows = cache.update(input(""));
-        assert_eq!((rows.len(), rows.in_view()), (5, 5));
+        assert_eq!((rows.ids().len(), rows.in_view()), (5, 5));
         let rows = cache.update(input("attempt"));
-        assert_eq!((rows.len(), rows.in_view()), (2, 5));
+        assert_eq!((rows.ids().len(), rows.in_view()), (2, 5));
         let rows = cache.update(input("   "));
-        assert_eq!((rows.len(), rows.in_view()), (5, 5), "a blank filter");
+        assert_eq!((rows.ids().len(), rows.in_view()), (5, 5), "a blank filter");
     }
 
     #[test]

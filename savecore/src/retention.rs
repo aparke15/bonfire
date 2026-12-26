@@ -29,20 +29,10 @@ pub(crate) struct Spared<'a> {
 }
 
 /// The snapshots of `game_slug` that retention no longer keeps,
-/// considering only `kinds`.
+/// considering only `kinds`. `live` is the game's live snapshots, as
+/// [`SnapshotStore::list`] would give them now: with every snapshot written
+/// since they were listed.
 pub(crate) fn rotated(
-    store: &SnapshotStore<'_>,
-    game_slug: &str,
-    retention: &Retention,
-    kinds: &[SnapshotKind],
-) -> anyhow::Result<Vec<StoredSnapshot>> {
-    let live = store.list(Some(game_slug), Location::Live)?;
-    rotated_of(store, game_slug, retention, kinds, Spared::default(), live)
-}
-
-/// [`rotated`] given the game's live snapshots, as
-/// [`SnapshotStore::list`] gives them now.
-fn rotated_of(
     store: &SnapshotStore<'_>,
     game_slug: &str,
     retention: &Retention,
@@ -89,21 +79,8 @@ fn rotated_of(
 }
 
 /// Permanently deletes the snapshots of `game_slug` that retention no
-/// longer keeps, considering only `kinds`, and returns them.
+/// longer keeps, given the same arguments as [`rotated`], and returns them.
 pub(crate) fn prune(
-    store: &LockedSnapshotStore<'_>,
-    game_slug: &str,
-    retention: &Retention,
-    kinds: &[SnapshotKind],
-    spared: Spared<'_>,
-) -> anyhow::Result<Vec<SnapshotSummary>> {
-    let live = store.list(Some(game_slug), Location::Live)?;
-    prune_of(store, game_slug, retention, kinds, spared, live)
-}
-
-/// [`prune`] given the game's live snapshots, as [`SnapshotStore::list`]
-/// would give them now: with every snapshot written since they were listed.
-pub(crate) fn prune_of(
     store: &LockedSnapshotStore<'_>,
     game_slug: &str,
     retention: &Retention,
@@ -112,7 +89,7 @@ pub(crate) fn prune_of(
     live: Vec<StoredSnapshot>,
 ) -> anyhow::Result<Vec<SnapshotSummary>> {
     let mut removed = Vec::new();
-    for entry in rotated_of(store, game_slug, retention, kinds, spared, live)? {
+    for entry in rotated(store, game_slug, retention, kinds, spared, live)? {
         store.remove_permanently(&entry.id, Location::Live)?;
         removed.push(entry.summary);
     }
@@ -154,12 +131,14 @@ mod tests {
         let ctx = fixture.ctx();
         let store = ctx.lock_backup_root().unwrap();
         let retention = &ctx.settings().retention;
+        let live = store.list(Some("ds3"), Location::Live).unwrap();
         let removed = prune(
             &store,
             "ds3",
             retention,
             &AUTOMATIC_KINDS,
             Spared::default(),
+            live,
         )
         .unwrap();
         assert_eq!(

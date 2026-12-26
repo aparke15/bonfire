@@ -246,12 +246,13 @@ impl SaveReading<'_> {
             in_use: self.in_use.as_deref(),
         };
         let removed = match live {
-            Some(mut live) => store.get(&id, Location::Live).and_then(|created| {
+            Some(mut live) => store.get(&id, Location::Live).map(|created| {
                 store::insert_listed(&mut live, created);
-                retention::prune_of(store, &slug, &settings.retention, &[kind], spared, live)
+                live
             }),
-            None => retention::prune(store, &slug, &settings.retention, &[kind], spared),
+            None => store.list(Some(&slug), Location::Live),
         }
+        .and_then(|live| retention::prune(store, &slug, &settings.retention, &[kind], spared, live))
         .context("the snapshot was written, but pruning old snapshots failed")?;
         // Best effort: an old trash entry that can't be deleted now will be
         // tried again next time.

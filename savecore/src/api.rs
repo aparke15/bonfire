@@ -329,6 +329,8 @@ pub fn prune(ctx: &Context, game_slug: Option<&str>, dry_run: bool) -> anyhow::R
                 &slug,
                 &settings.retention,
                 &retention::AUTOMATIC_KINDS,
+                retention::Spared::default(),
+                store.list(Some(&slug), Location::Live)?,
             )?;
             removed.extend(rotated.into_iter().map(|entry| entry.summary));
         }
@@ -341,6 +343,7 @@ pub fn prune(ctx: &Context, game_slug: Option<&str>, dry_run: bool) -> anyhow::R
                 &settings.retention,
                 &retention::AUTOMATIC_KINDS,
                 retention::Spared::default(),
+                store.list(Some(&slug), Location::Live)?,
             )?);
         }
         purged_trash =

@@ -203,27 +203,20 @@ mod tests {
 
     #[test]
     fn sealing_what_an_entry_decrypts_to_gives_the_entry_back() {
-        for len in [0, 11, 12, 0x1_B2BC, 0x6_0000] {
+        // With and without padding, as DS2's slots (0x1B2C0 bytes) have none.
+        for len in [0, 11, 12, 28, 0x1_B2BC, 0x6_0000] {
             let entry = seal(&data(len), &KEY, &[7; IV_LEN]);
             assert!(md5_ok(&entry));
             let iv = iv(&entry).unwrap();
             assert_eq!(iv, [7; IV_LEN]);
             let decrypted = decrypt(&entry, &KEY).unwrap();
+            assert_eq!(decrypted, data(len));
             assert_eq!(seal(&decrypted, &KEY, &iv), entry);
         }
         let mut damaged = seal(&data(40), &KEY, &[7; IV_LEN]);
         damaged[0x30] ^= 1;
         assert!(!md5_ok(&damaged));
         assert!(!md5_ok(&[0; 8]));
-    }
-
-    #[test]
-    fn entries_decrypt_to_data_of_their_own_length() {
-        // With and without padding, as DS2's slots (0x1B2C0 bytes) have none.
-        for len in [0, 11, 12, 28, 0x1_B2BC, 0x6_0000] {
-            let data = data(len);
-            assert_eq!(decrypt(&fake::encrypt(&data, &KEY), &KEY), Some(data));
-        }
     }
 
     #[test]

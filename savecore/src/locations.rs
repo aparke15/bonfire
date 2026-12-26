@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn rename_only_touches_the_named_game() {
-        use crate::snapshot::{FORMAT_VERSION, SnapshotKind, SnapshotMetadata};
+        use crate::{snapshot::SnapshotMetadata, test_support::metadata};
         use chrono::Utc;
         use std::time::Duration;
 
@@ -211,23 +211,8 @@ mod tests {
         let now = Utc::now();
         let make = |game: &str, location: &str| {
             let metadata = SnapshotMetadata {
-                format_version: FORMAT_VERSION,
-                game_slug: game.into(),
-                game_name: game.into(),
-                created_at: "2026-12-13T00:00:00.000Z".into(),
-                kind: SnapshotKind::Manual,
-                label: None,
-                notes: None,
-                folder: None,
                 location: Some(location.into()),
-                location_source: None,
-                attempts: 0,
-                steam_id64: None,
-                source_path: "/saves".into(),
-                files: Vec::new(),
-                play_times: Default::default(),
-                archive_sha256: String::new(),
-                app_version: "test".into(),
+                ..metadata(game)
             };
             let contents = vec![("save.sl2".to_string(), b"save".to_vec())];
             store.create(game, now, &contents, metadata).unwrap().0

@@ -9,7 +9,7 @@ use crate::{
     config::{Environment, Os, SettingsOverrides},
     context::Context,
     process::{ProcessInfo, ProcessProvider},
-    snapshot::{METADATA_FILE, SnapshotKind},
+    snapshot::{FORMAT_VERSION, METADATA_FILE, SnapshotKind, SnapshotMetadata},
     types::{BackupRequest, BackupResult, SnapshotFilter},
 };
 use camino::{Utf8Path, Utf8PathBuf};
@@ -469,6 +469,29 @@ pub fn manifest(slug: &str) -> GameManifest {
         notes: None,
         characters: None,
         locations: None,
+    }
+}
+
+/// The metadata of a manual snapshot of `game`, with nothing optional set.
+pub fn metadata(game: &str) -> SnapshotMetadata {
+    SnapshotMetadata {
+        format_version: FORMAT_VERSION,
+        game_slug: game.into(),
+        game_name: game.into(),
+        created_at: "2000-01-01T00:00:00.000Z".into(),
+        kind: SnapshotKind::Manual,
+        label: None,
+        notes: None,
+        folder: None,
+        location: None,
+        location_source: None,
+        attempts: 0,
+        steam_id64: None,
+        source_path: "/saves".into(),
+        files: Vec::new(),
+        play_times: Default::default(),
+        archive_sha256: String::new(),
+        app_version: "test".into(),
     }
 }
 

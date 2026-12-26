@@ -503,6 +503,7 @@ fn subdirectories(dir: &Utf8Path) -> anyhow::Result<Vec<Utf8PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::metadata;
 
     fn id(id: &str) -> SnapshotId {
         SnapshotId::parse(id).unwrap()
@@ -526,28 +527,6 @@ mod tests {
             store.dir(&listed[0].id, Location::Trash),
             root.join("ds3/.trash/20000101T000000.000Z")
         );
-    }
-
-    fn metadata(game: &str) -> SnapshotMetadata {
-        SnapshotMetadata {
-            format_version: snapshot::FORMAT_VERSION,
-            game_slug: game.into(),
-            game_name: game.into(),
-            created_at: "2000-01-01T00:00:00.000Z".into(),
-            kind: snapshot::SnapshotKind::Manual,
-            label: None,
-            notes: None,
-            folder: None,
-            location: None,
-            location_source: None,
-            attempts: 0,
-            steam_id64: None,
-            source_path: "/saves".into(),
-            files: Vec::new(),
-            play_times: Default::default(),
-            archive_sha256: String::new(),
-            app_version: "test".into(),
-        }
     }
 
     fn lock(root: &Utf8Path) -> LockedSnapshotStore<'_> {

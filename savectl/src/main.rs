@@ -14,7 +14,7 @@ use serde::Serialize;
 use std::{
     io::{self, Write},
     process::ExitCode,
-    sync::mpsc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -995,34 +995,19 @@ fn watch(
             ..Default::default()
         },
     )?;
-    let (stop_tx, stop_rx) = mpsc::channel();
-    ctrlc::set_handler(move || {
-        let _ = stop_tx.send(());
-    })?;
-    let mut service = Some(service);
-    loop {
-        if stop_rx.try_recv().is_ok()
-            && let Some(service) = service.take()
-        {
-            // Waits for a backup in progress, then emits `Stopped`.
-            service.stop();
+    let service = Arc::new(Mutex::new(Some(service)));
+    // Waits for a backup in progress, then ends the events.
+    let stop = move || drop(service.lock().unwrap().take());
+    ctrlc::set_handler(stop.clone())?;
+    let printed = events.iter().try_for_each(|event| {
+        if json {
+            return print_json_line(&event);
         }
-        match events.recv_timeout(Duration::from_millis(200)) {
-            Ok(event) => {
-                let stopped = matches!(event, AutoBackupEvent::Stopped);
-                if json {
-                    print_json_line(&event)?;
-                } else {
-                    print_watch_event(&event);
-                }
-                if stopped {
-                    return Ok(());
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
-        }
-    }
+        print_watch_event(&event);
+        Ok(())
+    });
+    stop();
+    printed
 }
 
 fn print_watch_event(event: &AutoBackupEvent) {

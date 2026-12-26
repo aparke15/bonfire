@@ -53,10 +53,6 @@ pub(super) struct MenuTarget<'a> {
 }
 
 impl MenuTarget<'_> {
-    fn complete(&self) -> bool {
-        is_complete(self.snapshot)
-    }
-
     /// The menu acts on every selected snapshot: several are selected and
     /// this is one of them.
     pub(super) fn multi(&self) -> bool {
@@ -200,7 +196,7 @@ pub(super) fn state(target: &MenuTarget, item: Item) -> State {
             State::Enabled
         };
     }
-    if item.needs_complete() && !target.complete() {
+    if item.needs_complete() && !is_complete(target.snapshot) {
         State::Disabled(INCOMPLETE)
     } else if item == Item::MakeQuickSlot && target.quick_slot {
         State::Current

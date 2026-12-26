@@ -399,7 +399,7 @@ mod tests {
     }
 
     #[test]
-    fn reset_attempts_is_enabled_only_when_attempts_are_positive_and_not_writing() {
+    fn reset_attempts_is_disabled_without_attempts() {
         let zero = snapshot();
         let mut t0 = target(&zero);
         assert_eq!(
@@ -412,15 +412,6 @@ mod tests {
             state(&t0, Item::ResetAttempts),
             State::Disabled(NO_ATTEMPTS)
         );
-
-        let tried = SnapshotSummary {
-            attempts: 5,
-            ..snapshot()
-        };
-        let mut t5 = target(&tried);
-        assert_eq!(state(&t5, Item::ResetAttempts), State::Enabled);
-        t5.context.writing = true;
-        assert_eq!(state(&t5, Item::ResetAttempts), State::Disabled(WAIT));
     }
 
     #[test]

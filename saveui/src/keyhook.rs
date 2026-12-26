@@ -168,96 +168,20 @@ fn current_mods() -> Mods {
 
 /// The virtual-key code for the keys people use as hotkeys.
 fn vk(code: Code) -> Option<u16> {
-    let letters = [
-        Code::KeyA,
-        Code::KeyB,
-        Code::KeyC,
-        Code::KeyD,
-        Code::KeyE,
-        Code::KeyF,
-        Code::KeyG,
-        Code::KeyH,
-        Code::KeyI,
-        Code::KeyJ,
-        Code::KeyK,
-        Code::KeyL,
-        Code::KeyM,
-        Code::KeyN,
-        Code::KeyO,
-        Code::KeyP,
-        Code::KeyQ,
-        Code::KeyR,
-        Code::KeyS,
-        Code::KeyT,
-        Code::KeyU,
-        Code::KeyV,
-        Code::KeyW,
-        Code::KeyX,
-        Code::KeyY,
-        Code::KeyZ,
-    ];
-    let digits = [
-        Code::Digit0,
-        Code::Digit1,
-        Code::Digit2,
-        Code::Digit3,
-        Code::Digit4,
-        Code::Digit5,
-        Code::Digit6,
-        Code::Digit7,
-        Code::Digit8,
-        Code::Digit9,
-    ];
-    let numpad = [
-        Code::Numpad0,
-        Code::Numpad1,
-        Code::Numpad2,
-        Code::Numpad3,
-        Code::Numpad4,
-        Code::Numpad5,
-        Code::Numpad6,
-        Code::Numpad7,
-        Code::Numpad8,
-        Code::Numpad9,
-    ];
-    let functions = [
-        Code::F1,
-        Code::F2,
-        Code::F3,
-        Code::F4,
-        Code::F5,
-        Code::F6,
-        Code::F7,
-        Code::F8,
-        Code::F9,
-        Code::F10,
-        Code::F11,
-        Code::F12,
-        Code::F13,
-        Code::F14,
-        Code::F15,
-        Code::F16,
-        Code::F17,
-        Code::F18,
-        Code::F19,
-        Code::F20,
-        Code::F21,
-        Code::F22,
-        Code::F23,
-        Code::F24,
-    ];
-    let index = |keys: &[Code]| keys.iter().position(|key| *key == code).map(|i| i as u16);
-    if let Some(i) = index(&letters) {
-        return Some(VK_A + i);
+    let name = code.to_string();
+    let number = |prefix| name.strip_prefix(prefix)?.parse::<u16>().ok();
+    // One letter only: `KeyboardLayoutSelect` starts with "Key" too.
+    if let Some([letter]) = name.strip_prefix("Key").map(str::as_bytes) {
+        return Some(VK_A + u16::from(letter - b'A'));
     }
-    if let Some(i) = index(&digits) {
-        return Some(VK_0 + i);
+    if let Some(digit) = number("Digit") {
+        return Some(VK_0 + digit);
     }
-    if let Some(i) = index(&numpad) {
-        return Some(VK_NUMPAD0 + i);
+    if let Some(digit) = number("Numpad") {
+        return Some(VK_NUMPAD0 + digit);
     }
-    if let Some(i) = index(&functions) {
-        return Some(VK_F1 + i);
+    if let Some(n @ 1..=24) = number("F") {
+        return Some(VK_F1 + n - 1);
     }
     Some(match code {
         Code::Space => VK_SPACE,
@@ -293,4 +217,20 @@ fn vk(code: Code) -> Option<u16> {
         Code::NumpadDecimal => VK_DECIMAL,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbered_keys_have_consecutive_codes() {
+        assert_eq!(vk(Code::KeyQ), Some(VK_Q));
+        assert_eq!(vk(Code::Digit0), Some(VK_0));
+        assert_eq!(vk(Code::Numpad9), Some(VK_NUMPAD9));
+        assert_eq!(vk(Code::F1), Some(VK_F1));
+        assert_eq!(vk(Code::F24), Some(VK_F24));
+        assert_eq!(vk(Code::F25), None);
+        assert_eq!(vk(Code::KeyboardLayoutSelect), None);
+    }
 }

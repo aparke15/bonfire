@@ -39,14 +39,8 @@ pub fn same_name(left: &str, right: &str) -> bool {
 pub fn summarize(snapshots: &[SnapshotSummary]) -> Vec<LocationInfo> {
     let mut ordered: Vec<&SnapshotSummary> = snapshots.iter().collect();
     ordered.sort_by(|left, right| left.id.cmp(&right.id));
-    summarize_ordered(ordered.into_iter())
-}
-
-fn summarize_ordered<'a>(
-    snapshots: impl Iterator<Item = &'a SnapshotSummary>,
-) -> Vec<LocationInfo> {
     let mut locations: Vec<LocationInfo> = Vec::new();
-    for snapshot in snapshots {
+    for snapshot in ordered {
         let Some(location) = normalize(snapshot.location.as_deref()) else {
             continue;
         };
@@ -70,12 +64,9 @@ pub(crate) fn list(
     store: &SnapshotStore<'_>,
     game_slug: &str,
 ) -> anyhow::Result<Vec<LocationInfo>> {
-    // `store.list` returns newest first; reversing visits oldest first so the
-    // first spelling used is kept.
     let entries = store.list(Some(game_slug), StoreLocation::Live)?;
-    Ok(summarize_ordered(
-        entries.iter().rev().map(|entry| &entry.summary),
-    ))
+    let snapshots: Vec<_> = entries.into_iter().map(|entry| entry.summary).collect();
+    Ok(summarize(&snapshots))
 }
 
 /// Sets or (with `None` or an empty value) clears the location of one or more

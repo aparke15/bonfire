@@ -259,10 +259,6 @@ impl Sort {
     fn separates_days(self) -> bool {
         matches!(self.column, Column::When | Column::Deleted)
     }
-
-    pub fn compare(self, folder_order: &[FolderInfo], a: &Row, b: &Row) -> Ordering {
-        compare_rows(self, folder_order, a, b)
-    }
 }
 
 fn clean_label(snapshot: &SnapshotSummary) -> Option<&str> {
@@ -347,7 +343,7 @@ pub(super) fn compare_natural_ci(mut a: &str, mut b: &str) -> Ordering {
 /// - Attempts: numeric quickload count.
 /// - Size: archive size; unknown sizes last in both directions.
 /// - Ties: When (newest first, unknown last), then snapshot ID.
-pub(super) fn compare_rows(sort: Sort, folder_order: &[FolderInfo], a: &Row, b: &Row) -> Ordering {
+fn compare_rows(sort: Sort, folder_order: &[FolderInfo], a: &Row, b: &Row) -> Ordering {
     let orient = |ord: Ordering| if sort.descending { ord.reverse() } else { ord };
     let primary = match sort.column {
         Column::Label => missing_last(clean_label(a.snapshot), clean_label(b.snapshot), |a, b| {
@@ -554,7 +550,7 @@ pub(super) fn rows<'a>(
             ..live_row(snapshot, sort)
         })
         .collect();
-    rows.sort_by(|a, b| sort.compare(folder_order, a, b));
+    rows.sort_by(|a, b| compare_rows(sort, folder_order, a, b));
     rows
 }
 
@@ -679,7 +675,7 @@ impl RowCache {
                     )
             })
             .collect();
-        rows.sort_by(|(_, a), (_, b)| sort.compare(folders, a, b));
+        rows.sort_by(|(_, a), (_, b)| compare_rows(sort, folders, a, b));
         self.ids = rows
             .iter()
             .map(|(_, row)| row.snapshot.id.clone())
@@ -789,7 +785,7 @@ pub(super) fn trash_rows<'a>(
             }
         })
         .collect();
-    rows.sort_by(|a, b| sort.compare(&[], a, b));
+    rows.sort_by(|a, b| compare_rows(sort, &[], a, b));
     rows
 }
 

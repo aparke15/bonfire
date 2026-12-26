@@ -1177,16 +1177,6 @@ fn print_activity(warnings: &[ActivityWarning]) {
     }
 }
 
-#[derive(Serialize)]
-struct JsonError {
-    error: JsonErrorBody,
-}
-
-#[derive(Serialize)]
-struct JsonErrorBody {
-    message: String,
-}
-
 fn print_json<T: Serialize>(value: &T) -> Result<()> {
     serde_json::to_writer_pretty(io::stdout().lock(), value)?;
     println!();
@@ -1194,11 +1184,7 @@ fn print_json<T: Serialize>(value: &T) -> Result<()> {
 }
 
 fn print_json_error(error: &anyhow::Error) {
-    let output = JsonError {
-        error: JsonErrorBody {
-            message: format!("{error:#}"),
-        },
-    };
+    let output = serde_json::json!({ "error": { "message": format!("{error:#}") } });
     if serde_json::to_writer_pretty(io::stderr().lock(), &output).is_ok() {
         eprintln!();
     }

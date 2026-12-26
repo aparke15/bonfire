@@ -706,6 +706,10 @@ mod tests {
         }
     }
 
+    fn destination(plan: &RestorePlanResult) -> Option<&Utf8Path> {
+        plan.restore_destination_path.as_deref().map(Utf8Path::new)
+    }
+
     #[test]
     fn detect_lists_installed_games_with_activity() {
         let fixture = Fixture::ds3();
@@ -876,12 +880,7 @@ mod tests {
                 action: RestoreAction::Overwrite
             }]
         );
-        assert_eq!(
-            plan.restore_destination_path
-                .as_deref()
-                .map(camino::Utf8Path::new),
-            Some(fixture.save_dir.as_path())
-        );
+        assert_eq!(destination(&plan), Some(fixture.save_dir.as_path()));
         assert!(plan.safety_backup_planned);
     }
 
@@ -896,12 +895,7 @@ mod tests {
         };
 
         let plan = plan_restore(&fixture.ctx(), &request).unwrap();
-        assert_eq!(
-            plan.restore_destination_path
-                .as_deref()
-                .map(camino::Utf8Path::new),
-            Some(other.as_path())
-        );
+        assert_eq!(destination(&plan), Some(other.as_path()));
         assert_eq!(plan.warnings, vec![RestorePlanWarning::SteamIdMismatch]);
         assert!(plan.blocking_warnings.is_empty());
 
@@ -960,12 +954,7 @@ mod tests {
                 assert!(plan.restore_destination_path.is_none());
             }
             // `%APPDATA%` doesn't depend on the install.
-            crate::Os::Windows => assert_eq!(
-                plan.restore_destination_path
-                    .as_deref()
-                    .map(camino::Utf8Path::new),
-                Some(fixture.save_dir.as_path())
-            ),
+            crate::Os::Windows => assert_eq!(destination(&plan), Some(fixture.save_dir.as_path())),
         }
     }
 
@@ -1071,12 +1060,7 @@ mod tests {
         assert_eq!(fs::read(other.join("DS30000.sl2")).unwrap(), b"fake save");
 
         let plan = plan_restore(&ctx, &restore_request(&loaded.snapshot_id)).unwrap();
-        assert_eq!(
-            plan.restore_destination_path
-                .as_deref()
-                .map(camino::Utf8Path::new),
-            Some(other.as_path())
-        );
+        assert_eq!(destination(&plan), Some(other.as_path()));
         assert!(
             !plan
                 .warnings
@@ -1133,12 +1117,7 @@ mod tests {
             ..restore_request(backup.snapshot_id.as_deref().unwrap())
         };
         let plan = plan_restore(&ctx, &request).unwrap();
-        assert_eq!(
-            plan.restore_destination_path
-                .as_deref()
-                .map(camino::Utf8Path::new),
-            Some(fixture.save_dir.as_path())
-        );
+        assert_eq!(destination(&plan), Some(fixture.save_dir.as_path()));
     }
 
     #[test]

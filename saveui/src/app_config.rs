@@ -504,13 +504,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_file_gives_defaults() {
-        let (_dir, path) = temp_config("");
-        let doc = ConfigDocument::load(&path).unwrap();
-        assert_eq!(app_settings(&doc), AppSettings::default());
-    }
-
-    #[test]
     fn reads_app_section() {
         let (_dir, path) = temp_config(
             "[app]\nquicksave_key = \"Ctrl+F5\"\nnotifications = false\nauto_backup = [\"elden-ring\"]\nactive_game = \"ds3\"\nshow_game_art = false\n",

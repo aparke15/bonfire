@@ -994,45 +994,28 @@ impl SaveUiApp {
         let quick_undo = self.toasts.take_quick_slot_restore(game, selection);
         match result {
             Ok(quick) => {
-                let today = Local::now().date_naive();
                 let same_game = self.selected_game.as_deref() == Some(game);
-                let summary = quick.current.as_deref().and_then(|id| {
-                    quick
+                if let Some(id) = quick.current.as_deref() {
+                    let summary = quick
                         .quicksaves
                         .iter()
-                        .find(|snapshot| snapshot.id == id)
-                        .or_else(|| {
-                            same_game
-                                .then(|| self.snapshots.iter().find(|snapshot| snapshot.id == id))
-                                .flatten()
-                        })
-                });
-                let logged = quick.current.as_deref().map(|id| {
-                    summary
+                        .chain(self.snapshots.iter().filter(|_| same_game))
+                        .find(|snapshot| snapshot.id == id);
+                    let restored_name = quick_undo
+                        .as_ref()
+                        .and_then(|pending| pending.restored_name.clone());
+                    let logged = summary
                         .map(snapshot_name)
-                        .or_else(|| {
-                            quick_undo
-                                .as_ref()
-                                .and_then(|pending| pending.restored_name.clone())
-                        })
-                        .unwrap_or_else(|| id.to_owned())
-                });
-                let restores = quick.current.as_deref().map(|id| {
-                    summary
+                        .or_else(|| restored_name.clone())
+                        .unwrap_or_else(|| id.to_owned());
+                    let today = Local::now().date_naive();
+                    let restores = summary
                         .map(|snapshot| short_snapshot_name(snapshot, today))
-                        .or_else(|| {
-                            quick_undo
-                                .as_ref()
-                                .and_then(|pending| pending.restored_name.clone())
-                        })
-                        .unwrap_or_else(|| short_id(id).to_owned())
-                });
-                if let Some(logged) = logged {
+                        .or(restored_name)
+                        .unwrap_or_else(|| short_id(id).to_owned());
                     self.deps
                         .hub
                         .log(LogLevel::Info, format!("Quickload now restores {logged}"));
-                }
-                if let Some(restores) = restores {
                     let message = match quick_undo {
                         Some(PendingQuickUndo {
                             restored_count: 1, ..

@@ -2409,63 +2409,60 @@ mod tests {
         }
         let mut previous = Vec::new();
         // The rows are what a fresh build gives, the IDs agree with them,
-        // and (where `changes`) they differ from the step before, so the
-        // step tests something.
-        let mut check = |cache: &mut RowCache, input: RowsInput, step: &str, changes: bool| {
+        // and they differ from the step before, so the step tests something.
+        let mut check = |cache: &mut RowCache, input: RowsInput, step: &str| {
             let got = ids_of(&cache.rows(input, QuickSlotState::default()));
             let fresh = RowCache::default().rows(input, QuickSlotState::default());
             assert_eq!(got, ids_of(&fresh), "{step}");
             assert_eq!(*cache.update(input).ids(), *got, "{step}: IDs");
-            if changes {
-                assert_ne!(got, previous, "{step}: should change the rows");
-            }
+            assert_ne!(got, previous, "{step}: should change the rows");
             previous = got;
         };
 
-        check(&mut cache, input!(), "first build", true);
+        check(&mut cache, input!(), "first build");
         kinds.safety = true;
-        check(&mut cache, input!(), "kind filter", true);
+        check(&mut cache, input!(), "kind filter");
         text = "attempt".into();
-        check(&mut cache, input!(), "text filter", true);
+        check(&mut cache, input!(), "text filter");
         text = "yesterday".into();
-        check(&mut cache, input!(), "text filter by day", true);
+        check(&mut cache, input!(), "text filter by day");
         now += chrono::Duration::days(1);
-        check(&mut cache, input!(), "the next day", true);
+        check(&mut cache, input!(), "the next day");
         text.clear();
         sort = Sort::default_for(Column::Label);
-        check(&mut cache, input!(), "sort column", true);
+        check(&mut cache, input!(), "sort column");
         sort = sort.toggle(Column::Label);
-        check(&mut cache, input!(), "sort direction", true);
+        check(&mut cache, input!(), "sort direction");
         sort = Sort::default_for(Column::Folder);
-        check(&mut cache, input!(), "sort by folder", true);
+        check(&mut cache, input!(), "sort by folder");
         folders = folder_order(&["Bosses", "Any%"]);
-        check(&mut cache, input!(), "folder order", true);
+        check(&mut cache, input!(), "folder order");
         view = FolderView::Folder("Bosses".into());
-        check(&mut cache, input!(), "folder view", true);
+        check(&mut cache, input!(), "folder view");
         view = FolderView::Location("limgrave".into());
-        check(&mut cache, input!(), "location view", true);
+        check(&mut cache, input!(), "location view");
 
         // The snapshots change in place: a location set from the dialog
         // and a label from the table show at once.
         if let Some(snapshot) = snapshots.iter_mut().find(|s| s.location.is_none()) {
             snapshot.location = Some("Limgrave".into());
         }
-        check(&mut cache, input!(), "location set", true);
+        check(&mut cache, input!(), "location set");
         view = FolderView::All;
         sort = Sort::default_for(Column::Label);
-        check(&mut cache, input!(), "label sort", true);
+        check(&mut cache, input!(), "label sort");
         if let Some(snapshot) = snapshots.iter_mut().find(|s| s.label.is_none()) {
             snapshot.label = Some("Attempt 1".into());
         }
-        check(&mut cache, input!(), "rename", true);
+        check(&mut cache, input!(), "rename");
 
         // A reload with a new snapshot, then another game.
         let mut reloaded = snapshots.to_vec();
         reloaded.push(quick("20261213T090000.000Z"));
         snapshots = reloaded.into();
-        check(&mut cache, input!(), "new snapshot", true);
+        check(&mut cache, input!(), "new snapshot");
         snapshots.clear();
-        check(&mut cache, input!(), "game switch", true);
+        check(&mut cache, input!(), "game switch");
     }
 
     #[test]

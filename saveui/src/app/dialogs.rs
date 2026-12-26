@@ -748,13 +748,13 @@ impl SaveUiApp {
         self.open_folder_dialog(Dialog::set_location(
             previous,
             retention_note,
-            locations::summarize(&self.snapshots),
+            self.snapshots.locations().to_vec(),
         ));
     }
 
     /// Asks for a new name for location `name`.
     pub(super) fn open_rename_location(&mut self, name: String) {
-        let locations = locations::summarize(&self.snapshots);
+        let locations = self.snapshots.locations().to_vec();
         self.open_folder_dialog(Dialog::rename_location(name, locations));
     }
 

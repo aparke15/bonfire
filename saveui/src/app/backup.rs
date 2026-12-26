@@ -231,8 +231,7 @@ impl SaveUiApp {
     fn open_backup_dialog(&mut self) {
         self.backup_dialog = Some(BackupDialog {
             options: BackupOptions::for_view(&self.folder_view),
-            // The core's list_locations grouping over the already loaded snapshots.
-            locations: locations::summarize(&self.snapshots),
+            locations: self.snapshots.locations().to_vec(),
             focus_label: true,
             pending: false,
         });

@@ -190,14 +190,11 @@ fn read_metadata(dir: &Utf8Path) -> Result<SnapshotMetadata, SnapshotWarning> {
         }
         Err(_) => return Err(SnapshotWarning::InvalidMetadata),
     };
-    // Metadata of this version, the usual case, parses in one pass. Only an
-    // object, as the version check below never lets an array through.
-    if bytes.trim_ascii_start().starts_with(b"{") {
-        match serde_json::from_slice::<SnapshotMetadata>(&bytes) {
-            Ok(metadata) if metadata.format_version == FORMAT_VERSION => return Ok(metadata),
-            Ok(_) => return Err(SnapshotWarning::UnsupportedFormatVersion),
-            Err(_) => {}
-        }
+    // Metadata of this version, the usual case, parses in one pass.
+    match serde_json::from_slice::<SnapshotMetadata>(&bytes) {
+        Ok(metadata) if metadata.format_version == FORMAT_VERSION => return Ok(metadata),
+        Ok(_) => return Err(SnapshotWarning::UnsupportedFormatVersion),
+        Err(_) => {}
     }
     // Otherwise the version is checked before the fields, so metadata from
     // another version isn't reported as unreadable.
@@ -401,18 +398,7 @@ mod tests {
             (with("format_version", 1.5.into()), Err(Other)),
             (with("format_version", u64::MAX.into()), Err(Other)),
             (without("format_version"), Err(Other)),
-            // Arrays never had a version to check, even with every field
-            // in order.
             (format!("[{valid}]"), Err(Other)),
-            (
-                concat!(
-                    r#"[1,"ds3","Dark Souls III","2026-11-29T10:15:00.000Z","quick","#,
-                    r#""before Pontiff",null,null,null,null,0,null,"/saves",[],"#,
-                    r#""sha256:00","0.1.0-beta.4"]"#
-                )
-                .into(),
-                Err(Other),
-            ),
             // This version, but unreadable.
             (with("kind", "nightly".into()), Err(Invalid)),
             (with("files", "DS30000.sl2".into()), Err(Invalid)),

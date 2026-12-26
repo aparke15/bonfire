@@ -42,16 +42,6 @@ impl Default for TrashState {
 }
 
 impl TrashState {
-    pub(super) fn mark_deleted_quick_slot(&mut self, id: &str) {
-        self.quick_slots.insert(id.to_owned());
-    }
-
-    pub(super) fn clear_ids<'a>(&mut self, ids: impl IntoIterator<Item = &'a str>) {
-        for id in ids {
-            self.quick_slots.remove(id);
-        }
-    }
-
     /// Drops remembered quick-slot markers for `game` whose snapshots are no
     /// longer in `entries`, leaving other games' markers alone.
     pub(super) fn prune_for_game(&mut self, game: &str, entries: &[TrashEntry]) {
@@ -222,19 +212,19 @@ mod tests {
         let mut state = TrashState::default();
         assert_eq!(state.sort, Sort::trash_default());
 
-        state.mark_deleted_quick_slot("ds3/20261210T100000.000Z");
-        state.mark_deleted_quick_slot("ds3/20261211T100000.000Z");
-        state.mark_deleted_quick_slot("er/20261210T100000.000Z");
+        state.quick_slots.extend(
+            [
+                "ds3/20261210T100000.000Z",
+                "ds3/20261211T100000.000Z",
+                "er/20261210T100000.000Z",
+            ]
+            .map(str::to_owned),
+        );
 
         // Reloading DS3's trash keeps only DS3 IDs still in trash and leaves ER alone.
         state.prune_for_game("ds3", &[entry("ds3/20261211T100000.000Z")]);
         assert!(!state.quick_slots.contains("ds3/20261210T100000.000Z"));
         assert!(state.quick_slots.contains("ds3/20261211T100000.000Z"));
-        assert!(state.quick_slots.contains("er/20261210T100000.000Z"));
-
-        // Restoring clears the remembered marker so a later non-quick-slot delete won't re-ghost.
-        state.clear_ids(["ds3/20261211T100000.000Z"]);
-        assert!(!state.quick_slots.contains("ds3/20261211T100000.000Z"));
         assert!(state.quick_slots.contains("er/20261210T100000.000Z"));
     }
 }

@@ -832,7 +832,7 @@ impl SaveUiApp {
                 message,
             }) => {
                 if let Some(id) = &deleted_quick_slot {
-                    self.trash_state.mark_deleted_quick_slot(id);
+                    self.trash_state.quick_slots.insert(id.clone());
                 }
                 let today = Local::now().date_naive();
                 let spec = build_delete_toast(
@@ -854,8 +854,6 @@ impl SaveUiApp {
                 restore_quick_slot,
                 message,
             }) => {
-                self.trash_state
-                    .clear_ids(restored.iter().map(|snapshot| snapshot.id.as_str()));
                 let count = restored.len();
                 let restored_text = match count {
                     1 => "Restored from Trash".to_owned(),

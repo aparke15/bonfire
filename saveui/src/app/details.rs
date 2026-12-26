@@ -7,6 +7,7 @@ use super::{
     checkpoint_card::marker_for_game,
     format::{kind_title, when},
     snapshot_menu::{Item, MenuContext, MenuTarget, State, item_action, snapshot_menu, state},
+    snapshot_table::QUICK_SLOT_TOOLTIP,
     snapshots::SnapshotAction,
 };
 use crate::{
@@ -240,7 +241,7 @@ impl SaveUiApp {
                 let (rect, _) =
                     ui.allocate_exact_size(egui::Vec2::splat(14.0), egui::Sense::hover());
                 icons::paint_toned(ui, rect, marker_for_game(&game.slug), Tone::Accent);
-                ui.label("Quick slot: Quickload restores this");
+                ui.label(QUICK_SLOT_TOOLTIP);
             });
         }
         ui.add_space(4.0);
@@ -261,10 +262,8 @@ impl SaveUiApp {
                     let set = state(&target, Item::SetLocation);
                     let response =
                         ui.add_enabled(set == State::Enabled, egui::Button::new("Set…").small());
-                    if response.clicked()
-                        && let Some(action) = item_action(&target, Item::SetLocation)
-                    {
-                        actions.push(action);
+                    if response.clicked() {
+                        actions.extend(item_action(&target, Item::SetLocation));
                     }
                     explain(response, &set, "Set location (L)");
                 });
@@ -324,16 +323,10 @@ impl SaveUiApp {
             let pending = self.quick_change.pending(&game.slug) == Some(summary.id.as_str());
             let response = ui.add_enabled(
                 quick == State::Enabled && !pending,
-                egui::Button::new(if quick == State::Current {
-                    "Quick slot"
-                } else {
-                    "Make quick slot"
-                }),
+                egui::Button::new(Item::MakeQuickSlot.label(&quick)),
             );
             if response.clicked() {
-                actions.push(SnapshotAction::MakeQuickSlot {
-                    id: summary.id.clone(),
-                });
+                actions.extend(item_action(&target, Item::MakeQuickSlot));
             }
             explain(response, &quick, "Quickload will restore this snapshot");
             if pending {
@@ -341,11 +334,12 @@ impl SaveUiApp {
             }
 
             let restore = state(&target, Item::Restore);
-            let response = ui.add_enabled(restore == State::Enabled, egui::Button::new("Restore…"));
+            let response = ui.add_enabled(
+                restore == State::Enabled,
+                egui::Button::new(Item::Restore.label(&restore)),
+            );
             if response.clicked() {
-                actions.push(SnapshotAction::OpenRestore {
-                    id: summary.id.clone(),
-                });
+                actions.extend(item_action(&target, Item::Restore));
             }
             explain(response, &restore, "Put this snapshot back over your save");
 
@@ -455,7 +449,7 @@ fn explain(response: egui::Response, state: &State, what: &str) {
             response.on_disabled_hover_text(*reason);
         }
         State::Current => {
-            response.on_disabled_hover_text(super::snapshot_table::QUICK_SLOT_TOOLTIP);
+            response.on_disabled_hover_text(QUICK_SLOT_TOOLTIP);
         }
         State::Enabled => {
             response.on_hover_text(what);

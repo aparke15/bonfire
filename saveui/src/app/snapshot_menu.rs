@@ -123,7 +123,7 @@ impl Item {
         )
     }
 
-    fn label(self, state: &State) -> &'static str {
+    pub(super) fn label(self, state: &State) -> &'static str {
         match self {
             Self::MakeQuickSlot if *state == State::Current => "Quick slot",
             Self::MakeQuickSlot => "Make quick slot",

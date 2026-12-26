@@ -165,7 +165,6 @@ pub fn find_hero_art(
     appid: u32,
     steam_id64: Option<&str>,
 ) -> Option<HeroArt> {
-    // 1. Custom grid art: userdata/<accountid>/config/grid/<appid>_hero.{png,jpg}.
     if let Some(account_id) = steam_id64.and_then(account_id_from_steam_id64) {
         let account_dir = account_id.to_string();
         for root in roots {
@@ -184,7 +183,6 @@ pub fn find_hero_art(
 
     let appid_str = appid.to_string();
 
-    // 2. Flat librarycache: appcache/librarycache/<appid>/library_hero.jpg.
     for root in roots {
         let app_dir = root.join("appcache/librarycache").join(&appid_str);
         if let Some(found) = library_hero_in_dir(&app_dir) {
@@ -192,8 +190,6 @@ pub fn find_hero_art(
         }
     }
 
-    // 3. Hashed-subfolder librarycache: appcache/librarycache/<appid>/*/library_hero.jpg
-    //    (one level of subfolders only).
     for root in roots {
         let app_dir = root.join("appcache/librarycache").join(&appid_str);
         let Ok(entries) = fs::read_dir(&app_dir) else {
@@ -212,7 +208,6 @@ pub fn find_hero_art(
         }
     }
 
-    // 4. Nothing found.
     None
 }
 

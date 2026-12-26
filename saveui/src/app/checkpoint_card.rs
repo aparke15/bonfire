@@ -1247,8 +1247,8 @@ pub fn preview_models(today: NaiveDate) -> Vec<(&'static str, CheckpointCardMode
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support;
     use chrono::{Local, TimeZone};
-    use eframe::egui::Pos2;
 
     fn today() -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 12, 12).unwrap()
@@ -1734,14 +1734,10 @@ mod tests {
                     texture_id: handle.id(),
                     size: handle.size_vec2(),
                 });
-                let input = egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 900.0))),
-                    ..Default::default()
-                };
                 let mut heights = Vec::new();
                 for _ in 0..2 {
                     heights.clear();
-                    let mut frame = ctx.run_ui(input.clone(), |ui| {
+                    test_support::frame(&ctx, vec2(width, 900.0), vec![], |ui| {
                         egui::CentralPanel::default().show(ui, |ui| {
                             for (_, model, flash) in &models {
                                 let before = ui.cursor().top();
@@ -1750,7 +1746,6 @@ mod tests {
                             }
                         });
                     });
-                    frame.textures_delta.clear();
                 }
                 assert!(
                     heights.iter().all(|h| *h > 40.0 && *h < 260.0),
@@ -1766,19 +1761,18 @@ mod tests {
         let run_at = |width: f32| {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 600.0))),
-                ..Default::default()
-            };
             let mut output = None;
             for _ in 0..2 {
-                let mut frame = ctx.run_ui(input.clone(), |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        let _ = show(ui, &model, 0.0, None);
-                    });
-                });
-                frame.textures_delta.clear();
-                output = Some(frame);
+                output = Some(test_support::frame(
+                    &ctx,
+                    vec2(width, 600.0),
+                    vec![],
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            let _ = show(ui, &model, 0.0, None);
+                        });
+                    },
+                ));
             }
             let update = output.unwrap().platform_output.accesskit_update.unwrap();
             let find_bounds = |needle: &str| {

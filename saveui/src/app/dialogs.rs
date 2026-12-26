@@ -998,6 +998,7 @@ impl SaveUiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{self, press};
 
     fn bosses() -> FolderInfo {
         FolderInfo {
@@ -1164,30 +1165,11 @@ mod tests {
         dialog: &mut Dialog,
         events: Vec<egui::Event>,
     ) -> Option<DialogResponse> {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(800.0, 600.0),
-            )),
-            events,
-            ..Default::default()
-        };
         let mut response = None;
-        let mut output = ctx.run_ui(input, |ui| {
+        test_support::frame(ctx, egui::vec2(800.0, 600.0), events, |ui| {
             response = dialog.show(ui.ctx(), &[]).or(response.take())
         });
-        output.textures_delta.clear();
         response
-    }
-
-    fn key(key: egui::Key) -> egui::Event {
-        egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }
     }
 
     #[test]
@@ -1200,7 +1182,7 @@ mod tests {
         let response = frame(
             &ctx,
             &mut dialog,
-            vec![egui::Event::Text("Co-op".into()), key(egui::Key::Enter)],
+            vec![egui::Event::Text("Co-op".into()), press(egui::Key::Enter)],
         );
         assert!(matches!(
             response,
@@ -1216,9 +1198,9 @@ mod tests {
         frame(&ctx, &mut dialog, vec![]);
         frame(&ctx, &mut dialog, vec![]);
         assert!(ctx.text_edit_focused());
-        assert!(frame(&ctx, &mut dialog, vec![key(egui::Key::Enter)]).is_none());
+        assert!(frame(&ctx, &mut dialog, vec![press(egui::Key::Enter)]).is_none());
         assert!(matches!(
-            frame(&ctx, &mut dialog, vec![key(egui::Key::Escape)]),
+            frame(&ctx, &mut dialog, vec![press(egui::Key::Escape)]),
             Some(DialogResponse::Cancel)
         ));
     }
@@ -1263,13 +1245,13 @@ mod tests {
         let mut dialog = Dialog::delete_forever("ds3/a".into(), "Quicksave · 12:00".into());
         frame(&ctx, &mut dialog, vec![]);
         // Enter never confirms, even if the checkbox is ticked.
-        assert!(frame(&ctx, &mut dialog, vec![key(egui::Key::Enter)]).is_none());
+        assert!(frame(&ctx, &mut dialog, vec![press(egui::Key::Enter)]).is_none());
         if let DialogKind::DeleteForever { confirmed, .. } = &mut dialog.kind {
             *confirmed = true;
         }
-        assert!(frame(&ctx, &mut dialog, vec![key(egui::Key::Enter)]).is_none());
+        assert!(frame(&ctx, &mut dialog, vec![press(egui::Key::Enter)]).is_none());
         assert!(matches!(
-            frame(&ctx, &mut dialog, vec![key(egui::Key::Escape)]),
+            frame(&ctx, &mut dialog, vec![press(egui::Key::Escape)]),
             Some(DialogResponse::Cancel)
         ));
     }
@@ -1289,13 +1271,13 @@ mod tests {
         let ctx = egui::Context::default();
         let mut dialog = Dialog::empty_trash(3);
         frame(&ctx, &mut dialog, vec![]);
-        assert!(frame(&ctx, &mut dialog, vec![key(egui::Key::Enter)]).is_none());
+        assert!(frame(&ctx, &mut dialog, vec![press(egui::Key::Enter)]).is_none());
         if let DialogKind::EmptyTrash { confirmed, .. } = &mut dialog.kind {
             *confirmed = true;
         }
-        assert!(frame(&ctx, &mut dialog, vec![key(egui::Key::Enter)]).is_none());
+        assert!(frame(&ctx, &mut dialog, vec![press(egui::Key::Enter)]).is_none());
         assert!(matches!(
-            frame(&ctx, &mut dialog, vec![key(egui::Key::Escape)]),
+            frame(&ctx, &mut dialog, vec![press(egui::Key::Escape)]),
             Some(DialogResponse::Cancel)
         ));
     }
@@ -1524,17 +1506,9 @@ mod tests {
     }
 
     fn frame_text(ctx: &egui::Context, dialog: &mut Dialog) -> String {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(800.0, 600.0),
-            )),
-            ..Default::default()
-        };
-        let mut output = ctx.run_ui(input, |ui| {
+        let output = test_support::frame(ctx, egui::vec2(800.0, 600.0), vec![], |ui| {
             dialog.show(ui.ctx(), &[]);
         });
-        output.textures_delta.clear();
         drawn_text(&output)
     }
 
@@ -1554,7 +1528,10 @@ mod tests {
         let response = frame(
             &ctx,
             &mut dialog,
-            vec![egui::Event::Text("Limgrave".into()), key(egui::Key::Enter)],
+            vec![
+                egui::Event::Text("Limgrave".into()),
+                press(egui::Key::Enter),
+            ],
         );
         assert!(matches!(
             response,
@@ -1580,9 +1557,9 @@ mod tests {
         );
         assert!(!text.contains("retention"), "{text}");
         // Nothing typed and nothing set: Enter has nothing to do.
-        assert!(frame(&ctx, &mut dialog, vec![key(egui::Key::Enter)]).is_none());
+        assert!(frame(&ctx, &mut dialog, vec![press(egui::Key::Enter)]).is_none());
         assert!(matches!(
-            frame(&ctx, &mut dialog, vec![key(egui::Key::Escape)]),
+            frame(&ctx, &mut dialog, vec![press(egui::Key::Escape)]),
             Some(DialogResponse::Cancel)
         ));
     }
@@ -1608,7 +1585,7 @@ mod tests {
         let response = frame(
             &ctx,
             &mut dialog,
-            vec![key(egui::Key::Delete), key(egui::Key::Enter)],
+            vec![press(egui::Key::Delete), press(egui::Key::Enter)],
         );
         assert!(matches!(
             response,
@@ -1627,7 +1604,10 @@ mod tests {
         let response = frame(
             &ctx,
             &mut dialog,
-            vec![egui::Event::Text("Limgrave".into()), key(egui::Key::Enter)],
+            vec![
+                egui::Event::Text("Limgrave".into()),
+                press(egui::Key::Enter),
+            ],
         );
         assert!(matches!(
             response,

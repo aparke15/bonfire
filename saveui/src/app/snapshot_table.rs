@@ -1862,6 +1862,7 @@ fn row_description(row: &Row, when: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support;
     use savecore::snapshot::SnapshotKind;
 
     fn snapshot(id: &str, created_at: Option<&str>, kind: Option<SnapshotKind>) -> SnapshotSummary {
@@ -2708,12 +2709,7 @@ mod tests {
         let mut reported = Vec::new();
         let mut ended = None;
         for events in frames {
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(700.0, 400.0))),
-                events,
-                ..Default::default()
-            };
-            let mut output = ctx.run_ui(input, |ui| {
+            test_support::frame(&ctx, vec2(700.0, 400.0), events, |ui| {
                 reported.extend(
                     SnapshotTable {
                         rows: &rows,
@@ -2734,7 +2730,6 @@ mod tests {
                     .show(ui),
                 );
             });
-            output.textures_delta.clear();
             // The window ends the rename when the editor reports it.
             if ended.is_none()
                 && reported
@@ -3216,13 +3211,8 @@ mod tests {
     ) -> Vec<TableEvent> {
         let ctx = egui::Context::default();
         let frame = |events: Vec<egui::Event>| {
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(700.0, 400.0))),
-                events,
-                ..Default::default()
-            };
             let mut reported = Vec::new();
-            let mut output = ctx.run_ui(input, |ui| {
+            test_support::frame(&ctx, vec2(700.0, 400.0), events, |ui| {
                 reported = TrashTable {
                     entries,
                     sort: Sort::trash_default(),
@@ -3236,7 +3226,6 @@ mod tests {
                 }
                 .show(ui);
             });
-            output.textures_delta.clear();
             reported
         };
         click_frames(pos, button, egui::Modifiers::NONE, 1)

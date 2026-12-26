@@ -355,6 +355,7 @@ impl SaveUiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{self, press};
     use savecore::types::{RestoreAction, RestoreFile, SnapshotIntegrity, SnapshotSummary};
 
     const ID: &str = "ds3/20000101T000000.000Z";
@@ -400,30 +401,11 @@ mod tests {
         dialog: &mut RestoreDialog,
         events: Vec<egui::Event>,
     ) -> Option<RestoreResponse> {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(800.0, 600.0),
-            )),
-            events,
-            ..Default::default()
-        };
         let mut response = None;
-        let mut output = ctx.run_ui(input, |ui| {
+        test_support::frame(ctx, egui::vec2(800.0, 600.0), events, |ui| {
             response = dialog.show(ui.ctx(), false).or(response.take())
         });
-        output.textures_delta.clear();
         response
-    }
-
-    fn key_press(key: egui::Key) -> egui::Event {
-        egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }
     }
 
     #[test]
@@ -457,13 +439,13 @@ mod tests {
                 frame(
                     &ctx,
                     &mut dialog,
-                    vec![key_press(egui::Key::Tab), key_press(egui::Key::Enter)]
+                    vec![press(egui::Key::Tab), press(egui::Key::Enter)]
                 ),
                 None
             );
         }
         assert_eq!(
-            frame(&ctx, &mut dialog, vec![key_press(egui::Key::Escape)]),
+            frame(&ctx, &mut dialog, vec![press(egui::Key::Escape)]),
             Some(RestoreResponse::Close)
         );
     }
@@ -476,7 +458,7 @@ mod tests {
         dialog.restoring = true;
         frame(&ctx, &mut dialog, vec![]);
         assert_eq!(
-            frame(&ctx, &mut dialog, vec![key_press(egui::Key::Escape)]),
+            frame(&ctx, &mut dialog, vec![press(egui::Key::Escape)]),
             None
         );
     }

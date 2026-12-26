@@ -512,23 +512,23 @@ impl<'a> Pen<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support;
     use eframe::egui;
 
     fn run(pixels_per_point: f32, add: impl FnMut(&mut Ui)) -> egui::FullOutput {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut add = add;
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
-            ..Default::default()
-        };
         ctx.set_pixels_per_point(pixels_per_point);
         // The first pass only lays out; the second paints what it settled on.
         let mut output = None;
         for _ in 0..2 {
-            let mut frame = ctx.run_ui(input.clone(), |ui| add(ui));
-            frame.textures_delta.clear();
-            output = Some(frame);
+            output = Some(test_support::frame(
+                &ctx,
+                vec2(400.0, 300.0),
+                vec![],
+                &mut add,
+            ));
         }
         output.unwrap()
     }

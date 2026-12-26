@@ -410,6 +410,7 @@ impl InlineRename {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support;
     use egui::{Key, Modifiers};
 
     const ORDER: [&str; 5] = ["a", "b", "c", "d", "e"];
@@ -679,19 +680,12 @@ mod tests {
         let mut taken = Vec::new();
         let mut left = 0;
         for events in frames {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    ui.input_mut(|input| {
-                        taken = take_commands(input, scope, &reserved);
-                        left = input.events.len();
-                    });
-                },
-            );
-            output.textures_delta.clear();
+            test_support::frame(&ctx, egui::vec2(800.0, 600.0), events, |ui| {
+                ui.input_mut(|input| {
+                    taken = take_commands(input, scope, &reserved);
+                    left = input.events.len();
+                });
+            });
         }
         (taken, left)
     }

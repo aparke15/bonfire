@@ -348,6 +348,7 @@ impl SaveUiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{self, press};
     use savecore::snapshot::SnapshotKind;
 
     #[test]
@@ -447,28 +448,10 @@ mod tests {
         };
         let mut run_frame = |key: Option<egui::Key>, busy| {
             let mut response = None;
-            let events = key
-                .map(|key| egui::Event::Key {
-                    key,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                })
-                .into_iter()
-                .collect();
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(800.0, 600.0),
-                )),
-                events,
-                ..Default::default()
-            };
-            let mut output = ctx.run_ui(input, |ui| {
+            let events = key.map(press).into_iter().collect();
+            test_support::frame(&ctx, egui::vec2(800.0, 600.0), events, |ui| {
                 response = dialog.show(ui.ctx(), &[], busy).or(response.take());
             });
-            output.textures_delta.clear();
             response
         };
         run_frame(None, false);

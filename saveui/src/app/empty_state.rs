@@ -41,19 +41,13 @@ pub(super) fn show<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support;
 
     #[test]
     fn centres_the_content_below_the_toolbar() {
         for width in [250.0, 440.0] {
             let ctx = egui::Context::default();
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(width, 440.0),
-                )),
-                ..Default::default()
-            };
-            let mut output = ctx.run_ui(input, |root| {
+            test_support::frame(&ctx, egui::vec2(width, 440.0), vec![], |root| {
                 egui::CentralPanel::default().show(root, |ui| {
                     let toolbar = ui.label("Toolbar");
                     let area = ui.available_rect_before_wrap();
@@ -73,7 +67,6 @@ mod tests {
                     assert!((content.center().y - area.center().y).abs() < 1.0);
                 });
             });
-            output.textures_delta.clear();
         }
     }
 }

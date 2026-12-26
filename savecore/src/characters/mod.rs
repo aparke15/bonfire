@@ -140,8 +140,10 @@ fn live_bytes(live: &SaveReading<'_>, file: &str) -> anyhow::Result<Vec<u8>> {
         .context("the save file disappeared while reading")
 }
 
-/// A character file read from the live save, for listing.
-struct FromLive {
+/// A character file read from the live save or a snapshot.
+struct CharacterFile {
+    /// The snapshot it's from, or `None` for the live save.
+    snapshot: Option<String>,
     dir: String,
     files: Vec<String>,
     file: String,
@@ -159,7 +161,7 @@ fn live_file(
     format: CharacterFormat,
     steam_id64: Option<&str>,
     wanted: Option<&str>,
-) -> anyhow::Result<FromLive> {
+) -> anyhow::Result<CharacterFile> {
     let (source, _) = take::resolve_source(ctx, game, steam_id64)?;
     let dir = Utf8Path::new(&source.path);
     let patterns = &game.manifest.patterns;
@@ -179,21 +181,13 @@ fn live_file(
         .find(|(path, _)| *path == file)
         .map(|(_, bytes)| bytes)
         .context("the save file disappeared while reading")?;
-    Ok(FromLive {
+    Ok(CharacterFile {
+        snapshot: None,
         dir: source.path,
         files,
         file,
         bytes,
     })
-}
-
-/// A character file read from a snapshot.
-struct FromSnapshot {
-    id: String,
-    dir: String,
-    files: Vec<String>,
-    file: String,
-    bytes: Vec<u8>,
 }
 
 /// A file from a snapshot, checked against the snapshot's recorded hash.
@@ -203,7 +197,7 @@ fn snapshot_file(
     reference: &str,
     format: CharacterFormat,
     wanted: Option<&str>,
-) -> anyhow::Result<FromSnapshot> {
+) -> anyhow::Result<CharacterFile> {
     let store = ctx.snapshots();
     let loaded = store.load_ref(&store.resolve(reference)?)?;
     if loaded.metadata.game_slug != game_slug {
@@ -233,8 +227,8 @@ fn snapshot_file(
             loaded.summary.id
         );
     }
-    Ok(FromSnapshot {
-        id: loaded.summary.id,
+    Ok(CharacterFile {
+        snapshot: Some(loaded.summary.id),
         dir: loaded.dir.into_string(),
         files,
         file,
@@ -246,36 +240,19 @@ pub(crate) fn list(ctx: &Context, request: &CharactersRequest) -> anyhow::Result
     let game = ctx.game(&request.game_slug)?;
     let format = format(&game)?;
     let slug = game.manifest.slug.clone();
-    let (snapshot, location, files, file, bytes) = match &request.snapshot {
-        Some(reference) => {
-            let found = snapshot_file(ctx, &slug, reference, format, request.file.as_deref())?;
-            (
-                Some(found.id),
-                found.dir,
-                found.files,
-                found.file,
-                found.bytes,
-            )
-        }
-        None => {
-            let found = live_file(
-                ctx,
-                &game,
-                format,
-                request.steam_id64.as_deref(),
-                request.file.as_deref(),
-            )?;
-            (None, found.dir, found.files, found.file, found.bytes)
-        }
+    let wanted = request.file.as_deref();
+    let found = match &request.snapshot {
+        Some(reference) => snapshot_file(ctx, &slug, reference, format, wanted)?,
+        None => live_file(ctx, &game, format, request.steam_id64.as_deref(), wanted)?,
     };
-    let (steam_id64, slots) =
-        read_slots(format, &bytes).with_context(|| format!("can't read characters from {file}"))?;
+    let (steam_id64, slots) = read_slots(format, &found.bytes)
+        .with_context(|| format!("can't read characters from {}", found.file))?;
     Ok(CharactersResult {
         game_slug: slug,
-        snapshot,
-        location,
-        files,
-        file,
+        snapshot: found.snapshot,
+        location: found.dir,
+        files: found.files,
+        file: found.file,
         steam_id64: steam_id64.map(|id| id.to_string()),
         slots,
     })
@@ -308,7 +285,9 @@ pub(crate) fn copy(
     let (source_file, source) = match &request.from_snapshot {
         Some(reference) => {
             let found = snapshot_file(ctx, &slug, reference, format, request.from_file.as_deref())?;
-            live = live.sparing(&found.id);
+            if let Some(id) = &found.snapshot {
+                live = live.sparing(id);
+            }
             (found.file, found.bytes)
         }
         None => {

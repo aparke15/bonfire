@@ -129,10 +129,6 @@ impl SnapshotAction {
     /// The core call this action is, or `None` when the window handles it.
     fn into_job(self, game: &str) -> Option<Job> {
         Some(match self {
-            Self::MakeQuickSlot { id } => Job::SelectQuick {
-                game: game.to_owned(),
-                selection: QuickSelection::Snapshot(id),
-            },
             Self::Rename { id, label } => Job::Label { id, label },
             Self::Move { id, folder } => Job::Organize {
                 game: game.to_owned(),
@@ -151,7 +147,8 @@ impl SnapshotAction {
                 game: game.to_owned(),
                 action: Organize::Delete { ids },
             },
-            Self::OpenRestore { .. }
+            Self::MakeQuickSlot { .. }
+            | Self::OpenRestore { .. }
             | Self::StartRename { .. }
             | Self::MoveToNewFolder { .. }
             | Self::CopyCharacterFrom { .. }
@@ -610,15 +607,13 @@ impl SaveUiApp {
     /// Runs a snapshot action, whichever control asked for it.
     pub(super) fn dispatch(&mut self, ctx: &egui::Context, game: &str, action: SnapshotAction) {
         match action {
-            SnapshotAction::MakeQuickSlot { ref id }
-                if !self
-                    .quick_change
-                    .start(game, QuickSelection::Snapshot(id.clone())) =>
-            {
-                self.deps.hub.log(
-                    LogLevel::Warning,
-                    "Wait for the current quick slot change to finish",
-                );
+            SnapshotAction::MakeQuickSlot { id } => {
+                if !self.select_quick(game, QuickSelection::Snapshot(id)) {
+                    self.deps.hub.log(
+                        LogLevel::Warning,
+                        "Wait for the current quick slot change to finish",
+                    );
+                }
             }
             SnapshotAction::OpenRestore { id } => self.open_restore(game, id),
             SnapshotAction::StartRename { id } => self.start_rename(ctx, game, id),
@@ -751,16 +746,6 @@ mod tests {
             first_quicksave_hint(&settings),
             "Choose Quicksave to make your first quicksave."
         );
-    }
-
-    #[test]
-    fn make_quick_slot_selects_the_target_snapshot() {
-        let action = SnapshotAction::MakeQuickSlot { id: ID.into() };
-        assert!(matches!(
-            action.into_job("ds3").unwrap(),
-            Job::SelectQuick { game, selection: QuickSelection::Snapshot(id) }
-                if game == "ds3" && id == ID
-        ));
     }
 
     #[test]

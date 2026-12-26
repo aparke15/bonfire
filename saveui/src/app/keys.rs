@@ -72,9 +72,20 @@ impl SaveUiApp {
         if !can_step {
             return;
         }
-        if self.quick_change.start(&game, selection.clone()) {
-            self.jobs.spawn(Job::SelectQuick { game, selection });
+        self.select_quick(&game, selection);
+    }
+
+    /// Starts changing `game`'s quick slot. Returns false, doing nothing,
+    /// while another change is running.
+    pub(super) fn select_quick(&mut self, game: &str, selection: QuickSelection) -> bool {
+        let started = self.quick_change.start(game, selection.clone());
+        if started {
+            self.jobs.spawn(Job::SelectQuick {
+                game: game.to_owned(),
+                selection,
+            });
         }
+        started
     }
 
     /// The selected snapshots, in table order, when more than one is; empty

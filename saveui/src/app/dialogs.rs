@@ -871,18 +871,13 @@ impl SaveUiApp {
                         .iter()
                         .find(|snapshot| snapshot.id == quick_id)
                         .map(|snapshot| short_snapshot_name(snapshot, today));
-                    let selection = QuickSelection::Snapshot(quick_id.clone());
-                    if self.quick_change.start(game, selection.clone()) {
+                    if self.select_quick(game, QuickSelection::Snapshot(quick_id.clone())) {
                         self.toasts.expect_quick_slot_restore(
                             game,
                             &quick_id,
                             count,
                             restored_name,
                         );
-                        self.jobs.spawn(Job::SelectQuick {
-                            game: game.to_owned(),
-                            selection,
-                        });
                     } else {
                         self.deps.hub.log(
                             LogLevel::Warning,

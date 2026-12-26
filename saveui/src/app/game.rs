@@ -312,12 +312,7 @@ impl SaveUiApp {
                     });
                 }
                 CardAction::Step(selection) => {
-                    if self.quick_change.start(&game.slug, selection.clone()) {
-                        self.jobs.spawn(Job::SelectQuick {
-                            game: game.slug.clone(),
-                            selection,
-                        });
-                    }
+                    self.select_quick(&game.slug, selection);
                 }
                 CardAction::RevealSnapshot(id) => self.reveal_snapshot(id),
                 CardAction::DismissHint => {

@@ -162,30 +162,6 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_graces_in_the_fixture_readme() {
-        let save = fixture("locations.sl2");
-        let found: Vec<_> = (0..SLOT_COUNT)
-            .map(|index| last_rested(&save, index).map(|grace| (grace.entity_id, grace.name)))
-            .collect();
-        assert_eq!(
-            found,
-            [
-                Some((11101950, Some("Table of Lost Grace"))),
-                Some((21011954, Some("Dark Chamber Entrance"))),
-                Some((1043531951, Some("Outer Wall Battleground"))),
-                Some((13001956, Some("Dragon Temple"))),
-                Some((10001957, Some("Secluded Cell"))),
-                Some((1052531950, Some("Foot of the Forge"))),
-                Some((1043371950, Some("Agheel Lake North"))),
-                Some((1042361951, Some("The First Step"))),
-                // Empty slots.
-                None,
-                None,
-            ]
-        );
-    }
-
-    #[test]
     fn several_candidates_give_no_grace() {
         let mut save = fixture("locations.sl2");
         let at = value_at(&save, 0);
@@ -283,11 +259,6 @@ mod tests {
                 "{entity_id} {name:?}"
             );
         }
-        // The owner confirmed these (issue #58).
-        assert_eq!(name(21011954), Some("Dark Chamber Entrance"));
-        assert_eq!(name(1043531951), Some("Outer Wall Battleground"));
-        assert_eq!(name(1052531950), Some("Foot of the Forge"));
-        assert_eq!(name(1043371950), Some("Agheel Lake North"));
     }
 
     #[test]

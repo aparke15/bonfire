@@ -903,12 +903,7 @@ mod tests {
         assert_eq!(app_settings(&doc).snapshot_kinds, KindFilter::default());
 
         // Written alone, even with invalid hotkeys.
-        let all = KindFilter {
-            manual: true,
-            quick: true,
-            auto: true,
-            safety: true,
-        };
+        let all = KindFilter::ALL;
         set_snapshot_kinds(&mut doc, all);
         doc.save().unwrap();
         assert_eq!(
@@ -963,36 +958,18 @@ mod tests {
 
     #[test]
     fn kind_filter_button_label_names_selection() {
+        let one = KindFilter {
+            quick: false,
+            auto: false,
+            ..KindFilter::default()
+        };
+        let none = KindFilter {
+            manual: false,
+            ..one
+        };
+        assert_eq!(KindFilter::ALL.button_label(), "All kinds");
         assert_eq!(KindFilter::default().button_label(), "3 of 4 kinds");
-        assert_eq!(
-            KindFilter {
-                manual: true,
-                quick: true,
-                auto: true,
-                safety: true,
-            }
-            .button_label(),
-            "All kinds"
-        );
-        assert_eq!(
-            KindFilter {
-                manual: true,
-                quick: false,
-                auto: false,
-                safety: false,
-            }
-            .button_label(),
-            "1 of 4 kinds"
-        );
-        assert_eq!(
-            KindFilter {
-                manual: false,
-                quick: false,
-                auto: false,
-                safety: false,
-            }
-            .button_label(),
-            "0 of 4 kinds"
-        );
+        assert_eq!(one.button_label(), "1 of 4 kinds");
+        assert_eq!(none.button_label(), "0 of 4 kinds");
     }
 }

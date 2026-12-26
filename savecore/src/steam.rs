@@ -6,7 +6,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
-    io::{BufReader, Read},
+    io::{BufReader, ErrorKind, Read},
 };
 
 /// Steam library heroes are 1920×620 (≈ 3.10:1), while library headers are
@@ -47,10 +47,8 @@ pub struct SteamApp {
 /// `appids` are installed in them. Roots without a `libraryfolders.vdf` are
 /// skipped.
 ///
-/// Only the manifests of `appids` are read: Steam names each one
-/// `appmanifest_<appid>.acf`, so the others in a library are passed over by
-/// name. A manifest whose name holds no app ID is read and judged by the ID
-/// inside it.
+/// Only the manifests of `appids` are read; Steam names each one
+/// `appmanifest_<appid>.acf`.
 pub fn discover(roots: &[Utf8PathBuf], appids: &HashSet<u32>) -> anyhow::Result<SteamInstall> {
     let mut found_roots = vec![];
     let mut libraries = vec![];
@@ -78,29 +76,12 @@ pub fn discover(roots: &[Utf8PathBuf], appids: &HashSet<u32>) -> anyhow::Result<
     let mut apps = HashMap::new();
 
     for lib in &libraries {
-        for entry in fs::read_dir(lib)? {
-            let entry = entry?;
-            let file_name = entry.file_name().to_string_lossy().to_string();
-
-            let Some(name_id) = file_name
-                .strip_prefix("appmanifest_")
-                .and_then(|rest| rest.strip_suffix(".acf"))
-            else {
-                continue;
+        for &appid in appids {
+            let txt = match fs::read_to_string(lib.join(format!("appmanifest_{appid}.acf"))) {
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                txt => txt?,
             };
-            if name_id
-                .parse::<u32>()
-                .is_ok_and(|appid| !appids.contains(&appid))
-            {
-                continue;
-            }
-
-            let txt = fs::read_to_string(entry.path())?;
-
-            let Some(appid) = parse_vdf_value(&txt, "appid").and_then(|s| s.parse().ok()) else {
-                continue;
-            };
-            if !appids.contains(&appid) {
+            if parse_vdf_value(&txt, "appid") != Some(appid.to_string()) {
                 continue;
             }
 
@@ -443,31 +424,14 @@ mod tests {
         .unwrap();
         // Unrelated and unreadable: reading it would fail the discovery.
         fs::write(steamapps.join("appmanifest_730.acf"), [0xFF, 0xFE, 0x00]).unwrap();
-        // A name without an app ID: read, and kept only for an app asked for.
-        fs::write(
-            steamapps.join("appmanifest_copy.acf"),
-            app_manifest(1245620, "ELDEN RING"),
-        )
-        .unwrap();
-        fs::write(
-            steamapps.join("appmanifest_other.acf"),
-            app_manifest(570, "Dota 2"),
-        )
-        .unwrap();
 
-        let install = discover(
-            &[root.to_path_buf()],
-            &HashSet::from([374320, 1245620, 814380]),
-        )
-        .unwrap();
+        let install = discover(&[root.to_path_buf()], &HashSet::from([374320, 814380])).unwrap();
 
-        let mut found = install.apps.keys().copied().collect::<Vec<_>>();
-        found.sort();
-        assert_eq!(found, [374320, 1245620]);
+        assert_eq!(install.apps.len(), 1);
         assert_eq!(install.apps[&374320].name, "DARK SOULS III");
         assert_eq!(
-            install.apps[&1245620].install_dir,
-            steamapps.join("common/ELDEN RING")
+            install.apps[&374320].install_dir,
+            steamapps.join("common/DARK SOULS III")
         );
         assert_eq!(install.roots, [root.to_path_buf()]);
         assert_eq!(install.libraries, [steamapps]);

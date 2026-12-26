@@ -74,18 +74,6 @@ fn position(folders: &[String], name: &str) -> Option<usize> {
     folders.iter().position(|folder| same_name(folder, name))
 }
 
-/// Every folder of the game: the listed ones in order, then any that only
-/// snapshots name, each with its number of snapshots.
-pub(crate) fn list(
-    store: &SnapshotStore<'_>,
-    game_slug: &str,
-) -> anyhow::Result<Vec<(String, usize)>> {
-    Ok(count(
-        read(store, game_slug)?,
-        &store.list(Some(game_slug), Location::Live)?,
-    ))
-}
-
 /// The folders `names` (a game's `folders.json`) and any others `live` (the
 /// game's live snapshots) are filed in, with their snapshot counts.
 pub(crate) fn count(names: Vec<String>, live: &[StoredSnapshot]) -> Vec<(String, usize)> {
@@ -115,9 +103,10 @@ pub(crate) fn ensure(
         return Ok(folders[index].clone());
     }
     // A folder only snapshots name keeps its spelling.
-    let existing = list(store, game_slug)?
+    let existing = store
+        .list(Some(game_slug), Location::Live)?
         .into_iter()
-        .map(|(name, _)| name)
+        .filter_map(|entry| entry.summary.folder)
         .find(|folder| same_name(folder, &name));
     let name = existing.unwrap_or(name);
     folders.push(name.clone());

@@ -6,7 +6,7 @@ use savecore::{
     types::{
         ActivityWarning, AutoBackupResult, BackupRequest, CharactersRequest, CopyCharacterRequest,
         QuickRequest, QuickSelection, RestorePlanWarning, RestoreRequest, RestoreResult,
-        SnapshotFilter, SnapshotSummary,
+        SetLocationResult, SnapshotFilter, SnapshotSummary,
     },
     watch::{AutoBackup, AutoBackupEvent, AutoBackupOptions, AutoTrigger},
 };
@@ -813,31 +813,10 @@ fn run(cli: Cli) -> Result<()> {
             location,
             snapshots,
         }) => {
-            let result = api::set_location(&ctx, &snapshots, Some(&location))?;
-            if json {
-                return print_json(&result);
-            }
-            match &result.location {
-                Some(location) => {
-                    for snapshot in &result.snapshots {
-                        println!("{}: location set to \"{location}\"", snapshot.id);
-                    }
-                }
-                None => {
-                    for snapshot in &result.snapshots {
-                        println!("{}: location cleared", snapshot.id);
-                    }
-                }
-            }
+            print_set_location(&api::set_location(&ctx, &snapshots, Some(&location))?, json)?;
         }
         Cmd::Location(LocationCmd::Clear { snapshots }) => {
-            let result = api::set_location(&ctx, &snapshots, None)?;
-            if json {
-                return print_json(&result);
-            }
-            for snapshot in &result.snapshots {
-                println!("{}: location cleared", snapshot.id);
-            }
+            print_set_location(&api::set_location(&ctx, &snapshots, None)?, json)?;
         }
         Cmd::Location(LocationCmd::Rename {
             game_slug,
@@ -977,6 +956,20 @@ fn print_restore(result: &RestoreResult) {
     print_pruned(&result.pruned);
     print_plan_warnings(&plan.warnings);
     print_activity(&plan.activity_warnings);
+}
+
+fn print_set_location(result: &SetLocationResult, json: bool) -> Result<()> {
+    if json {
+        return print_json(result);
+    }
+    let change = match &result.location {
+        Some(location) => format!("set to \"{location}\""),
+        None => "cleared".into(),
+    };
+    for snapshot in &result.snapshots {
+        println!("{}: location {change}", snapshot.id);
+    }
+    Ok(())
 }
 
 fn print_pruned(pruned: &[String]) {

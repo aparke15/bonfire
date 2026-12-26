@@ -330,31 +330,22 @@ impl ConfigDocument {
     /// changes are written, and an existing value keeps its comments and
     /// spacing. An empty (or `None`) path removes its key, so the core falls
     /// back to its default. The Steam accounts are always written to
-    /// `[steam_ids]`, and the older `[app].steam_ids` is removed.
-    pub fn set_core(&mut self, config: &CoreConfig) {
-        let current = self.core().ok();
-        let current_paths = current.as_ref().map(|current| &current.paths);
-        let current_retention = current.as_ref().map(|current| &current.retention);
+    /// `[steam_ids]`, and the older `[app].steam_ids` is removed. Fails while
+    /// the core sections can't be read.
+    pub fn set_core(&mut self, config: &CoreConfig) -> anyhow::Result<()> {
+        let current = self.core()?;
 
-        let paths = &config.paths;
+        let (paths, old) = (&config.paths, &current.paths);
         for (key, new, old) in [
-            (
-                "backup_root",
-                &paths.backup_root,
-                current_paths.map(|p| &p.backup_root),
-            ),
+            ("backup_root", &paths.backup_root, &old.backup_root),
             (
                 "steam_root_override",
                 &paths.steam_root_override,
-                current_paths.map(|p| &p.steam_root_override),
+                &old.steam_root_override,
             ),
-            (
-                "manifests",
-                &paths.manifests,
-                current_paths.map(|p| &p.manifests),
-            ),
+            ("manifests", &paths.manifests, &old.manifests),
         ] {
-            if old == Some(new) {
+            if old == new {
                 continue;
             }
             match new
@@ -372,27 +363,20 @@ impl ConfigDocument {
             }
         }
 
-        let retention = &config.retention;
+        let (retention, old) = (&config.retention, &current.retention);
         for (key, new, old) in [
-            ("quick", retention.quick, current_retention.map(|r| r.quick)),
-            ("auto", retention.auto, current_retention.map(|r| r.auto)),
-            (
-                "safety",
-                retention.safety,
-                current_retention.map(|r| r.safety),
-            ),
-            (
-                "trash_days",
-                retention.trash_days,
-                current_retention.map(|r| r.trash_days),
-            ),
+            ("quick", retention.quick, old.quick),
+            ("auto", retention.auto, old.auto),
+            ("safety", retention.safety, old.safety),
+            ("trash_days", retention.trash_days, old.trash_days),
         ] {
-            if old != Some(new) {
+            if old != new {
                 set_value(self.section_mut("retention"), key, i64::from(new));
             }
         }
 
         self.set_steam_ids(&config.steam_ids);
+        Ok(())
     }
 
     /// Writes `[steam_ids]` and removes `[app].steam_ids`. No table is added
@@ -794,7 +778,7 @@ mod tests {
             assert_eq!(core.paths.backup_root.as_deref(), Some("~/saves"));
             core.paths.steam_root_override = Some("/mnt/steam".into());
             core.retention.quick = 3;
-            doc.set_core(&core);
+            doc.set_core(&core).unwrap();
             doc.save().unwrap();
 
             let text = fs::read_to_string(&path).unwrap();
@@ -813,7 +797,7 @@ mod tests {
             let original = "[paths]\nbackup_root = \"x\"  # here\n\n[retention]\nquick=0x0A\n";
             let (_temp, path, mut doc) = doc_with(original);
             let core = doc.core().unwrap();
-            doc.set_core(&core);
+            doc.set_core(&core).unwrap();
             doc.save().unwrap();
             assert_eq!(fs::read_to_string(&path).unwrap(), original);
         }
@@ -821,7 +805,7 @@ mod tests {
         #[test]
         fn set_core_adds_nothing_for_defaults() {
             let (_temp, path, mut doc) = doc_with("[app]\nsounds = false\n");
-            doc.set_core(&CoreConfig::default());
+            doc.set_core(&CoreConfig::default()).unwrap();
             doc.save().unwrap();
             assert_eq!(
                 fs::read_to_string(&path).unwrap(),
@@ -834,7 +818,7 @@ mod tests {
             let (_temp, _path, mut doc) = doc_with("[paths]\nbackup_root = \"/x\"\n");
             let mut core = doc.core().unwrap();
             core.paths.backup_root = Some("  ".into());
-            doc.set_core(&core);
+            doc.set_core(&core).unwrap();
             assert_eq!(doc.core().unwrap().paths.backup_root, None);
             assert!(!doc.doc.to_string().contains("backup_root"));
         }
@@ -936,7 +920,7 @@ mod tests {
                 "[app]\nsounds = false # quiet\n\n[app.steam_ids]\nds3 = \"{ID_A}\"\n"
             ));
             let core = doc.core().unwrap();
-            doc.set_core(&core);
+            doc.set_core(&core).unwrap();
             doc.save().unwrap();
 
             let text = fs::read_to_string(&path).unwrap();
@@ -958,7 +942,7 @@ mod tests {
             core.steam_ids.insert("ds3".into(), ID_B.into());
             core.steam_ids.remove("sekiro");
             core.steam_ids.insert("elden-ring".into(), ID_A.into());
-            doc.set_core(&core);
+            doc.set_core(&core).unwrap();
             doc.save().unwrap();
 
             assert_eq!(
@@ -972,7 +956,7 @@ mod tests {
             let (_temp, path, mut doc) = doc_with("");
             let mut core = doc.core().unwrap();
             core.steam_ids.insert("ds3".into(), "me".into());
-            doc.set_core(&core);
+            doc.set_core(&core).unwrap();
             let err = format!("{:#}", doc.save().unwrap_err());
             assert!(err.contains("steam_ids.ds3"), "{err}");
             assert_eq!(fs::read_to_string(&path).unwrap(), "");
@@ -984,7 +968,7 @@ mod tests {
             let (_temp, path, mut doc) = doc_with(original);
             let mut core = doc.core().unwrap();
             core.retention.auto = 4;
-            doc.set_core(&core);
+            doc.set_core(&core).unwrap();
             doc.table_mut("app")["sounds"] = toml_edit::value(true);
             doc.save().unwrap();
 

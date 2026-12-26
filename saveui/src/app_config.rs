@@ -467,7 +467,7 @@ pub fn save_settings(
     settings: &AppSettings,
 ) -> anyhow::Result<()> {
     if let Some(core) = core {
-        doc.set_core(core);
+        doc.set_core(core)?;
     }
     set_app_settings(doc, settings)?;
     doc.save()
@@ -485,7 +485,7 @@ pub fn set_steam_account(
         Some(id) => core.steam_ids.insert(game.to_string(), id),
         None => core.steam_ids.remove(game),
     };
-    doc.set_core(&core);
+    doc.set_core(&core)?;
     doc.save()
 }
 

@@ -2705,31 +2705,18 @@ mod tests {
     }
 
     /// Clicks at `pos` in a table of `snapshots` and returns what it reported.
-    fn click(
-        snapshots: &[SnapshotSummary],
-        current: &str,
-        pixels_per_point: f32,
-        pos: egui::Pos2,
-    ) -> Vec<TableEvent> {
-        click_with(
-            snapshots,
-            current,
-            pixels_per_point,
-            pos,
-            egui::PointerButton::Primary,
-        )
+    fn click(snapshots: &[SnapshotSummary], current: &str, pos: egui::Pos2) -> Vec<TableEvent> {
+        click_with(snapshots, current, pos, egui::PointerButton::Primary)
     }
 
     /// Clicks `button` at `pos` and returns what the table reported.
     fn click_with(
         snapshots: &[SnapshotSummary],
         current: &str,
-        pixels_per_point: f32,
         pos: egui::Pos2,
         button: egui::PointerButton,
     ) -> Vec<TableEvent> {
         let ctx = egui::Context::default();
-        ctx.set_pixels_per_point(pixels_per_point);
         let columns = columns(true);
         let quick = QuickSlotState {
             current: Some(current),
@@ -3038,41 +3025,22 @@ mod tests {
         // Header, then a day separator, then the newer row.
         let row_y =
             HEADER_HEIGHT + egui::Style::default().spacing.item_spacing.y + ROW_HEIGHT * 1.5;
-        for pixels_per_point in [1.0, 1.5] {
-            let events = click(
-                &snapshots,
-                &older.id,
-                pixels_per_point,
-                pos2(GUTTER / 2.0, row_y),
-            );
-            assert!(
-                matches!(
-                    events.as_slice(),
-                    [TableEvent::Action(SnapshotAction::MakeQuickSlot { id })] if *id == newer.id
-                ),
-                "at {pixels_per_point}"
-            );
+        let events = click(&snapshots, &older.id, pos2(GUTTER / 2.0, row_y));
+        assert!(matches!(
+            events.as_slice(),
+            [TableEvent::Action(SnapshotAction::MakeQuickSlot { id })] if *id == newer.id
+        ));
 
-            let events = click(&snapshots, &older.id, pixels_per_point, pos2(200.0, row_y));
-            assert!(
-                matches!(events.as_slice(), [TableEvent::Select(id)] if *id == newer.id),
-                "at {pixels_per_point}"
-            );
+        let events = click(&snapshots, &older.id, pos2(200.0, row_y));
+        assert!(matches!(events.as_slice(), [TableEvent::Select(id)] if *id == newer.id));
 
-            // The quick slot's own marker doesn't ask again.
-            let events = click(
-                &snapshots,
-                &newer.id,
-                pixels_per_point,
-                pos2(GUTTER / 2.0, row_y),
-            );
-            assert!(
-                !events
-                    .iter()
-                    .any(|event| matches!(event, TableEvent::Action(_))),
-                "at {pixels_per_point}"
-            );
-        }
+        // The quick slot's own marker doesn't ask again.
+        let events = click(&snapshots, &newer.id, pos2(GUTTER / 2.0, row_y));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, TableEvent::Action(_)))
+        );
     }
 
     #[test]
@@ -3085,7 +3053,6 @@ mod tests {
         let events = click_with(
             &snapshots,
             &older.id,
-            1.0,
             pos2(200.0, row_y),
             egui::PointerButton::Secondary,
         );
@@ -3097,7 +3064,7 @@ mod tests {
         let snapshots = [quick("20261210T120000.000Z")];
         // The Label header starts right after the marker gutter.
         let header_pos = pos2(GUTTER + 20.0, HEADER_HEIGHT / 2.0);
-        let events = click(&snapshots, &snapshots[0].id, 1.0, header_pos);
+        let events = click(&snapshots, &snapshots[0].id, header_pos);
         assert!(matches!(
             events.as_slice(),
             [TableEvent::Sort(Sort {

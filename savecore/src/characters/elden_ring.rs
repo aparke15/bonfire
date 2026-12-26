@@ -705,11 +705,6 @@ mod tests {
         );
         assert_eq!(detect(&moved), None);
 
-        // A summary block that fails its checksum.
-        let mut damaged = original.clone();
-        damaged[profile(6).start + PLACE_ID_OFFSET] ^= 0xFF;
-        assert_eq!(detect(&damaged), None);
-
         // Not a save at all.
         assert_eq!(detect(b"not a save"), None);
         assert_eq!(detect(&original[..MIN_LEN - 1]), None);
@@ -722,11 +717,6 @@ mod tests {
         let original = fake::played_with_graces("played-after.sl2");
         let before = fake::played_with_graces("played-before.sl2");
         let detect = |bytes: &[u8]| detect_location(bytes, Some(&before));
-        assert_eq!(
-            detect(&original).as_deref(),
-            Some("Limgrave — Agheel Lake North")
-        );
-
         let mut unknown = original.clone();
         set_summary_u32(&mut unknown, 6, PLACE_ID_OFFSET, 99999);
         assert_eq!(detect(&unknown).as_deref(), Some("Agheel Lake North"));

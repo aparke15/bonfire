@@ -1,7 +1,7 @@
 //! The snapshot table: one row per snapshot, in columns, with the quick slot
 //! marker in a gutter on the left and day separators between days.
 //!
-//! The pieces later changes build on:
+//! The parts:
 //! - [`Row`] and [`rows`]: the row model, sorted by a [`Sort`]. The window
 //!   keeps its rows in a [`RowCache`], which filters and sorts them only
 //!   when the snapshots, the filters or the sort change.

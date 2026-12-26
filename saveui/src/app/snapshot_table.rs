@@ -18,7 +18,7 @@
 
 use super::{
     FolderView, KindFilter,
-    format::{kind_name, kind_title, trimmed, when as absolute_when},
+    format::{counted, kind_name, kind_title, trimmed, when as absolute_when},
     selection::InlineRename,
     snapshot_list::SnapshotList,
     snapshot_menu::{self, MenuContext, MenuTarget, is_complete, move_menu, snapshot_menu},
@@ -1848,12 +1848,7 @@ fn row_description(row: &Row, when: &str) -> String {
     }
     parts.push(when.to_owned());
     if snapshot.attempts > 0 {
-        let unit = if snapshot.attempts == 1 {
-            "attempt"
-        } else {
-            "attempts"
-        };
-        parts.push(format!("{} {unit}", snapshot.attempts));
+        parts.push(counted(snapshot.attempts as usize, "attempt"));
     }
     match row.marker {
         Marker::QuickSlot => parts.push("quick slot".to_owned()),

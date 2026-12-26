@@ -1,6 +1,8 @@
 //! The game and folder navigator.
 
-use super::{FolderView, GameTab, SaveUiApp, View, dialogs::Dialog, settings::CloseTarget};
+use super::{
+    FolderView, GameTab, SaveUiApp, View, dialogs::Dialog, format::counted, settings::CloseTarget,
+};
 use crate::{
     hub::{AutoStatus, KEYS_HIDDEN_HELP},
     icons::{self, Icon, IconButton, Tone},
@@ -241,9 +243,9 @@ impl SaveUiApp {
                 response.context_menu(|ui| self.folder_menu(ui, name));
             }
             FolderView::Location(name) => {
-                let unit = if count == 1 { "snapshot" } else { "snapshots" };
+                let count = counted(count, "snapshot");
                 let response = response
-                    .accessible_name(format!("Location {name}, {count} {unit}"))
+                    .accessible_name(format!("Location {name}, {count}"))
                     .on_hover_text(name);
                 response.context_menu(|ui| {
                     if ui.button("Rename…").clicked() {

@@ -3,7 +3,7 @@
 
 use super::{
     SaveUiApp,
-    format::{short_id, short_snapshot_name, snapshot_name},
+    format::{counted, short_id, short_snapshot_name, snapshot_name},
     settings::SettingsForm,
     snapshot_menu::WAIT,
 };
@@ -985,13 +985,8 @@ impl SaveUiApp {
                 self.apply_attempts_update(id, summary.attempts);
                 match pending {
                     Some(PendingAttemptsReset { is_undo: true, .. }) => {
-                        let unit = if summary.attempts == 1 {
-                            "attempt"
-                        } else {
-                            "attempts"
-                        };
-                        self.toasts
-                            .push_info(format!("Restored {} {unit}", summary.attempts));
+                        let attempts = counted(summary.attempts as usize, "attempt");
+                        self.toasts.push_info(format!("Restored {attempts}"));
                     }
                     Some(PendingAttemptsReset {
                         game,

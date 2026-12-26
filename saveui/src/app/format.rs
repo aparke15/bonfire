@@ -91,6 +91,12 @@ pub(super) fn kind_name(snapshot: &SnapshotSummary) -> &'static str {
     }
 }
 
+/// `count` of `noun`, as in "1 snapshot" or "3 snapshots".
+pub(super) fn counted(count: usize, noun: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {noun}{plural}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

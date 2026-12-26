@@ -2,7 +2,7 @@
 
 use super::{
     FolderView, SaveUiApp, View,
-    format::short_snapshot_name,
+    format::{counted, short_snapshot_name},
     toasts::{
         build_delete_toast, build_move_back_message, build_move_toast, build_rename_location_toast,
         build_set_location_toast,
@@ -102,6 +102,11 @@ impl Message {
     }
 }
 
+fn merge_hint(target: &str, count: usize) -> Message {
+    let count = counted(count, "snapshot");
+    Message::Hint(format!("Merges into \"{target}\" ({count})"))
+}
+
 #[derive(Debug)]
 struct Validation {
     button: String,
@@ -148,12 +153,8 @@ fn validate_name(draft: &str, from: Option<&str>, folders: &[FolderInfo]) -> Val
     if let Some(folder) = existing {
         let target = &folder.name;
         if from.is_some() {
-            let count = folder.snapshot_count;
-            let unit = if count == 1 { "snapshot" } else { "snapshots" };
             validation.button = "Merge".into();
-            validation.message = Some(Message::Hint(format!(
-                "Merges into \"{target}\" ({count} {unit})"
-            )));
+            validation.message = Some(merge_hint(target, folder.snapshot_count));
         } else {
             validation.button = format!("Open \"{target}\"");
             validation.message = Some(Message::Hint(format!("\"{target}\" already exists")));
@@ -238,13 +239,8 @@ fn validate_rename_location(draft: &str, from: &str, locations: &[LocationInfo])
     if let Some(existing) = locations.iter().find(|location| {
         locations::same_name(&location.name, &name) && !locations::same_name(&location.name, from)
     }) {
-        let count = existing.snapshot_count;
-        let unit = if count == 1 { "snapshot" } else { "snapshots" };
         validation.button = "Merge".into();
-        validation.message = Some(Message::Hint(format!(
-            "Merges into \"{}\" ({count} {unit})",
-            existing.name
-        )));
+        validation.message = Some(merge_hint(&existing.name, existing.snapshot_count));
     }
     validation.action = Some(DialogAction::Submit(Organize::RenameLocation {
         from: from.to_owned(),

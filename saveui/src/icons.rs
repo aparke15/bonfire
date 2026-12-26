@@ -83,34 +83,6 @@ impl Icon {
         Icon::Check,
         Icon::Close,
     ];
-
-    /// What the glyph shows, for debugging and the gallery. Not a label:
-    /// buttons say what they do.
-    pub fn name(self) -> &'static str {
-        match self {
-            Icon::Flame => "flame",
-            Icon::Bonfire => "bonfire",
-            Icon::Grace => "grace",
-            Icon::Idol => "idol",
-            Icon::Lantern => "lantern",
-            Icon::Checkpoint => "checkpoint",
-            Icon::Folder => "folder",
-            Icon::FolderPlus => "folder-plus",
-            Icon::Gear => "gear",
-            Icon::Refresh => "refresh",
-            Icon::Warning => "warning",
-            Icon::More => "more",
-            Icon::Search => "search",
-            Icon::Trash => "trash",
-            Icon::ChevronLeft => "chevron-left",
-            Icon::ChevronRight => "chevron-right",
-            Icon::ChevronUp => "chevron-up",
-            Icon::ChevronDown => "chevron-down",
-            Icon::Newest => "newest",
-            Icon::Check => "check",
-            Icon::Close => "close",
-        }
-    }
 }
 
 /// Which theme token a glyph is painted in.
@@ -596,19 +568,16 @@ mod tests {
                         .map(|clipped| clipped.shape.visual_bounding_rect())
                         .filter(|bounds| bounds.is_positive())
                         .reduce(|a, b| a.union(b));
-                    let painted =
-                        painted.unwrap_or_else(|| panic!("{} paints nothing", icon.name()));
+                    let painted = painted.unwrap_or_else(|| panic!("{icon:?} paints nothing"));
                     // Room for antialiasing and stroke joins.
                     assert!(
                         rect.expand(1.0).contains_rect(painted),
-                        "{} at {side} × {pixels_per_point}: {painted:?} is outside {rect:?}",
-                        icon.name()
+                        "{icon:?} at {side} × {pixels_per_point}: {painted:?} is outside {rect:?}"
                     );
                     assert!(
                         painted.width().max(painted.height()) >= side * 0.5
                             && painted.width().min(painted.height()) >= side * 0.15,
-                        "{} at {side} × {pixels_per_point} is too small: {painted:?}",
-                        icon.name()
+                        "{icon:?} at {side} × {pixels_per_point} is too small: {painted:?}"
                     );
                 }
             }

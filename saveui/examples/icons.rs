@@ -33,7 +33,7 @@ impl eframe::App for Gallery {
                 }
                 ui.separator();
                 for icon in Icon::ALL {
-                    ui.add(IconButton::new(icon, icon.name()));
+                    ui.add(IconButton::new(icon, format!("{icon:?}")));
                 }
             });
             ui.add(egui::Button::new((

@@ -86,10 +86,9 @@ impl Icon {
 }
 
 /// Which theme token a glyph is painted in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     /// Glyphs on controls.
-    #[default]
     Ink,
     /// Secondary glyphs.
     Dim,
@@ -635,6 +634,6 @@ mod tests {
         let tokens = Tokens::derive(&theme::built_in("ember").unwrap().colors);
         assert_eq!(Tone::Accent.color(&tokens), tokens.accent);
         assert_eq!(Tone::Warn.color(&tokens), tokens.warn);
-        assert_eq!(Tone::default().color(&tokens), tokens.ink);
+        assert_eq!(Tone::Ink.color(&tokens), tokens.ink);
     }
 }

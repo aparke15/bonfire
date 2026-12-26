@@ -10,6 +10,7 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 ### Fixed
 - A restore, quickload or character copy never deletes the safety snapshot it has just taken. With the clock behind the safety snapshots already kept (after a dead CMOS battery, for example), retention took the new one for the oldest and removed it, so the replaced save was lost. Retention also spares the snapshot being restored or copied from, so it is still there if writing the save fails.
 - Copying a character with both `ER0000.sl2` and Seamless Co-op's `ER0000.co2` in the live save (or Dark Souls III's pair) can no longer overwrite a character you didn't pick. **Into your save** listed the slots of the `.sl2` while the copy went to the `.co2`. It now always lists the file the copy writes to, and changing the file clears **Replace**. When the live save has no such file, **Copy character** is disabled instead of failing.
+- Changing the retention counts, the backup folder or a game's Steam account now reaches auto-backup at once. An auto-backup that was already running kept the settings it started with, so it could delete auto snapshots the new count keeps, write to the old folder, or never back up the account you picked.
 
 ## [0.1.0-beta.5] - 2026-12-22
 

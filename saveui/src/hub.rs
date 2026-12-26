@@ -9,6 +9,7 @@ use crate::{
 };
 use savecore::{
     Context, api,
+    config::Settings,
     types::{QuickRequest, RestorePlanWarning, RunningProcess},
     watch::{AutoBackup, AutoBackupEvent, AutoBackupOptions, AutoTrigger},
 };
@@ -70,8 +71,8 @@ pub enum HubCommand {
     Quick { action: QuickAction, at: Instant },
     /// From the window: acts on a specific game.
     QuickFor { action: QuickAction, game: String },
-    /// Settings changed on disk: rebuild the [`Context`], restart
-    /// auto-backup and re-read options.
+    /// Settings changed on disk: rebuild the [`Context`], re-read options
+    /// and restart each auto-backup they change.
     ReloadSettings,
     /// Stop auto-backup (finishing any write in progress) and exit.
     Shutdown,
@@ -401,6 +402,16 @@ impl Hub {
 struct RunningAuto {
     service: AutoBackup,
     events: Receiver<AutoBackupEvent>,
+    /// What it runs with; see [`auto_settings`].
+    settings: Settings,
+}
+
+/// The settings `game`'s auto-backup depends on: all of the core's, but the
+/// Steam accounts of other games.
+fn auto_settings(ctx: &Context, game: &str) -> Settings {
+    let mut settings = ctx.settings().clone();
+    settings.steam_ids.retain(|slug, _| slug == game);
+    settings
 }
 
 #[derive(Debug)]
@@ -683,9 +694,16 @@ impl Worker {
             }
         };
         for game in wanted {
-            if !self.autos.contains_key(&game) {
-                self.start_auto(&ctx, &game);
+            let running = self.autos.get(&game).map(|auto| &auto.settings);
+            if running == Some(&auto_settings(&ctx, &game)) {
+                continue;
             }
+            // A running service keeps the context it was started with.
+            self.drain_auto_events();
+            if let Some(auto) = self.autos.remove(&game) {
+                auto.service.stop();
+            }
+            self.start_auto(&ctx, &game);
         }
     }
 
@@ -693,8 +711,12 @@ impl Worker {
         match AutoBackup::start(ctx.clone(), game, AutoBackupOptions::default()) {
             Ok((service, events)) => {
                 self.failed_autos.remove(game);
-                self.autos
-                    .insert(game.to_string(), RunningAuto { service, events });
+                let auto = RunningAuto {
+                    service,
+                    events,
+                    settings: auto_settings(ctx, game),
+                };
+                self.autos.insert(game.to_string(), auto);
             }
             Err(error) => {
                 let message = format!("{error:#}");
@@ -1274,6 +1296,70 @@ mod tests {
                 "the same answer as a cloned context"
             );
             assert_eq!(setup.hub.configured_steam_id64("elden-ring"), None);
+        }
+
+        #[test]
+        fn changed_settings_reach_a_running_auto_backup() {
+            const ON: &str = "[app]\nauto_backup = [\"ds3\"]\n";
+            let setup = setup();
+            let fixture = &setup.fixture;
+            let other = "76561198000000042";
+            let other_dir = fixture.add_steam_account(other, b"other account");
+            let mut worker = Worker::new(setup.hub.clone());
+            // Saves `config`, then waits for the backup a started service
+            // takes of the save it watches.
+            let mut reload = |config: &str, save: &camino::Utf8Path| {
+                let contents = format!("{}{config}", save.parent().unwrap());
+                std::fs::write(save, contents).unwrap();
+                let changes = || setup.hub.state.lock().unwrap().snapshots_changed;
+                let before = changes();
+                fixture.write_config(&format!("{config}{ON}"));
+                worker.handle(HubCommand::ReloadSettings);
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while changes() == before {
+                    assert!(Instant::now() < deadline, "no auto-backup with {config}");
+                    thread::sleep(Duration::from_millis(10));
+                    worker.drain_auto_events();
+                }
+                let snapshots = api::game_snapshots(&setup.hub.context().unwrap(), "ds3");
+                snapshots.unwrap().snapshots
+            };
+
+            let account = format!(
+                "[steam_ids]\nds3 = \"{}\"\n",
+                savecore::test_support::STEAM_ID
+            );
+            let save = fixture.save_file();
+            reload(&format!("{account}[retention]\nauto = 1\n"), &save);
+            let kept = reload(&format!("{account}[retention]\nauto = 9\n"), &save);
+            assert_eq!(kept.len(), 2, "pruned with the old retention");
+
+            let folder = format!("[paths]\nbackup_root = '{}'\n", fixture.dir.join("new"));
+            assert_eq!(reload(&format!("{folder}{account}"), &save).len(), 1);
+
+            let account = format!("[steam_ids]\nds3 = \"{other}\"\n");
+            let kept = reload(
+                &format!("{folder}{account}"),
+                &other_dir.join("DS30001.sl2"),
+            );
+            assert_eq!(kept[0].steam_id64.as_deref(), Some(other));
+        }
+
+        #[test]
+        fn auto_backup_keeps_running_through_unrelated_changes() {
+            let settings = |config: &str| {
+                let fixture = Fixture::ds3();
+                fixture.write_config(config);
+                let mut settings = auto_settings(&fixture.ctx(), "ds3");
+                // These differ from fixture to fixture.
+                (settings.config_path, settings.manifests_path) = (None, None);
+                settings.backup_root = Default::default();
+                settings
+            };
+            let before = settings("[steam_ids]\nds3 = \"76561198000000042\"\n");
+            let unrelated = "[steam_ids]\nds3 = \"76561198000000042\"\n\
+                 elden-ring = \"76561198000000043\"\n[app]\nsounds = false\n";
+            assert_eq!(settings(unrelated), before);
         }
 
         #[test]

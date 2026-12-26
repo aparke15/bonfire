@@ -6,7 +6,7 @@ use savecore::{
     types::{
         ActivityWarning, AutoBackupResult, BackupRequest, CharactersRequest, CopyCharacterRequest,
         QuickRequest, QuickSelection, RestorePlanWarning, RestoreRequest, RestoreResult,
-        SnapshotFilter, SnapshotSummary,
+        SetLocationResult, SnapshotFilter, SnapshotSummary,
     },
     watch::{AutoBackup, AutoBackupEvent, AutoBackupOptions, AutoTrigger},
 };
@@ -457,10 +457,7 @@ fn run(cli: Cli) -> Result<()> {
             if json {
                 return print_json(&result);
             }
-            println!(
-                "quicksaved {}",
-                result.backup.snapshot_id.as_deref().unwrap_or("?")
-            );
+            println!("quicksaved {}", result.backup.display_id());
             print_pruned(&result.pruned);
         }
         Cmd::Quickload {
@@ -813,31 +810,10 @@ fn run(cli: Cli) -> Result<()> {
             location,
             snapshots,
         }) => {
-            let result = api::set_location(&ctx, &snapshots, Some(&location))?;
-            if json {
-                return print_json(&result);
-            }
-            match &result.location {
-                Some(location) => {
-                    for snapshot in &result.snapshots {
-                        println!("{}: location set to \"{location}\"", snapshot.id);
-                    }
-                }
-                None => {
-                    for snapshot in &result.snapshots {
-                        println!("{}: location cleared", snapshot.id);
-                    }
-                }
-            }
+            print_set_location(&api::set_location(&ctx, &snapshots, Some(&location))?, json)?;
         }
         Cmd::Location(LocationCmd::Clear { snapshots }) => {
-            let result = api::set_location(&ctx, &snapshots, None)?;
-            if json {
-                return print_json(&result);
-            }
-            for snapshot in &result.snapshots {
-                println!("{}: location cleared", snapshot.id);
-            }
+            print_set_location(&api::set_location(&ctx, &snapshots, None)?, json)?;
         }
         Cmd::Location(LocationCmd::Rename {
             game_slug,
@@ -979,6 +955,20 @@ fn print_restore(result: &RestoreResult) {
     print_activity(&plan.activity_warnings);
 }
 
+fn print_set_location(result: &SetLocationResult, json: bool) -> Result<()> {
+    if json {
+        return print_json(result);
+    }
+    let change = match &result.location {
+        Some(location) => format!("set to \"{location}\""),
+        None => "cleared".into(),
+    };
+    for snapshot in &result.snapshots {
+        println!("{}: location {change}", snapshot.id);
+    }
+    Ok(())
+}
+
 fn print_pruned(pruned: &[String]) {
     for id in pruned {
         println!("pruned {id}");
@@ -1052,10 +1042,9 @@ fn print_watch_event(event: &AutoBackupEvent) {
         AutoBackupEvent::GameExited => println!("[{time}] game exited"),
         AutoBackupEvent::Backup { trigger, result } => {
             match (&result.snapshot, &result.unchanged_since) {
-                (Some(backup), _) => println!(
-                    "[{time}] created {} ({trigger:?})",
-                    backup.snapshot_id.as_deref().unwrap_or("?")
-                ),
+                (Some(backup), _) => {
+                    println!("[{time}] created {} ({trigger:?})", backup.display_id())
+                }
                 (None, Some(id)) => println!("[{time}] unchanged since {id} ({trigger:?})"),
                 (None, None) => {}
             }
@@ -1177,16 +1166,6 @@ fn print_activity(warnings: &[ActivityWarning]) {
     }
 }
 
-#[derive(Serialize)]
-struct JsonError {
-    error: JsonErrorBody,
-}
-
-#[derive(Serialize)]
-struct JsonErrorBody {
-    message: String,
-}
-
 fn print_json<T: Serialize>(value: &T) -> Result<()> {
     serde_json::to_writer_pretty(io::stdout().lock(), value)?;
     println!();
@@ -1194,11 +1173,7 @@ fn print_json<T: Serialize>(value: &T) -> Result<()> {
 }
 
 fn print_json_error(error: &anyhow::Error) {
-    let output = JsonError {
-        error: JsonErrorBody {
-            message: format!("{error:#}"),
-        },
-    };
+    let output = serde_json::json!({ "error": { "message": format!("{error:#}") } });
     if serde_json::to_writer_pretty(io::stderr().lock(), &output).is_ok() {
         eprintln!();
     }

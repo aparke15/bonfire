@@ -1,15 +1,11 @@
+use camino::Utf8PathBuf;
+use savecore::test_support::{self, STEAM_ID_HEX};
 use serde_json::Value;
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Output},
 };
-
-/// Dark Souls III names account folders with the SteamID64 in hex
-/// (76561198000000000 here).
-const STEAM_ID_DIR: &str = "01100001025e4c00";
-const PROTON_DS3_SAVES: &str =
-    "steam/steamapps/compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII";
 
 #[test]
 fn detect_json_outputs_typed_result() {
@@ -17,7 +13,7 @@ fn detect_json_outputs_typed_result() {
     let json = fixture.json(&["detect"]);
 
     assert_eq!(json["games"][0]["slug"], "ds3");
-    assert!(json["games"][0]["save_candidates"].is_array());
+    assert_eq!(json["games"][0]["save_candidates"][0]["exists"], true);
 }
 
 #[test]
@@ -29,13 +25,13 @@ fn backup_defaults_to_the_platform_data_dir() {
     assert!(dir.starts_with(fixture.backup_root()), "{}", dir.display());
     assert_eq!(json["metadata"]["label"], "before boss");
     assert_eq!(json["metadata"]["format_version"], 1);
-    assert!(!fixture.root.path().join("work/backups").exists());
+    assert!(!fixture.host.dir.join("work/backups").exists());
 
     // A relative --backup-root is taken from the working directory.
     let json = fixture.json(&["--backup-root", "here", "backup", "ds3"]);
     let dir = PathBuf::from(json["snapshot_dir"].as_str().unwrap());
     assert!(
-        dir.starts_with(fixture.root.path().join("work/here")),
+        dir.starts_with(fixture.host.dir.join("work/here")),
         "{}",
         dir.display()
     );
@@ -50,7 +46,7 @@ fn backup_plan_and_restore_with_dry_runs() {
         dry["source_save_path"]
             .as_str()
             .unwrap()
-            .ends_with(STEAM_ID_DIR)
+            .ends_with(STEAM_ID_HEX)
     );
     assert_eq!(dry["files"][0]["path"], "DS30000.sl2");
     assert!(dry["metadata"].is_null());
@@ -65,7 +61,7 @@ fn backup_plan_and_restore_with_dry_runs() {
         plan["restore_destination_path"]
             .as_str()
             .unwrap()
-            .ends_with(STEAM_ID_DIR)
+            .ends_with(STEAM_ID_HEX)
     );
     assert_eq!(plan["files_to_restore"][0]["action"], "overwrite");
 
@@ -85,7 +81,7 @@ fn list_and_show_snapshot_json() {
     let snapshot = fixture.create_snapshot();
     let json = fixture.json(&["list-snapshots"]);
 
-    assert_eq!(json["backup_root"], fixture.backup_root().to_str().unwrap());
+    assert_eq!(json["backup_root"], fixture.backup_root().as_str());
     assert_eq!(json["snapshots"][0]["id"], snapshot.as_str());
     assert_eq!(json["snapshots"][0]["kind"], "manual");
 
@@ -100,23 +96,19 @@ fn show_config_json_outputs_effective_settings() {
     let json = fixture.json(&["show-config"]);
 
     assert_eq!(json["config_loaded"], false);
-    assert_eq!(json["backup_root"], fixture.backup_root().to_str().unwrap());
-    assert_eq!(json["config_path"], fixture.config_path().to_str().unwrap());
+    assert_eq!(json["backup_root"], fixture.backup_root().as_str());
+    assert_eq!(json["config_path"], fixture.config_path().as_str());
     assert_eq!(json["manifests_loaded"], false);
     assert_eq!(
         json["manifests_path"],
-        fixture
-            .config_path()
-            .with_file_name("games.json")
-            .to_str()
-            .unwrap()
+        fixture.config_path().with_file_name("games.json").as_str()
     );
 }
 
 #[test]
 fn manifest_override_next_to_the_config_adds_games() {
     let fixture = Fixture::new();
-    let config_dir = fixture.root.path().join("xdg-config/soft-souls");
+    let config_dir = fixture.host.dir.join("xdg-config/soft-souls");
     fs::create_dir_all(&config_dir).unwrap();
     fs::write(
         config_dir.join("games.json"),
@@ -138,15 +130,15 @@ fn manifest_override_next_to_the_config_adds_games() {
 #[test]
 fn config_flag_is_honored() {
     let fixture = Fixture::new();
-    let config = fixture.root.path().join("custom.toml");
+    let config = fixture.host.dir.join("custom.toml");
     fs::write(&config, "[paths]\nbackup_root = \"custom-backups\"\n").unwrap();
 
-    let json = fixture.json(&["--config", config.to_str().unwrap(), "show-config"]);
+    let json = fixture.json(&["--config", config.as_str(), "show-config"]);
 
     assert_eq!(json["config_loaded"], true);
     assert_eq!(
         json["backup_root"],
-        fixture.root.path().join("custom-backups").to_str().unwrap()
+        fixture.host.dir.join("custom-backups").as_str()
     );
 }
 
@@ -223,7 +215,7 @@ fn quick_reports_a_corrupt_quick_slot_alongside_the_quicksaves() {
 fn quick_selection_flags_are_exclusive() {
     let fixture = Fixture::new();
     let output = fixture.run(&["quick", "ds3", "--older", "--newer"]);
-    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("cannot be used with"));
 }
 
 #[test]
@@ -244,7 +236,7 @@ fn label_sets_and_clears() {
 #[test]
 fn prune_applies_configured_retention() {
     let fixture = Fixture::new();
-    let config_dir = fixture.root.path().join("xdg-config/soft-souls");
+    let config_dir = fixture.host.dir.join("xdg-config/soft-souls");
     fs::create_dir_all(&config_dir).unwrap();
     fs::write(config_dir.join("config.toml"), "[retention]\nquick = 0\n").unwrap();
     let manual = fixture.create_snapshot();
@@ -387,29 +379,14 @@ fn folders_delete_and_trash_round_trip() {
     let trash = fixture.json(&["trash", "list"]);
     assert_eq!(trash["entries"][0]["summary"]["id"], id.as_str());
 
-    // Without --yes nothing is deleted.
-    let dry = fixture.json(&["trash", "empty"]);
-    assert_eq!(dry["would_delete"][0], id.as_str());
     fixture.json(&["trash", "restore", &id]);
     assert_eq!(
         fixture.json(&["list-snapshots"])["snapshots"][0]["id"],
         id.as_str()
     );
-
-    fixture.json(&["delete", &id]);
-    let emptied = fixture.json(&["trash", "empty", "ds3", "--yes"]);
-    assert_eq!(emptied["deleted"][0], id.as_str());
-    assert!(
-        fixture.json(&["trash", "list"])["entries"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
 }
 
-// The next tests pin the exact bytes of output whose shape the CLI owns
-// (not a serialized api type), so moving the rules behind the api can't
-// change it.
+// The next two tests pin exact bytes that scripts may depend on.
 
 #[test]
 fn trash_empty_json_is_byte_for_byte_stable() {
@@ -557,55 +534,31 @@ fn locations_cli_round_trip_json_and_human_output() {
 }
 
 struct Fixture {
-    root: tempfile::TempDir,
+    host: test_support::Fixture,
 }
 
 impl Fixture {
     fn new() -> Self {
-        let root = tempfile::Builder::new()
-            .prefix("savectl-test-")
-            .tempdir()
-            .unwrap();
-        for dir in [
-            "work",
-            "home",
-            "xdg-config",
-            "xdg-data",
-            "appdata",
-            "localappdata",
-        ] {
-            fs::create_dir_all(root.path().join(dir)).unwrap();
-        }
-        let fixture = Self { root };
-        write_fake_ds3_steam_root(&fixture.root.path().join("steam"));
-        let save_dir = fixture.save_file().parent().unwrap().to_path_buf();
-        fs::create_dir_all(&save_dir).unwrap();
-        fs::write(fixture.save_file(), b"fake save").unwrap();
-        fixture
+        let host = test_support::Fixture::ds3();
+        fs::create_dir(host.dir.join("work")).unwrap();
+        Self { host }
     }
 
     /// The default config path: `$XDG_CONFIG_HOME/soft-souls/config.toml`.
-    fn config_path(&self) -> PathBuf {
-        self.root.path().join("xdg-config/soft-souls/config.toml")
+    fn config_path(&self) -> Utf8PathBuf {
+        self.host.dir.join("xdg-config/soft-souls/config.toml")
     }
 
-    fn backup_root(&self) -> PathBuf {
-        self.root.path().join("xdg-data/soft-souls/backups")
+    fn backup_root(&self) -> Utf8PathBuf {
+        self.host.dir.join("xdg-data/soft-souls/backups")
     }
 
-    /// Where the DS3 manifest looks on this platform: the Proton prefix on
-    /// Linux, `%APPDATA%` (pointed into the fixture by `run`) on Windows.
-    fn save_file(&self) -> PathBuf {
-        let saves = if cfg!(windows) {
-            self.root.path().join("appdata/DarkSoulsIII")
-        } else {
-            self.root.path().join(PROTON_DS3_SAVES)
-        };
-        saves.join(STEAM_ID_DIR).join("DS30000.sl2")
+    fn save_file(&self) -> Utf8PathBuf {
+        self.host.save_file()
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let root = self.root.path();
+        let root = &self.host.dir;
         let mut command = Command::new(env!("CARGO_BIN_EXE_savectl"));
         // `directories` only follows XDG_* on Linux; Windows uses Known
         // Folders, which no environment variable redirects. Pin the config
@@ -621,12 +574,12 @@ impl Fixture {
         command
             .args(args)
             .current_dir(root.join("work"))
-            .env("soft_souls_steam_root", root.join("steam"))
+            .env("soft_souls_steam_root", &self.host.steam_root)
             .env("XDG_CONFIG_HOME", root.join("xdg-config"))
             .env("XDG_DATA_HOME", root.join("xdg-data"))
             .env("HOME", root.join("home"))
-            .env("APPDATA", root.join("appdata"))
-            .env("LOCALAPPDATA", root.join("localappdata"))
+            .env("APPDATA", root.join("home/AppData/Roaming"))
+            .env("LOCALAPPDATA", root.join("home/AppData/Local"))
             .env("USERPROFILE", root.join("home"));
         command
     }
@@ -664,19 +617,4 @@ impl Fixture {
             .unwrap()
             .to_string()
     }
-}
-
-fn write_fake_ds3_steam_root(root: &Path) {
-    let steamapps = root.join("steamapps");
-    fs::create_dir_all(&steamapps).unwrap();
-    fs::write(
-        steamapps.join("libraryfolders.vdf"),
-        "\"libraryfolders\"\n{\n}\n",
-    )
-    .unwrap();
-    fs::write(
-        steamapps.join("appmanifest_374320.acf"),
-        "\"AppState\"\n{\n  \"appid\" \"374320\"\n  \"name\" \"DARK SOULS III\"\n  \"installdir\" \"DARK SOULS III\"\n}\n",
-    )
-    .unwrap();
 }

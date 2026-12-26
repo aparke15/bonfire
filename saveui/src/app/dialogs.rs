@@ -885,7 +885,6 @@ impl SaveUiApp {
                 message
             }
             Ok(Organized::LocationSet {
-                ids,
                 changes,
                 previous,
                 message,
@@ -907,7 +906,7 @@ impl SaveUiApp {
                     }
                 }
                 if previous.is_empty() {
-                    self.toasts.push_info(match ids.len() {
+                    self.toasts.push_info(match changes.len() {
                         1 => "Restored the location".to_owned(),
                         n => format!("Restored the locations of {n} snapshots"),
                     });

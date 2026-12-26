@@ -200,7 +200,6 @@ pub enum Organized {
     },
     Snapshot(String),
     LocationSet {
-        ids: Vec<String>,
         /// What was asked for: `(snapshot_id, location)`.
         changes: Vec<(String, Option<String>)>,
         /// `(snapshot_id, location before)`; empty for an Undo.
@@ -632,23 +631,21 @@ fn organize(ctx: &Context, game: &str, action: &Organize) -> anyhow::Result<Orga
             for (location, ids) in &groups {
                 api::set_location(ctx, ids.as_slice(), location.as_deref())?;
             }
-            let ids: Vec<String> = changes.iter().map(|(id, _)| id.clone()).collect();
-            let message = match (ids.as_slice(), groups.as_slice()) {
-                ([id], [(Some(location), _)]) => {
+            let message = match (changes.as_slice(), groups.as_slice()) {
+                ([(id, _)], [(Some(location), _)]) => {
                     format!("Set the location of {id} to \"{location}\"")
                 }
-                ([id], _) => format!("Cleared the location of {id}"),
-                (ids, [(Some(location), _)]) => {
+                ([(id, _)], _) => format!("Cleared the location of {id}"),
+                (_, [(Some(location), _)]) => {
                     format!(
                         "Set the location of {} snapshots to \"{location}\"",
-                        ids.len()
+                        changes.len()
                     )
                 }
-                (ids, [(None, _)]) => format!("Cleared the location of {} snapshots", ids.len()),
-                (ids, _) => format!("Restored the locations of {} snapshots", ids.len()),
+                (_, [(None, _)]) => format!("Cleared the location of {} snapshots", changes.len()),
+                _ => format!("Restored the locations of {} snapshots", changes.len()),
             };
             Organized::LocationSet {
-                ids,
                 changes: changes.clone(),
                 previous: previous.clone(),
                 message,
@@ -1019,7 +1016,6 @@ mod tests {
             .writes()
         );
         let Organized::LocationSet {
-            ids,
             previous: kept,
             message,
             ..
@@ -1027,7 +1023,6 @@ mod tests {
         else {
             panic!("expected LocationSet");
         };
-        assert_eq!(ids, [a.clone(), b.clone()]);
         assert_eq!(kept, previous);
         assert_eq!(message, "Set the location of 2 snapshots to \"Irithyll\"");
         assert_eq!(location_of(&ctx, &a).as_deref(), Some("Irithyll"));

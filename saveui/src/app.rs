@@ -295,12 +295,6 @@ impl SaveUiApp {
         self.deps.hub.settings.lock().unwrap().clone()
     }
 
-    /// The Steam account `[steam_ids]` picks for `game`, as the hub's
-    /// context read it. Asked every frame, so it doesn't clone the context.
-    fn steam_id_for(&self, game: &str) -> Option<String> {
-        self.deps.hub.configured_steam_id64(game)
-    }
-
     /// Picks (or, with `None`, clears) the Steam account for `game` in the
     /// core config, then has the hub reload its context, which the picker
     /// and every request read.

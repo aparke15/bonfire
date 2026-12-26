@@ -29,7 +29,7 @@ impl SaveUiApp {
             return;
         };
         let settings = self.settings();
-        let chosen = self.steam_id_for(&game.slug);
+        let chosen = self.deps.hub.configured_steam_id64(&game.slug);
         let save_dir = game
             .save_candidates
             .iter()

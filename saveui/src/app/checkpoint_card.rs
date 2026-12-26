@@ -866,7 +866,7 @@ fn draw_quicksave_button(
         tokens,
     )
     .on_hover_text(hover)
-    .on_disabled_hover_text("Wait for the current operation to finish.");
+    .on_disabled_hover_text(super::snapshot_menu::WAIT);
     if response.clicked() {
         *action = Some(CardAction::Quicksave);
     }
@@ -891,7 +891,7 @@ fn draw_quickload_button(
     let disabled_hover = if !matches!(model.state, CardState::Ready(_)) {
         "No quick slot to restore yet."
     } else {
-        "Wait for the current operation to finish."
+        super::snapshot_menu::WAIT
     };
     let response = action_button(
         ui,

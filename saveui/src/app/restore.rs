@@ -86,7 +86,7 @@ impl RestoreDialog {
         true
     }
 
-    /// `busy`: some job is running, so Restore waits, as it always has.
+    /// `busy`: some job is running, so Restore waits.
     fn show(&mut self, ctx: &egui::Context, busy: bool) -> Option<RestoreResponse> {
         let colors = theme::tokens(ctx);
         let modal = egui::Modal::new(egui::Id::unique("restore_dialog")).show(ctx, |ui| {
@@ -340,7 +340,7 @@ impl SaveUiApp {
             Err(error) => {
                 let error = format!("restore failed: {error}");
                 if mine && let Some(dialog) = &mut self.restore {
-                    // As before, the plan is gone: it may no longer hold.
+                    // The plan may no longer hold: reopen to plan again.
                     dialog.restoring = false;
                     dialog.plan = None;
                     dialog.confirmed = false;

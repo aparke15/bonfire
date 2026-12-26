@@ -98,11 +98,14 @@ pub fn run() -> anyhow::Result<()> {
     let (window_sender, window_commands) = mpsc::channel();
     let shared = Shared::default();
 
-    let _instance = match instance::runtime_dir() {
+    // Built once, for the instance lock and the settings here and then as the
+    // hub's first context.
+    let environment = savecore::Environment::from_process();
+    let _instance = match &environment.data_dir {
         Some(dir) => {
             let sender = window_sender.clone();
             let wake = shared.clone();
-            match instance::acquire(&dir, elevation::app_is_admin(), move |request| {
+            match instance::acquire(dir, elevation::app_is_admin(), move |request| {
                 let command = match request {
                     instance::Request::Show => WindowCommand::Show,
                     instance::Request::Quit => {
@@ -121,8 +124,6 @@ pub fn run() -> anyhow::Result<()> {
         None => None,
     };
 
-    // Built once, for the settings here and then as the hub's first context.
-    let environment = savecore::Environment::from_process();
     let context = Context::load_with(SettingsOverrides::default(), &environment);
     let config_path = context
         .as_ref()

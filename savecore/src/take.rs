@@ -133,7 +133,13 @@ pub(crate) fn resolve_source(
     steam_id64: Option<&str>,
 ) -> anyhow::Result<(ResolvedSaveCandidate, Vec<ResolvedSaveCandidate>)> {
     let manifest = game.manifest;
-    ensure_installed(game)?;
+    if !game.installed() {
+        bail!(
+            "'{}' (Steam app {}) is not installed in any detected Steam library",
+            manifest.name,
+            manifest.steam_appid().unwrap_or_default()
+        );
+    }
     let candidates =
         resolve::resolve_save_candidates(manifest, game.steam_app, steam_id64, ctx.environment())?;
     let Some(selected) = resolve::select_best_candidate(&candidates) else {
@@ -152,17 +158,6 @@ pub(crate) fn resolve_source(
         );
     };
     Ok((selected.clone(), candidates))
-}
-
-fn ensure_installed(game: &Game<'_>) -> anyhow::Result<()> {
-    if !game.installed() {
-        bail!(
-            "'{}' (Steam app {}) is not installed in any detected Steam library",
-            game.manifest.name,
-            game.manifest.steam_appid().unwrap_or_default()
-        );
-    }
-    Ok(())
 }
 
 impl SaveReading<'_> {

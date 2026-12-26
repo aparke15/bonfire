@@ -140,7 +140,6 @@ impl Environment {
 pub struct SettingsOverrides {
     pub config_path: Option<Utf8PathBuf>,
     pub backup_root: Option<Utf8PathBuf>,
-    pub steam_root: Option<Utf8PathBuf>,
 }
 
 /// Fully resolved settings. All paths are absolute when the environment
@@ -542,16 +541,14 @@ pub fn resolve_settings(
         .or_else(|| paths.and_then(|paths| from_config(&paths.backup_root)))
         .or_else(|| env.data_dir.as_ref().map(|dir| dir.join(BACKUPS_DIR_NAME)))
         .context("no backup root: set paths.backup_root in the config file")?;
-    let steam_root_override = overrides
+    let steam_root_override = env
         .steam_root
-        .map(|path| absolutize(&path, env.current_dir.as_deref()))
-        .or_else(|| {
-            env.steam_root.as_deref().map(|root| {
-                absolutize(
-                    Utf8Path::new(&env.expand_tilde(root)),
-                    env.current_dir.as_deref(),
-                )
-            })
+        .as_deref()
+        .map(|root| {
+            absolutize(
+                Utf8Path::new(&env.expand_tilde(root)),
+                env.current_dir.as_deref(),
+            )
         })
         .or_else(|| paths.and_then(|paths| from_config(&paths.steam_root_override)));
     let manifests_path = match paths.and_then(|paths| from_config(&paths.manifests)) {
@@ -657,7 +654,7 @@ mod tests {
     }
 
     #[test]
-    fn env_steam_root_beats_config_and_overrides_beat_both() {
+    fn env_steam_root_and_overrides_beat_config() {
         let temp = crate::test_support::temp_dir();
         write_config(
             &temp,
@@ -673,13 +670,11 @@ mod tests {
             SettingsOverrides {
                 config_path: None,
                 backup_root: Some("rel-backups".into()),
-                steam_root: Some(temp.join("s/flag")),
             },
             &env,
         )
         .unwrap();
         assert_eq!(settings.backup_root, temp.join("cwd/rel-backups"));
-        assert_eq!(settings.steam_root_override, Some(temp.join("s/flag")));
     }
 
     #[test]

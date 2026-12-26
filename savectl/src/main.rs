@@ -320,7 +320,6 @@ fn run(cli: Cli) -> Result<()> {
     let ctx = Context::load(SettingsOverrides {
         config_path: cli.config,
         backup_root: cli.backup_root,
-        steam_root: None,
     })?;
     let json = cli.json;
 

@@ -213,7 +213,7 @@ impl SaveUiApp {
         let Some(snapshot) = self
             .selected_snapshot
             .as_deref()
-            .and_then(|id| self.snapshots.iter().find(|snapshot| snapshot.id == id))
+            .and_then(|id| self.snapshots.by_id(id))
             .cloned()
         else {
             return;
@@ -278,8 +278,7 @@ impl SaveUiApp {
         }
         let saved = self
             .snapshots
-            .iter()
-            .find(|snapshot| snapshot.id == id)
+            .by_id(&id)
             .and_then(|snapshot| snapshot.label.as_deref());
         self.rename = Some(InlineRename::new(
             game,

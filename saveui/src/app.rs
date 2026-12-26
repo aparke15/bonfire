@@ -396,7 +396,7 @@ impl SaveUiApp {
     /// filter currently hides it.
     pub(super) fn reveal_snapshot(&mut self, id: String) {
         self.tab = GameTab::Snapshots;
-        if let Some(snapshot) = self.snapshots.iter().find(|s| s.id == id).cloned() {
+        if let Some(snapshot) = self.snapshots.by_id(&id).cloned() {
             if !self.folder_view.shows(&snapshot) {
                 self.folder_view = FolderView::All;
             }

@@ -98,8 +98,7 @@ impl SaveUiApp {
     fn selected_summary(&self) -> Option<SnapshotSummary> {
         let id = self.selected_snapshot.as_deref()?;
         self.snapshots
-            .iter()
-            .find(|snapshot| snapshot.id == id)
+            .by_id(id)
             .or_else(|| {
                 self.details
                     .as_ref()

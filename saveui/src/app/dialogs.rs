@@ -725,7 +725,7 @@ impl SaveUiApp {
     pub(super) fn open_set_location(&mut self, ids: Vec<String>) {
         let selected: Vec<&SnapshotSummary> = ids
             .iter()
-            .filter_map(|id| self.snapshots.iter().find(|snapshot| &snapshot.id == id))
+            .filter_map(|id| self.snapshots.by_id(id))
             .collect();
         if selected.is_empty() {
             return;

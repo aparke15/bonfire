@@ -289,19 +289,15 @@ impl SaveUiApp {
                 let visible = self.view == View::Game
                     && self.tab == GameTab::Snapshots
                     && !self.modal_open()
-                    && self
-                        .snapshots
-                        .iter()
-                        .find(|snapshot| snapshot.id == id)
-                        .is_some_and(|snapshot| {
-                            visible_in_table(
-                                snapshot,
-                                &self.folder_view,
-                                self.filter,
-                                &self.text_filter,
-                                chrono::Local::now().naive_local(),
-                            )
-                        });
+                    && self.snapshots.by_id(&id).is_some_and(|snapshot| {
+                        visible_in_table(
+                            snapshot,
+                            &self.folder_view,
+                            self.filter,
+                            &self.text_filter,
+                            chrono::Local::now().naive_local(),
+                        )
+                    });
                 if visible {
                     self.reveal_snapshot(id);
                     self.toasts.push_info("Snapshot created");

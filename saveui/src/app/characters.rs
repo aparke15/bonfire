@@ -167,8 +167,7 @@ impl SaveUiApp {
             None => LIVE_SOURCE.to_string(),
             Some(id) => self
                 .snapshots
-                .iter()
-                .find(|snapshot| &snapshot.id == id)
+                .by_id(id)
                 .map_or_else(|| id.clone(), snapshot_name),
         };
         let mut from = self.characters.from;

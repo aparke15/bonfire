@@ -787,14 +787,13 @@ impl SaveUiApp {
     pub(super) fn remember_move(&mut self, id: &str) {
         let old_folder = self
             .snapshots
-            .iter()
-            .find(|snapshot| snapshot.id == id)
+            .by_id(id)
             .and_then(|snapshot| snapshot.folder.clone());
         self.toasts.remember_move(id, old_folder);
     }
 
     pub(super) fn remember_rename(&mut self, game: &str, id: &str) {
-        let snapshot = self.snapshots.iter().find(|snapshot| snapshot.id == id);
+        let snapshot = self.snapshots.by_id(id);
         let old_label = snapshot.and_then(|snapshot| snapshot.label.clone());
         let kind = snapshot.and_then(|snapshot| snapshot.kind);
         self.toasts.remember_rename(game, id, old_label, kind);
@@ -803,8 +802,7 @@ impl SaveUiApp {
     pub(super) fn remember_reset_attempts(&mut self, game: &str, id: &str) {
         let old_attempts = self
             .snapshots
-            .iter()
-            .find(|snapshot| snapshot.id == id)
+            .by_id(id)
             .map(|snapshot| snapshot.attempts)
             .or_else(|| {
                 self.quick

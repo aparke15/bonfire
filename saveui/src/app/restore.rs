@@ -237,8 +237,7 @@ impl SaveUiApp {
         self.select_snapshot(Some(id.clone()));
         let name = self
             .snapshots
-            .iter()
-            .find(|snapshot| snapshot.id == id)
+            .by_id(&id)
             .map_or_else(|| id.clone(), snapshot_name);
         let key = PlanKey {
             game: game.to_owned(),

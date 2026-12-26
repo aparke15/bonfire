@@ -78,6 +78,10 @@ impl SnapshotList {
         self.generation
     }
 
+    pub fn by_id(&self, id: &str) -> Option<&SnapshotSummary> {
+        self.snapshots.iter().find(|snapshot| snapshot.id == id)
+    }
+
     /// Every snapshot, to change some of them. Counts as a change whether or
     /// not anything is changed.
     pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, SnapshotSummary> {

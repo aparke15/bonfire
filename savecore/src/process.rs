@@ -15,10 +15,10 @@ pub struct ProcessInfo {
     pub pid: u32,
     /// Basename of the executable image.
     pub exe_name: Option<String>,
-    /// Linux `comm` (at most 15 bytes).
+    /// Linux `comm` (at most 15 bytes), or the image name on Windows.
     pub comm: Option<String>,
-    /// Full path of the game: the executable image on Windows, `argv[0]` on
-    /// Linux (a Windows path under Proton).
+    /// Full path of the game: `argv[0]` on Linux (a Windows path under
+    /// Proton). `None` on Windows, where [`Self::matches`] reads it if needed.
     pub path: Option<String>,
 }
 
@@ -46,24 +46,29 @@ impl ProcessInfo {
     /// compared folder by folder (either slash, any case). Without a known
     /// path it falls back to the file name.
     pub fn matches(&self, hint: &str) -> bool {
-        if hint.contains(['/', '\\'])
-            && let Some(path) = self
-                .path
-                .as_deref()
-                .filter(|path| path.contains(['/', '\\']))
-        {
-            return path_ends_with(path, hint);
+        if !self.has_name(basename(hint)) {
+            return false;
         }
-        let hint = basename(hint);
-        if self.names().any(|name| name.eq_ignore_ascii_case(hint)) {
+        if !hint.contains(['/', '\\']) {
+            return true;
+        }
+        self.path
+            .clone()
+            .or_else(|| platform::image_path(self.pid))
+            .filter(|path| path.contains(['/', '\\']))
+            .is_none_or(|path| path_ends_with(&path, hint))
+    }
+
+    fn has_name(&self, wanted: &str) -> bool {
+        if self.names().any(|name| name.eq_ignore_ascii_case(wanted)) {
             return true;
         }
         // comm is truncated to 15 bytes; compare prefixes for longer names.
         self.comm.as_deref().is_some_and(|comm| {
             comm.len() == COMM_MAX_LEN
-                && hint.len() > COMM_MAX_LEN
-                && hint.is_char_boundary(COMM_MAX_LEN)
-                && hint[..COMM_MAX_LEN].eq_ignore_ascii_case(comm)
+                && wanted.len() > COMM_MAX_LEN
+                && wanted.is_char_boundary(COMM_MAX_LEN)
+                && wanted[..COMM_MAX_LEN].eq_ignore_ascii_case(comm)
         })
     }
 }
@@ -171,6 +176,11 @@ mod platform {
         from_proc_root(Path::new("/proc")).context("failed to read the process list")
     }
 
+    /// `argv[0]` is read with the list.
+    pub(super) fn image_path(_pid: u32) -> Option<String> {
+        None
+    }
+
     pub(super) fn from_proc_root(root: &Path) -> io::Result<Vec<ProcessInfo>> {
         Ok(fs::read_dir(root)?
             .filter_map(Result::ok)
@@ -206,34 +216,26 @@ mod platform {
 }
 
 /// One `NtQuerySystemInformation` call lists every process with its image
-/// name and creation time without opening any of them; the Toolhelp snapshot
-/// reads the same list. Only the full path needs a process opened, and it
-/// can't change while the process runs, so it's read once and kept, keyed by
-/// process ID *and* creation time. Windows reuses process IDs quickly, and a
-/// reused ID must never inherit an earlier process's path: Dark Souls II and
-/// Scholar of the First Sin share an exe name and differ only by path.
+/// name without opening any of them; the Toolhelp snapshot reads the same
+/// list and takes longer. Only the full path needs a process opened, so it's
+/// read for a process whose name already matches.
 #[cfg(target_os = "windows")]
 mod platform {
-    use super::{ProcessInfo, basename, non_empty};
+    use super::{ProcessInfo, non_empty};
     use anyhow::bail;
     use std::{
-        collections::HashMap,
         mem::{size_of, size_of_val},
-        ops::Range,
         ptr,
-        sync::{LazyLock, Mutex, PoisonError},
     };
     use windows_sys::{
         Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation},
         Win32::{
             Foundation::{
-                CloseHandle, FILETIME, STATUS_BUFFER_TOO_SMALL, STATUS_INFO_LENGTH_MISMATCH,
-                UNICODE_STRING,
+                CloseHandle, STATUS_BUFFER_TOO_SMALL, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING,
             },
             System::{
                 Threading::{
-                    GetCurrentProcess, GetProcessTimes, OpenProcess,
-                    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+                    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
                 },
                 WindowsProgramming::SYSTEM_PROCESS_INFORMATION,
             },
@@ -241,98 +243,12 @@ mod platform {
     };
 
     pub fn running_processes() -> anyhow::Result<Vec<ProcessInfo>> {
-        static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::new()));
-        // A panic can't leave the state wrong, only out of date: every
-        // cached path is checked against the process's creation time.
-        STATE.lock().unwrap_or_else(PoisonError::into_inner).poll()
-    }
-
-    struct State {
-        /// `NtQuerySystemInformation`'s output (about 1 MB with 400
-        /// processes and their threads), kept between calls. `u64` for its
-        /// alignment.
-        list: Vec<u64>,
-        /// Room for one path, kept between calls.
-        path: Vec<u16>,
-        /// Paths read so far: process ID to creation time and path.
-        paths: HashMap<u32, (i64, String)>,
-        /// This process's creation time from `GetProcessTimes`, to check the
-        /// creation times read from the list.
-        own_creation_time: Option<i64>,
-    }
-
-    impl State {
-        fn new() -> Self {
-            Self {
-                // A call that's too small costs as much as one that fits.
-                list: vec![0; 2 * 1024 * 1024 / 8],
-                path: vec![0; 32 * 1024],
-                paths: HashMap::new(),
-                own_creation_time: own_creation_time(),
-            }
-        }
-
-        fn poll(&mut self) -> anyhow::Result<Vec<ProcessInfo>> {
-            let len = query(&mut self.list)?;
-            let entries = parse(&as_bytes(&self.list)[..len])?;
-            // The creation time sits in a reserved field. Its offset hasn't
-            // changed since Windows NT, but if it ever does, every path is
-            // read on every call instead of being taken from the cache.
-            let own_pid = std::process::id();
-            let trusted = self.own_creation_time.is_some_and(|created| {
-                entries
-                    .iter()
-                    .any(|entry| entry.pid == own_pid && entry.created == created)
-            });
-            Ok(resolve(&entries, &mut self.paths, trusted, |pid| {
-                image_path(pid, &mut self.path)
-            }))
-        }
-    }
-
-    /// A process as the list gives it.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub(super) struct Entry {
-        pub pid: u32,
-        /// Creation time, in 100 ns units since 1601.
-        pub created: i64,
-        pub name: Option<String>,
-    }
-
-    /// Builds the process list from `entries`, calling `read_path` only for
-    /// processes not seen before. Only paths that were read are kept, so a
-    /// failed read is tried again next time. When `trusted` is false nothing
-    /// is kept, and every path is read.
-    pub(super) fn resolve(
-        entries: &[Entry],
-        paths: &mut HashMap<u32, (i64, String)>,
-        trusted: bool,
-        mut read_path: impl FnMut(u32) -> Option<String>,
-    ) -> Vec<ProcessInfo> {
-        if !trusted {
-            paths.clear();
-        }
-        let mut kept = HashMap::with_capacity(paths.len());
-        let processes = entries
-            .iter()
-            .map(|entry| {
-                let path = match paths.remove(&entry.pid) {
-                    Some((created, path)) if created == entry.created => Some(path),
-                    _ => read_path(entry.pid),
-                };
-                if trusted && let Some(path) = &path {
-                    kept.insert(entry.pid, (entry.created, path.clone()));
-                }
-                ProcessInfo {
-                    pid: entry.pid,
-                    exe_name: path.as_deref().map(basename).and_then(non_empty),
-                    comm: entry.name.as_deref().map(basename).and_then(non_empty),
-                    path,
-                }
-            })
-            .collect();
-        *paths = kept;
-        processes
+        // About 1 MB is used with 400 processes and their threads. A call
+        // that's too small costs as much as one that fits. `u64` for its
+        // alignment.
+        let mut list = vec![0; 2 * 1024 * 1024 / 8];
+        let len = query(&mut list)?;
+        parse(&as_bytes(&list)[..len])
     }
 
     pub(super) fn as_bytes(list: &[u64]) -> &[u8] {
@@ -342,7 +258,7 @@ mod platform {
     }
 
     /// Fills `list` with the process list and returns its length in bytes.
-    pub(super) fn query(list: &mut Vec<u64>) -> anyhow::Result<usize> {
+    fn query(list: &mut Vec<u64>) -> anyhow::Result<usize> {
         // Processes start between calls, so the size asked for can be too
         // small by the next one.
         for _ in 0..8 {
@@ -370,13 +286,9 @@ mod platform {
         bail!("failed to read the process list: it kept growing")
     }
 
-    /// `Reserved1` holds WorkingSetPrivateSize (8 bytes), HardFaultCount (4),
-    /// NumberOfThreadsHighWatermark (4), CycleTime (8), then CreateTime (8).
-    const CREATE_TIME: Range<usize> = 24..32;
-
     /// Reads the entries of a `SystemProcessInformation` list. Offsets and
     /// name pointers are checked against `bytes`.
-    pub(super) fn parse(bytes: &[u8]) -> anyhow::Result<Vec<Entry>> {
+    pub(super) fn parse(bytes: &[u8]) -> anyhow::Result<Vec<ProcessInfo>> {
         let mut entries = Vec::new();
         let mut offset = 0usize;
         loop {
@@ -396,13 +308,10 @@ mod platform {
                         .cast::<SYSTEM_PROCESS_INFORMATION>(),
                 )
             };
-            let created = info.Reserved1[CREATE_TIME]
-                .try_into()
-                .map(i64::from_ne_bytes)?;
-            entries.push(Entry {
+            entries.push(ProcessInfo {
                 pid: info.UniqueProcessId as usize as u32,
-                created,
-                name: image_name(bytes, &info.ImageName)?,
+                comm: image_name(bytes, &info.ImageName)?,
+                ..Default::default()
             });
             if info.NextEntryOffset == 0 {
                 return Ok(entries);
@@ -434,7 +343,7 @@ mod platform {
 
     /// The full path of `pid`'s executable, or `None` when the process can't
     /// be opened (another user's, or protected) or its path can't be read.
-    fn image_path(pid: u32, buffer: &mut [u16]) -> Option<String> {
+    pub(super) fn image_path(pid: u32) -> Option<String> {
         // The System Idle Process can't be opened.
         if pid == 0 {
             return None;
@@ -444,7 +353,8 @@ mod platform {
         if handle.is_null() {
             return None;
         }
-        let mut len = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
+        let mut buffer = vec![0u16; 32 * 1024];
+        let mut len = buffer.len() as u32;
         // SAFETY: `buffer` is valid for `len` UTF-16 units.
         let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut len) };
         // SAFETY: the handle came from OpenProcess and is closed once.
@@ -456,28 +366,6 @@ mod platform {
             .ok()
             .as_deref()
             .and_then(non_empty)
-    }
-
-    /// This process's creation time, in the list's units.
-    pub(super) fn own_creation_time() -> Option<i64> {
-        let zero = FILETIME {
-            dwLowDateTime: 0,
-            dwHighDateTime: 0,
-        };
-        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
-        // SAFETY: the pseudo-handle needs no closing; each pointer is to a
-        // FILETIME.
-        let ok = unsafe {
-            GetProcessTimes(
-                GetCurrentProcess(),
-                &mut created,
-                &mut exited,
-                &mut kernel,
-                &mut user,
-            )
-        };
-        let time = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
-        (ok != 0).then_some(time as i64)
     }
 }
 
@@ -631,124 +519,35 @@ mod tests {
         assert_eq!(processes[0].comm.as_deref(), Some("eldenring.exe"));
     }
 
-    /// The real list, read twice so the second answer comes from the cache.
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_list_has_this_process_with_its_name_and_path() {
         let exe = std::env::current_exe().unwrap();
         let name = exe.file_name().unwrap().to_str().unwrap();
         let folder = exe.parent().unwrap().file_name().unwrap().to_str().unwrap();
-        for _ in 0..2 {
-            let processes = PlatformProcessProvider.running_processes().unwrap();
-            let own = processes
-                .iter()
-                .find(|process| process.pid == std::process::id())
-                .unwrap();
-            assert!(own.comm.as_deref().unwrap().eq_ignore_ascii_case(name));
-            assert!(own.exe_name.as_deref().unwrap().eq_ignore_ascii_case(name));
-            let path = own.path.as_deref().unwrap();
-            let canonical = |path: &std::path::Path| std::fs::canonicalize(path).unwrap();
-            assert_eq!(canonical(path.as_ref()), canonical(&exe), "{path}");
-            assert!(own.matches(&format!("{folder}/{name}")));
-            assert!(!own.matches(&format!("not-{folder}/{name}")));
-            assert!(processes.len() > 1);
-        }
-    }
-
-    /// The creation time comes from a reserved field. If its offset is ever
-    /// wrong, paths are still right but read on every call; this catches it.
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn windows_list_creation_times_match_get_process_times() {
-        let mut list = vec![0u64; 1024];
-        let len = platform::query(&mut list).unwrap();
-        let entries = platform::parse(&platform::as_bytes(&list)[..len]).unwrap();
-        let own = entries
+        let processes = PlatformProcessProvider.running_processes().unwrap();
+        let own = processes
             .iter()
-            .find(|entry| entry.pid == std::process::id())
+            .find(|process| process.pid == std::process::id())
             .unwrap();
-        assert!(own.created > 0);
-        assert_eq!(Some(own.created), platform::own_creation_time());
-    }
-
-    #[cfg(target_os = "windows")]
-    fn windows_entry(pid: u32, created: i64) -> platform::Entry {
-        platform::Entry {
-            pid,
-            created,
-            name: Some("DarkSoulsII.exe".into()),
-        }
-    }
-
-    /// A process ID that Windows hands to a new process gets its own path.
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn windows_paths_are_read_once_per_process_and_again_for_a_reused_id() {
-        let vanilla = r"D:\Steam\steamapps\common\Dark Souls II\Game\DarkSoulsII.exe";
-        let sotfs = r"D:\Steam\steamapps\common\Dark Souls II Scholar of the First Sin\Game\DarkSoulsII.exe";
-        let mut paths = std::collections::HashMap::new();
-        let mut reads = Vec::new();
-
-        let first = platform::resolve(&[windows_entry(7, 100)], &mut paths, true, |pid| {
-            reads.push(pid);
-            Some(vanilla.into())
-        });
-        assert_eq!(first[0].path.as_deref(), Some(vanilla));
-        assert_eq!(first[0].exe_name.as_deref(), Some("DarkSoulsII.exe"));
-        assert_eq!(first[0].comm.as_deref(), Some("DarkSoulsII.exe"));
-
-        let same = platform::resolve(&[windows_entry(7, 100)], &mut paths, true, |pid| {
-            reads.push(pid);
-            None
-        });
-        assert_eq!(same, first);
-        assert_eq!(reads, [7]);
-
-        let reused = platform::resolve(&[windows_entry(7, 200)], &mut paths, true, |pid| {
-            reads.push(pid);
-            Some(sotfs.into())
-        });
-        assert_eq!(reads, [7, 7]);
-        assert!(reused[0].matches("Dark Souls II Scholar of the First Sin/Game/DarkSoulsII.exe"));
-        assert!(!reused[0].matches("Dark Souls II/Game/DarkSoulsII.exe"));
-
-        platform::resolve(&[], &mut paths, true, |_| None);
-        assert!(paths.is_empty());
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn windows_failed_and_untrusted_path_reads_are_not_kept() {
-        let path = r"C:\Games\game.exe";
-        let mut paths = std::collections::HashMap::new();
-        let mut reads = 0;
-        let mut poll = |trusted, found: bool| {
-            platform::resolve(&[windows_entry(7, 100)], &mut paths, trusted, |_| {
-                reads += 1;
-                found.then(|| path.to_string())
-            })
-        };
-
-        // Access denied, or the process was still starting: read again on
-        // the next call.
-        assert_eq!(poll(true, false)[0].path, None);
-        assert_eq!(poll(true, true)[0].path.as_deref(), Some(path));
-        // Creation times that can't be checked: every path is read.
-        assert_eq!(poll(false, true)[0].path.as_deref(), Some(path));
-        assert_eq!(poll(false, true)[0].path.as_deref(), Some(path));
-        assert_eq!(reads, 4);
-        assert!(paths.is_empty());
+        assert!(own.comm.as_deref().unwrap().eq_ignore_ascii_case(name));
+        let path = platform::image_path(own.pid).unwrap();
+        let canonical = |path: &std::path::Path| std::fs::canonicalize(path).unwrap();
+        assert_eq!(canonical(path.as_ref()), canonical(&exe), "{path}");
+        assert!(own.matches(&format!("{folder}/{name}")));
+        assert!(!own.matches(&format!("not-{folder}/{name}")));
+        assert!(processes.len() > 1);
     }
 
     /// Builds a `SystemProcessInformation` list in `list`, as the kernel
     /// does: entries chained by offset, names after them.
     #[cfg(target_os = "windows")]
-    fn windows_list(list: &mut [u64], entries: &[(u32, i64, &str)]) {
+    fn windows_list(list: &mut [u64], entries: &[(u32, &str)]) {
         use windows_sys::Win32::System::WindowsProgramming::SYSTEM_PROCESS_INFORMATION;
         let size = size_of::<SYSTEM_PROCESS_INFORMATION>().next_multiple_of(8);
         let base = list.as_mut_ptr().cast::<u8>();
         let mut names = size * entries.len();
-        for (index, (pid, created, name)) in entries.iter().enumerate() {
+        for (index, (pid, name)) in entries.iter().enumerate() {
             let units = name.encode_utf16().collect::<Vec<_>>();
             // SAFETY: SYSTEM_PROCESS_INFORMATION is plain data; all zeroes is
             // a valid value.
@@ -756,7 +555,6 @@ mod tests {
             if index + 1 < entries.len() {
                 info.NextEntryOffset = size as u32;
             }
-            info.Reserved1[24..32].copy_from_slice(&created.to_ne_bytes());
             info.UniqueProcessId = *pid as usize as _;
             info.ImageName.Length = (units.len() * 2) as u16;
             info.ImageName.MaximumLength = info.ImageName.Length;
@@ -782,20 +580,16 @@ mod tests {
     #[test]
     fn windows_list_parser_reads_entries_and_rejects_bad_offsets() {
         let mut list = vec![0u64; 256];
-        windows_list(&mut list, &[(0, 0, ""), (1234, 42, "DarkSoulsII.exe")]);
+        windows_list(&mut list, &[(0, ""), (1234, "DarkSoulsII.exe")]);
         let entries = platform::parse(platform::as_bytes(&list)).unwrap();
         assert_eq!(
             entries,
             [
-                platform::Entry {
-                    pid: 0,
-                    created: 0,
-                    name: None,
-                },
-                platform::Entry {
+                ProcessInfo::default(),
+                ProcessInfo {
                     pid: 1234,
-                    created: 42,
-                    name: Some("DarkSoulsII.exe".into()),
+                    comm: Some("DarkSoulsII.exe".into()),
+                    ..Default::default()
                 },
             ]
         );

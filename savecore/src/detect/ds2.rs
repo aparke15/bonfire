@@ -86,17 +86,7 @@ const fn save_layout(what: &'static str, key: [u8; 16]) -> SaveLayout {
 #[cfg(test)]
 pub(crate) mod fake {
     use crate::detect::sl2;
-
-    /// A character in a fake save: its slot, play time and place, and the
-    /// name and level the load menu shows.
-    #[derive(Default)]
-    pub struct Character {
-        pub slot: usize,
-        pub seconds_played: u32,
-        pub place_id: u32,
-        pub name: &'static str,
-        pub level: u16,
-    }
+    pub use crate::detect::sl2::fake::Character;
 
     /// The keys as BinderTool and SL2Bonfire publish them, written out apart
     /// from [`KEY`](super::KEY) and [`SOTFS_KEY`](super::SOTFS_KEY) so the
@@ -128,22 +118,18 @@ pub(crate) mod fake {
             seconds[character.slot] = character.seconds_played;
             let summary = 0x506 + character.slot * 0x1F0;
             put(summary, &1u16.to_le_bytes());
-            let name: Vec<u8> = character
-                .name
-                .encode_utf16()
-                .flat_map(u16::to_le_bytes)
-                .collect();
-            put(summary + 0x4, &name);
+            put(summary + 0x4, &character.utf16_name());
             put(summary + 0x46, &character.seconds_played.to_le_bytes());
             put(summary + 0x4A, &character.place_id.to_le_bytes());
-            put(summary + 0x4E, &character.level.to_le_bytes());
+            put(summary + 0x4E, &(character.level as u16).to_le_bytes());
             // What follows the level in real saves, which a u32 would take
             // in.
             put(summary + 0x50, &[8]);
             // The summary's last byte, to check the whole summary moves.
             put(summary + 0x1EF, &[character.slot as u8 + 1]);
         }
-        let slots = SLOT_DATA_LENS.iter().enumerate().flat_map(|(part, &len)| {
+        let mut data = vec![menu];
+        data.extend(SLOT_DATA_LENS.iter().enumerate().flat_map(|(part, &len)| {
             seconds.map(|seconds| {
                 let mut data = vec![0u8; 4 + len as usize];
                 data[..4].copy_from_slice(&len.to_le_bytes());
@@ -151,36 +137,25 @@ pub(crate) mod fake {
                 data[8] = part as u8 + 1;
                 data
             })
-        });
+        }));
         // The two entries after the slots: 4 bytes of data, 48 in all.
-        let rest = [0u32.to_le_bytes().to_vec(), 0u32.to_le_bytes().to_vec()];
-        let key = self::key(key);
-        let entries: Vec<_> = [menu]
-            .into_iter()
-            .chain(slots)
-            .chain(rest)
-            .enumerate()
-            .map(|(index, data)| sl2::seal(&data, &key, &[index as u8 + 1; 16]))
-            .collect();
-        sl2::fake::container(&entries.iter().map(Vec::as_slice).collect::<Vec<_>>())
+        data.extend([0u32.to_le_bytes().to_vec(), 0u32.to_le_bytes().to_vec()]);
+        sl2::fake::sealed(&data, &self::key(key))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::fake::{self, Character, ORIGINAL, SOTFS, save};
+    use super::fake::{self, ORIGINAL, SOTFS, save};
     use super::*;
-    use crate::detect::{ds3, sl2};
+    use crate::detect::{
+        ds3,
+        sl2::{
+            self,
+            fake::{character, characters, damage, entry},
+        },
+    };
     use std::ops::Range;
-
-    fn character(slot: usize, seconds_played: u32, place_id: u32) -> Character {
-        Character {
-            slot,
-            seconds_played,
-            place_id,
-            ..Default::default()
-        }
-    }
 
     /// The fake's menu block, its first entry, ends after the 23 entry
     /// headers, its MD5 and IV, and the padded data.
@@ -199,7 +174,7 @@ mod tests {
     fn a_slot_is_in_use_by_its_flag() {
         let saved = save(
             ORIGINAL,
-            &[character(0, 100, 10_040_000), character(2, 999_999, 0)],
+            &characters(&[(0, 100, 10_040_000), (2, 999_999, 0)]),
         );
         // In use with no map, and the most played: no place to name.
         assert_eq!(SAVE.detect_location(&saved, None), None);
@@ -222,26 +197,10 @@ mod tests {
         save(
             key,
             &[
-                Character {
-                    slot: 0,
-                    seconds_played: 247_627,
-                    place_id: 10_040_000,
-                    name: "Knight",
-                    level: 300,
-                },
-                Character {
-                    slot: 3,
-                    seconds_played: 22,
-                    place_id: 10_020_000,
-                    name: "",
-                    level: 1,
-                },
+                character(0, "Knight", 300, 247_627, 10_040_000),
+                character(3, "", 1, 22, 10_020_000),
             ],
         )
-    }
-
-    fn entry(save: &[u8], index: usize) -> &[u8] {
-        sl2::entry(save, index).unwrap()
     }
 
     fn menu(layout: &SaveLayout, save: &[u8]) -> Vec<u8> {
@@ -250,14 +209,6 @@ mod tests {
 
     fn summary(slot: usize) -> Range<usize> {
         0x506 + slot * 0x1F0..0x506 + (slot + 1) * 0x1F0
-    }
-
-    /// `save` with a byte of entry `index` flipped, so it fails its MD5.
-    fn damage(save: &[u8], index: usize) -> Vec<u8> {
-        let mut save = save.to_vec();
-        let at = sl2::entry_range(&save, index).unwrap().start + 0x30;
-        save[at] ^= 1;
-        save
     }
 
     #[test]
@@ -303,14 +254,7 @@ mod tests {
     fn copies_a_character_with_both_its_entries_in_either_release() {
         for (layout, key) in RELEASES {
             let source = knight_and_newcomer(key);
-            let thief = Character {
-                slot: 1,
-                seconds_played: 100,
-                place_id: 10_040_000,
-                name: "Thief",
-                level: 5,
-            };
-            let original = save(key, &[thief]);
+            let original = save(key, &[character(1, "Thief", 5, 100, 10_040_000)]);
             let mut target = original.clone();
             let report = layout.copy_character(&source, 0, &mut target, 5).unwrap();
             assert_eq!(report.name.as_deref(), Some("Knight"));

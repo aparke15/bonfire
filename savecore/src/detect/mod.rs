@@ -120,7 +120,7 @@ pub(crate) fn play_times(
 
 #[cfg(test)]
 mod tests {
-    use super::{ds1r, ds2, ds3, sekiro};
+    use super::{ds1r, ds2, ds3, sekiro, sl2::fake::characters as unnamed};
     use crate::{
         LocationFormat, api,
         characters::elden_ring::fake,
@@ -621,16 +621,7 @@ mod tests {
     }
 
     fn ds3_save(characters: &[(usize, u32, u32)]) -> Vec<u8> {
-        let characters: Vec<_> = characters
-            .iter()
-            .map(|&(slot, seconds_played, place_id)| ds3::fake::Character {
-                slot,
-                seconds_played,
-                place_id,
-                ..Default::default()
-            })
-            .collect();
-        ds3::fake::save(&characters)
+        ds3::fake::save(&unnamed(characters))
     }
 
     #[test]
@@ -707,29 +698,11 @@ mod tests {
     }
 
     fn ds1r_save(characters: &[(usize, u32, u32)]) -> Vec<u8> {
-        let characters: Vec<_> = characters
-            .iter()
-            .map(|&(slot, seconds_played, place_id)| ds1r::fake::Character {
-                slot,
-                seconds_played,
-                place_id,
-                ..Default::default()
-            })
-            .collect();
-        ds1r::fake::save(&characters)
+        ds1r::fake::save(&unnamed(characters))
     }
 
     fn ds2_save(key: &str, characters: &[(usize, u32, u32)]) -> Vec<u8> {
-        let characters: Vec<_> = characters
-            .iter()
-            .map(|&(slot, seconds_played, place_id)| ds2::fake::Character {
-                slot,
-                seconds_played,
-                place_id,
-                ..Default::default()
-            })
-            .collect();
-        ds2::fake::save(key, &characters)
+        ds2::fake::save(key, &unnamed(characters))
     }
 
     #[test]

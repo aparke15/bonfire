@@ -66,17 +66,7 @@ pub(crate) const SAVE: SaveLayout = SaveLayout {
 #[cfg(test)]
 pub(crate) mod fake {
     use crate::detect::sl2;
-
-    /// A character in a fake save: its slot, play time and place, and the
-    /// name and level the load menu shows.
-    #[derive(Default)]
-    pub struct Character {
-        pub slot: usize,
-        pub seconds_played: u32,
-        pub place_id: u32,
-        pub name: &'static str,
-        pub level: u32,
-    }
+    pub use crate::detect::sl2::fake::Character;
 
     /// The account [`save`]'s saves belong to: the test fixtures' account.
     pub const ME: u64 = 76_561_198_000_000_000;
@@ -106,7 +96,6 @@ pub(crate) mod fake {
     /// slot data is its play time, then the ID at [`ID_IN_SLOT`], so copies
     /// can be told apart.
     pub fn account_save(steam_id64: u64, characters: &[Character]) -> Vec<u8> {
-        let key = key();
         let mut slots = vec![slot_data(0, 0); 10];
         let mut menu = vec![0u8; 4 + 0x6_0000];
         let mut put = |at: usize, value: &[u8]| menu[at..at + value.len()].copy_from_slice(value);
@@ -116,12 +105,7 @@ pub(crate) mod fake {
             slots[character.slot] = slot_data(character.seconds_played, steam_id64);
             let summary = 0x10A2 + character.slot * 0x22A;
             put(0x1098 + character.slot, &[1]);
-            let name: Vec<u8> = character
-                .name
-                .encode_utf16()
-                .flat_map(u16::to_le_bytes)
-                .collect();
-            put(summary, &name);
+            put(summary, &character.utf16_name());
             put(summary + 0x22, &character.level.to_le_bytes());
             put(summary + 0x26, &character.seconds_played.to_le_bytes());
             put(summary + 0x32, &character.place_id.to_le_bytes());
@@ -130,13 +114,7 @@ pub(crate) mod fake {
         }
         // The entry after the menu block: 4 bytes of data, 48 in all.
         let last = 0u32.to_le_bytes().to_vec();
-        let entries: Vec<_> = slots
-            .iter()
-            .chain([&menu, &last])
-            .enumerate()
-            .map(|(index, data)| sl2::seal(data, &key, &[index as u8 + 1; 16]))
-            .collect();
-        sl2::fake::container(&entries.iter().map(Vec::as_slice).collect::<Vec<_>>())
+        sl2::fake::sealed(slots.iter().chain([&menu, &last]), &key())
     }
 
     /// A fake slot's data, from its length field.
@@ -162,9 +140,15 @@ pub(crate) mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::fake::{self, Character, save};
+    use super::fake::{self, save};
     use super::*;
-    use crate::detect::{ds1r, sl2};
+    use crate::detect::{
+        ds1r,
+        sl2::{
+            self,
+            fake::{character, damage, entry, with_entry},
+        },
+    };
 
     /// The fake's menu block ends where its last entry, 48 bytes, starts.
     fn menu_end(save: &[u8]) -> usize {
@@ -172,22 +156,6 @@ mod tests {
     }
 
     const FRIEND: u64 = 76_561_198_000_000_777;
-
-    fn character(
-        slot: usize,
-        name: &'static str,
-        level: u32,
-        seconds_played: u32,
-        place_id: u32,
-    ) -> Character {
-        Character {
-            slot,
-            seconds_played,
-            place_id,
-            name,
-            level,
-        }
-    }
 
     /// A character at Firelink Shrine, and one in the Ringed City.
     fn knight_and_sorcerer() -> Vec<u8> {
@@ -197,20 +165,8 @@ mod tests {
         ])
     }
 
-    fn entry(save: &[u8], index: usize) -> &[u8] {
-        sl2::entry(save, index).unwrap()
-    }
-
     fn menu(save: &[u8]) -> Vec<u8> {
         SAVE.menu(save).unwrap().into_owned()
-    }
-
-    /// `save` with a byte of entry `index` flipped, so it fails its MD5.
-    fn damage(save: &[u8], index: usize) -> Vec<u8> {
-        let mut save = save.to_vec();
-        let at = sl2::entry_range(&save, index).unwrap().start + 0x30;
-        save[at] ^= 1;
-        save
     }
 
     #[test]
@@ -339,12 +295,8 @@ mod tests {
         // Another account's slot that matches its MD5 but doesn't decrypt,
         // so its ID can't be rewritten.
         let friend = fake::account_save(FRIEND, &[character(0, "Guest", 9, 60, 4005)]);
-        let mut entries: Vec<_> = (0..12)
-            .map(|index| entry(&friend, index).to_vec())
-            .collect();
-        entries[0] = sl2::seal(&fake::slot(&friend, 0), b"0123456789abcdef", &[1; 16]);
-        let undecryptable =
-            sl2::fake::container(&entries.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        let sealed = sl2::seal(&fake::slot(&friend, 0), b"0123456789abcdef", &[1; 16]);
+        let undecryptable = with_entry(&friend, 0, &sealed);
         assert!(
             copy(&undecryptable, 0, &good, 1).contains("slot 1 of the source save doesn't decrypt")
         );

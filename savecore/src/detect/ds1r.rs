@@ -66,17 +66,7 @@ pub(crate) const SAVE: SaveLayout = SaveLayout {
 #[cfg(test)]
 pub(crate) mod fake {
     use crate::detect::sl2;
-
-    /// A character in a fake save: its slot, play time and place, and the
-    /// name and level the load menu shows.
-    #[derive(Default)]
-    pub struct Character {
-        pub slot: usize,
-        pub seconds_played: u32,
-        pub place_id: u32,
-        pub name: &'static str,
-        pub level: u32,
-    }
+    pub use crate::detect::sl2::fake::Character;
 
     /// The key as SL2Bonfire publishes it, written out apart from [`KEY`](super::KEY),
     /// so the tests check it.
@@ -92,7 +82,6 @@ pub(crate) mod fake {
     /// `SLOT_DATA_LEN` bytes rather than `0x60000`, starting with the
     /// character's play time, so copies can be told apart.
     pub fn save(characters: &[Character]) -> Vec<u8> {
-        let key = key();
         let mut slots = vec![slot_data(0); 10];
         let mut menu = vec![0u8; 4 + 0x6_0000];
         let mut put = |at: usize, value: &[u8]| menu[at..at + value.len()].copy_from_slice(value);
@@ -101,25 +90,14 @@ pub(crate) mod fake {
             slots[character.slot] = slot_data(character.seconds_played);
             let summary = 0xC4 + character.slot * 0x190;
             put(0xB4 + character.slot, &[1]);
-            let name: Vec<u8> = character
-                .name
-                .encode_utf16()
-                .flat_map(u16::to_le_bytes)
-                .collect();
-            put(summary, &name);
+            put(summary, &character.utf16_name());
             put(summary + 0x24, &character.level.to_le_bytes());
             put(summary + 0x28, &character.seconds_played.to_le_bytes());
             put(summary + 0x34, &character.place_id.to_le_bytes());
             // The summary's last byte, to check the whole summary moves.
             put(summary + 0x18F, &[character.slot as u8 + 1]);
         }
-        let entries: Vec<_> = slots
-            .iter()
-            .chain([&menu])
-            .enumerate()
-            .map(|(index, data)| sl2::seal(data, &key, &[index as u8 + 1; 16]))
-            .collect();
-        sl2::fake::container(&entries.iter().map(Vec::as_slice).collect::<Vec<_>>())
+        sl2::fake::sealed(slots.iter().chain([&menu]), &key())
     }
 
     /// The size of a fake slot's data.
@@ -136,28 +114,19 @@ pub(crate) mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::fake::{self, Character, save};
+    use super::fake::{self, save};
     use super::*;
-    use crate::detect::{ds3, sl2};
-
-    /// The fake's menu block is its last entry.
-    fn damaged(mut save: Vec<u8>) -> Vec<u8> {
-        let last = save.len() - 1;
-        save[last] ^= 1;
-        save
-    }
+    use crate::detect::{
+        ds3,
+        sl2::{
+            self,
+            fake::{character, characters, damage, entry, with_entry},
+        },
+    };
 
     #[test]
     fn doubt_gives_no_location() {
-        let one = |place_id| {
-            let character = Character {
-                slot: 1,
-                seconds_played: 60,
-                place_id,
-                ..Default::default()
-            };
-            save(&[character])
-        };
+        let one = |place_id| save(&characters(&[(1, 60, place_id)]));
         let saved = one(1020);
         assert_eq!(
             SAVE.detect_location(&saved, None).as_deref(),
@@ -167,27 +136,11 @@ mod tests {
         assert_eq!(SAVE.detect_location(&one(99_999), None), None);
         assert_eq!(SAVE.detect_location(&save(&[]), None), None);
         // A damaged menu block, a file cut short in it.
-        assert_eq!(SAVE.detect_location(&damaged(saved.clone()), None), None);
+        assert_eq!(SAVE.detect_location(&damage(&saved, 10), None), None);
         assert_eq!(SAVE.detect_location(&saved[..saved.len() - 1], None), None);
         // Another game's save: Dark Souls III's, with its own key.
         assert_eq!(SAVE.detect_location(b"", None), None);
         assert_eq!(SAVE.detect_location(&ds3::fake::save(&[]), None), None);
-    }
-
-    fn character(
-        slot: usize,
-        name: &'static str,
-        level: u32,
-        seconds_played: u32,
-        place_id: u32,
-    ) -> Character {
-        Character {
-            slot,
-            seconds_played,
-            place_id,
-            name,
-            level,
-        }
     }
 
     /// A character in the Undead Burg, and one in Darkroot Basin.
@@ -198,20 +151,8 @@ mod tests {
         ])
     }
 
-    fn entry(save: &[u8], index: usize) -> &[u8] {
-        sl2::entry(save, index).unwrap()
-    }
-
     fn menu(save: &[u8]) -> Vec<u8> {
         SAVE.menu(save).unwrap().into_owned()
-    }
-
-    /// `save` with a byte of entry `index` flipped, so it fails its MD5.
-    fn damage(save: &[u8], index: usize) -> Vec<u8> {
-        let mut save = save.to_vec();
-        let at = sl2::entry_range(&save, index).unwrap().start + 0x30;
-        save[at] ^= 1;
-        save
     }
 
     #[test]
@@ -326,11 +267,9 @@ mod tests {
         assert!(error.contains("menu block fails its checksum"), "{error}");
 
         // A slot whose entry isn't the size of the target's slots.
-        let mut entries: Vec<_> = (0..11).map(|index| entry(&good, index).to_vec()).collect();
         let mut bigger = vec![0u8; 4 + 0x2C];
         bigger[..4].copy_from_slice(&0x2Cu32.to_le_bytes());
-        entries[0] = sl2::seal(&bigger, &fake::key(), &[1; 16]);
-        let resized = sl2::fake::container(&entries.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        let resized = with_entry(&good, 0, &sl2::seal(&bigger, &fake::key(), &[1; 16]));
         assert!(copy(&resized, 0, &good, 1).contains("isn't the size of your save's slots"));
 
         // Not a Dark Souls Remastered save: Dark Souls III's, with its own

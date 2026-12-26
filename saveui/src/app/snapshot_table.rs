@@ -1199,21 +1199,17 @@ impl TableCore<'_> {
         let separate = self.sort.separates_days();
         let lines = lines(&days, separate);
 
-        // The selected row's menu from the keyboard, scrolled into view.
-        let keyboard_menu = self
-            .selected
-            .filter(|_| self.keys && !ui.ctx().text_edit_focused() && !Popup::is_any_open(ui.ctx()))
-            .and_then(|selected| {
-                lines.iter().position(
-                    |line| matches!(*line, Line::Row(row) if rows[row].snapshot.id == selected),
-                )
-            })
-            .filter(|_| menu_key_pressed(ui));
         let position = |id: &str| {
             lines
                 .iter()
                 .position(|line| matches!(*line, Line::Row(row) if rows[row].snapshot.id == id))
         };
+        // The selected row's menu from the keyboard, scrolled into view.
+        let keyboard_menu = self
+            .selected
+            .filter(|_| self.keys && !ui.ctx().text_edit_focused() && !Popup::is_any_open(ui.ctx()))
+            .and_then(position)
+            .filter(|_| menu_key_pressed(ui));
         let keyboard_move = self.selected.filter(|_| self.move_menu).and_then(position);
         let renaming = rename.as_ref().and_then(|rename| position(&rename.id));
         let follow = self.follow.and_then(position);
@@ -1236,11 +1232,7 @@ impl TableCore<'_> {
                 let x = ui.max_rect().x_range();
                 // The scroll bar can take some of the width the header had.
                 let layout = Layout::new(self.columns, x);
-                let reveal = self.reveal.and_then(|reveal| {
-                    lines.iter().position(
-                        |line| matches!(*line, Line::Row(row) if rows[row].snapshot.id == reveal),
-                    )
-                });
+                let reveal = self.reveal.and_then(position);
                 if let Some(index) = reveal.or(keyboard_menu).or(keyboard_move) {
                     let y = top + index as f32 * ROW_HEIGHT;
                     ui.scroll_to_rect(

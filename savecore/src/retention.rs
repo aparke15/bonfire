@@ -79,7 +79,7 @@ fn rotated_of(
         *count += 1;
         if *count <= keep
             || protected.as_ref() == Some(&entry.id)
-            || spared.in_use.is_some_and(|id| entry.id == *id)
+            || spared.in_use.is_some_and(|id| entry.id.to_string() == id)
         {
             continue;
         }

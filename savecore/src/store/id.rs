@@ -2,7 +2,7 @@
 
 use anyhow::bail;
 use serde::{Serialize, Serializer};
-use std::{fmt, str::FromStr};
+use std::fmt;
 
 /// The name of a snapshot in the backup root, written `<game>/<name>`.
 ///
@@ -55,31 +55,9 @@ impl fmt::Display for SnapshotId {
     }
 }
 
-impl FromStr for SnapshotId {
-    type Err = anyhow::Error;
-
-    fn from_str(id: &str) -> anyhow::Result<Self> {
-        Self::parse(id)
-    }
-}
-
 impl Serialize for SnapshotId {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self)
-    }
-}
-
-impl PartialEq<str> for SnapshotId {
-    fn eq(&self, other: &str) -> bool {
-        other
-            .split_once('/')
-            .is_some_and(|(game, name)| game == self.game && name == self.name)
-    }
-}
-
-impl PartialEq<String> for SnapshotId {
-    fn eq(&self, other: &String) -> bool {
-        self == other.as_str()
     }
 }
 

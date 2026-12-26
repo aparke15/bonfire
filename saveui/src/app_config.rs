@@ -69,17 +69,11 @@ impl KindFilter {
     }
 
     /// How the toolbar's Kinds popover button names the current selection.
-    pub fn button_label(&self) -> &'static str {
-        match usize::from(self.manual)
-            + usize::from(self.quick)
-            + usize::from(self.auto)
-            + usize::from(self.safety)
-        {
-            4 => "All kinds",
-            3 => "3 of 4 kinds",
-            2 => "2 of 4 kinds",
-            1 => "1 of 4 kinds",
-            _ => "0 of 4 kinds",
+    pub fn button_label(&self) -> String {
+        let kinds = [self.manual, self.quick, self.auto, self.safety];
+        match kinds.into_iter().filter(|shown| *shown).count() {
+            4 => "All kinds".into(),
+            shown => format!("{shown} of 4 kinds"),
         }
     }
 }

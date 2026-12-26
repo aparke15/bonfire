@@ -150,11 +150,11 @@ def fmg(data):
 
 
 def write_table(out, template, names, **notes):
-    """Writes `names` ({ID: name}) as the match arms of `template`'s
-    `name()`. Runs of spaces in the game's text become one: Sekiro's says
-    "Senpou Temple, Mt.  Kongo"."""
+    """Writes `names` ({ID: name}) as the match arms of `name()`, after
+    the module docs `template`. Runs of spaces in the game's text become one:
+    Sekiro's says "Senpou Temple, Mt.  Kongo"."""
     rows = [f"        {place_id} => {rust_string(' '.join(name.split()))}," for place_id, name in sorted(names.items())]
-    text = string.Template(template).substitute(count=len(names), rows="\n".join(rows), **notes)
+    text = string.Template(template + NAME_FN).substitute(count=len(names), rows="\n".join(rows), **notes)
     out.write_bytes(text.encode("utf-8"))
     print(f"wrote {len(names)} places to {out}", file=sys.stderr)
 
@@ -214,14 +214,6 @@ SEKIRO_TEMPLATE = """\
 //! Nothing here is copied from another save tool.
 //!
 //! Source: sekiro.exe $version, $count places.
-
-/// The name of place `id`.
-pub fn name(id: u32) -> Option<&'static str> {
-    Some(match id {
-$rows
-        _ => return None,
-    })
-}
 """
 
 DS1R_TEMPLATE = """\
@@ -235,14 +227,6 @@ DS1R_TEMPLATE = """\
 //! update) gives no name. Nothing here is copied from another save tool.
 //!
 //! Source: DarkSoulsRemastered.exe $version, $count places.
-
-/// The name of place `id`.
-pub fn name(id: u32) -> Option<&'static str> {
-    Some(match id {
-$rows
-        _ => return None,
-    })
-}
 """
 
 DS2_TEMPLATE = """\
@@ -257,14 +241,6 @@ DS2_TEMPLATE = """\
 //! no name. Nothing here is copied from another save tool.
 //!
 //! Source: DarkSoulsII.exe $version, $count places.
-
-/// The name of place `id`.
-pub fn name(id: u32) -> Option<&'static str> {
-    Some(match id {
-$rows
-        _ => return None,
-    })
-}
 """
 
 DS3_TEMPLATE = """\
@@ -279,7 +255,10 @@ DS3_TEMPLATE = """\
 //! gives no name. Nothing here is copied from another save tool.
 //!
 //! Source: DarkSoulsIII.exe $version, $count places.
+"""
 
+# What follows each game's module docs.
+NAME_FN = """
 /// The name of place `id`.
 pub fn name(id: u32) -> Option<&'static str> {
     Some(match id {

@@ -28,11 +28,6 @@ pub(super) struct Selection {
 }
 
 impl Selection {
-    #[cfg(test)]
-    pub fn ids(&self) -> &[String] {
-        &self.ids
-    }
-
     pub fn contains(&self, id: &str) -> bool {
         self.lookup.contains(id)
     }
@@ -442,7 +437,7 @@ mod tests {
         assert_eq!(selection.toggle("d", Some("d")).as_deref(), Some("b"));
         assert_eq!(selected(&selection), ["b"]);
         assert_eq!(selection.toggle("b", Some("b")), None);
-        assert!(selection.ids().is_empty());
+        assert!(selection.ids.is_empty());
     }
 
     #[test]
@@ -498,7 +493,7 @@ mod tests {
         // A primary missing from the set is put back.
         let mut selection = Selection::default();
         selection.retain(&ORDER, Some("c"));
-        assert_eq!(selection.ids(), ["c"]);
+        assert_eq!(selection.ids, ["c"]);
     }
 
     /// `contains` answers from a set kept beside the ordered IDs; it must
@@ -510,7 +505,7 @@ mod tests {
             for id in ORDER.iter().chain(&["hidden"]) {
                 assert_eq!(
                     selection.contains(id),
-                    selection.ids().iter().any(|selected| selected == id),
+                    selection.ids.iter().any(|selected| selected == id),
                     "{step}: {id}"
                 );
             }
@@ -521,10 +516,10 @@ mod tests {
         agrees(&selection, "reset");
         selection.toggle("b", Some("d"));
         selection.toggle("e", Some("b"));
-        assert_eq!(selection.ids(), ["d", "b", "e"], "in the order selected");
+        assert_eq!(selection.ids, ["d", "b", "e"], "in the order selected");
         agrees(&selection, "toggle on");
         selection.toggle("b", Some("e"));
-        assert_eq!(selection.ids(), ["d", "e"]);
+        assert_eq!(selection.ids, ["d", "e"]);
         agrees(&selection, "toggle off");
         selection.extend("a", &ORDER);
         agrees(&selection, "extend");
@@ -532,7 +527,7 @@ mod tests {
         agrees(&selection, "select all");
         // A filter hides b and d; the primary d stays, after the rest.
         selection.retain(&["a", "c", "e"], Some("d"));
-        assert_eq!(selection.ids(), ["a", "c", "d", "e"]);
+        assert_eq!(selection.ids, ["a", "c", "d", "e"]);
         agrees(&selection, "retain");
         assert_eq!(selection.in_order(&["e", "c", "a"]), ["e", "c", "a", "d"]);
         // Every row still shown changes nothing.

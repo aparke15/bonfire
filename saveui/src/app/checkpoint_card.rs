@@ -1304,6 +1304,22 @@ mod tests {
         }
     }
 
+    fn quicksave(id: &str) -> SnapshotSummary {
+        snap(id, Some(SnapshotKind::Quick), None, None, None)
+    }
+
+    fn quick_slots(
+        current: Option<&SnapshotSummary>,
+        quicksaves: &[&SnapshotSummary],
+    ) -> QuickSlotsResult {
+        QuickSlotsResult {
+            game_slug: "elden-ring".into(),
+            current: current.map(|snapshot| snapshot.id.clone()),
+            problem: None,
+            quicksaves: quicksaves.iter().copied().cloned().collect(),
+        }
+    }
+
     fn base_input<'a>(
         quick: Option<&'a QuickSlotsResult>,
         snapshots: &'a [SnapshotSummary],
@@ -1367,12 +1383,7 @@ mod tests {
             unlabelled_manual_yesterday.clone(),
             unlabelled_auto_older.clone(),
         ];
-        let quick = QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: Some(labelled.id.clone()),
-            problem: None,
-            quicksaves: vec![labelled.clone()],
-        };
+        let quick = quick_slots(Some(&labelled), &[&labelled]);
         let model = build_model(&base_input(Some(&quick), &snapshots));
         let CardState::Ready(slot) = model.state else {
             panic!("expected ready state");
@@ -1382,12 +1393,7 @@ mod tests {
         assert!(slot.clickable);
         assert_eq!(model.attempts, None);
 
-        let quick_unlabelled = QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: Some(unlabelled_today.id.clone()),
-            problem: None,
-            quicksaves: vec![unlabelled_today.clone()],
-        };
+        let quick_unlabelled = quick_slots(Some(&unlabelled_today), &[&unlabelled_today]);
         let model = build_model(&base_input(Some(&quick_unlabelled), &[unlabelled_today]));
         let CardState::Ready(slot) = model.state else {
             panic!("expected ready state");
@@ -1395,12 +1401,7 @@ mod tests {
         assert_eq!(slot.headline, "Quicksave · 14:21");
         assert_eq!(slot.meta, "quick · today 14:21");
 
-        let quick_yesterday = QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: Some(unlabelled_manual_yesterday.id.clone()),
-            problem: None,
-            quicksaves: Vec::new(),
-        };
+        let quick_yesterday = quick_slots(Some(&unlabelled_manual_yesterday), &[]);
         let model = build_model(&base_input(Some(&quick_yesterday), &snapshots));
         let CardState::Ready(slot) = model.state else {
             panic!("expected ready state");
@@ -1408,12 +1409,7 @@ mod tests {
         assert_eq!(slot.headline, "Manual snapshot · yesterday 23:05");
         assert_eq!(slot.meta, "manual · yesterday 23:05 · Any%");
 
-        let quick_older = QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: Some(unlabelled_auto_older.id.clone()),
-            problem: None,
-            quicksaves: Vec::new(),
-        };
+        let quick_older = quick_slots(Some(&unlabelled_auto_older), &[]);
         let model = build_model(&base_input(Some(&quick_older), &snapshots));
         let CardState::Ready(slot) = model.state else {
             panic!("expected ready state");
@@ -1424,27 +1420,9 @@ mod tests {
 
     #[test]
     fn stepper_position_and_directions_follow_time_order_of_quicksaves() {
-        let q1 = snap(
-            "elden-ring/20261212T100000.000Z",
-            Some(SnapshotKind::Quick),
-            None,
-            None,
-            None,
-        );
-        let q2 = snap(
-            "elden-ring/20261212T110000.000Z",
-            Some(SnapshotKind::Quick),
-            None,
-            None,
-            None,
-        );
-        let q3 = snap(
-            "elden-ring/20261212T120000.000Z",
-            Some(SnapshotKind::Quick),
-            None,
-            None,
-            None,
-        );
+        let q1 = quicksave("elden-ring/20261212T100000.000Z");
+        let q2 = quicksave("elden-ring/20261212T110000.000Z");
+        let q3 = quicksave("elden-ring/20261212T120000.000Z");
         let manual_mid = snap(
             "elden-ring/20261212T113000.000Z",
             Some(SnapshotKind::Manual),
@@ -1452,17 +1430,11 @@ mod tests {
             None,
             None,
         );
-        // Core returns quicksaves newest-first.
-        let quicksaves = vec![q3.clone(), q2.clone(), q1.clone()];
         let all = vec![q3.clone(), manual_mid.clone(), q2.clone(), q1.clone()];
 
         // Oldest: 1 of 3 -> cannot go older, can go newer and newest.
-        let quick = QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: Some(q1.id.clone()),
-            problem: None,
-            quicksaves: quicksaves.clone(),
-        };
+        // Core returns quicksaves newest-first.
+        let quick = quick_slots(Some(&q1), &[&q3, &q2, &q1]);
         let s = build_model(&base_input(Some(&quick), &all)).stepper;
         assert_eq!(s.position, Some((1, 3)));
         assert!(!s.can_older);
@@ -1506,19 +1478,8 @@ mod tests {
 
     #[test]
     fn keycaps_show_only_when_hotkeys_route_to_this_game() {
-        let q1 = snap(
-            "elden-ring/20261212T100000.000Z",
-            Some(SnapshotKind::Quick),
-            None,
-            None,
-            None,
-        );
-        let quick = QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: Some(q1.id.clone()),
-            problem: None,
-            quicksaves: vec![q1.clone()],
-        };
+        let q1 = quicksave("elden-ring/20261212T100000.000Z");
+        let quick = quick_slots(Some(&q1), &[&q1]);
         let snapshots = [q1];
 
         let mut input = base_input(Some(&quick), &snapshots);
@@ -1538,12 +1499,7 @@ mod tests {
 
     #[test]
     fn empty_state_disables_quickload_and_shows_configured_hotkey() {
-        let empty = QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: None,
-            problem: None,
-            quicksaves: Vec::new(),
-        };
+        let empty = quick_slots(None, &[]);
         let mut input = base_input(Some(&empty), &[]);
         let model = build_model(&input);
         assert_eq!(
@@ -1571,18 +1527,10 @@ mod tests {
 
     #[test]
     fn problem_state_disables_quickload_and_allows_newest_repair() {
-        let q1 = snap(
-            "elden-ring/20261212T100000.000Z",
-            Some(SnapshotKind::Quick),
-            None,
-            None,
-            None,
-        );
+        let q1 = quicksave("elden-ring/20261212T100000.000Z");
         let quick = QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: None,
             problem: Some("quick.json is corrupt".into()),
-            quicksaves: vec![q1.clone()],
+            ..quick_slots(None, &[&q1])
         };
         let model = build_model(&base_input(Some(&quick), &[q1]));
         assert!(matches!(
@@ -1612,12 +1560,7 @@ mod tests {
             None,
             None,
         );
-        let quick = QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: Some(confirmed.id.clone()),
-            problem: None,
-            quicksaves: vec![pending_target.clone(), confirmed.clone()],
-        };
+        let quick = quick_slots(Some(&confirmed), &[&pending_target, &confirmed]);
         let snapshots = vec![pending_target.clone(), confirmed.clone()];
         let mut input = base_input(Some(&quick), &snapshots);
         input.quick_change_busy = true;
@@ -1634,12 +1577,7 @@ mod tests {
 
     #[test]
     fn running_hint_respects_running_state_and_dismissal() {
-        let empty = QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: None,
-            problem: None,
-            quicksaves: Vec::new(),
-        };
+        let empty = quick_slots(None, &[]);
         let mut input = base_input(Some(&empty), &[]);
         assert!(!build_model(&input).show_hint);
 
@@ -1659,12 +1597,7 @@ mod tests {
             None,
             None,
         );
-        let make_quick = |snapshot: &SnapshotSummary| QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: Some(snapshot.id.clone()),
-            problem: None,
-            quicksaves: vec![snapshot.clone()],
-        };
+        let make_quick = |snapshot: &SnapshotSummary| quick_slots(Some(snapshot), &[snapshot]);
 
         // Hidden at 0 even when the setting is on.
         let quick0 = make_quick(&s);

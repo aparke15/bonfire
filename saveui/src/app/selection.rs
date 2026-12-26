@@ -165,14 +165,9 @@ impl Selection {
             .map(|row| (*row).to_owned())
             .collect();
         if ids.len() < self.ids.len() {
-            let shown: HashSet<&str> = ids.iter().map(String::as_str).collect();
-            let hidden: Vec<String> = self
-                .ids
-                .iter()
-                .filter(|id| !shown.contains(id.as_str()))
-                .cloned()
-                .collect();
-            ids.extend(hidden);
+            let shown = self.shown(order);
+            let hidden = self.ids.iter().filter(|id| !shown.contains(id.as_str()));
+            ids.extend(hidden.cloned());
         }
         ids
     }

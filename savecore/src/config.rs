@@ -507,22 +507,23 @@ pub fn resolve_settings(
                 .as_ref()
                 .map(|dir| dir.join(CONFIG_FILE_NAME))
         });
-    let config = match &config_path {
+    let loaded = match &config_path {
         Some(path) if path.is_file() => Some(ConfigDocument::load(path)?.core()?),
         _ => None,
     };
+    let config_loaded = loaded.is_some();
+    let config = loaded.unwrap_or_default();
     let config_base = config_path.as_ref().and_then(|path| path.parent());
     let from_config = |value: &Option<String>| {
         value
             .as_deref()
             .map(|value| absolutize(Utf8Path::new(&env.expand_tilde(value)), config_base))
     };
-    let paths = config.as_ref().map(|config| &config.paths);
 
     let backup_root = overrides
         .backup_root
         .map(|path| absolutize(&path, env.current_dir.as_deref()))
-        .or_else(|| paths.and_then(|paths| from_config(&paths.backup_root)))
+        .or_else(|| from_config(&config.paths.backup_root))
         .or_else(|| env.data_dir.as_ref().map(|dir| dir.join(BACKUPS_DIR_NAME)))
         .context("no backup root: set paths.backup_root in the config file")?;
     let steam_root_override = env
@@ -534,28 +535,24 @@ pub fn resolve_settings(
                 env.current_dir.as_deref(),
             )
         })
-        .or_else(|| paths.and_then(|paths| from_config(&paths.steam_root_override)));
-    let manifests_path = match paths.and_then(|paths| from_config(&paths.manifests)) {
+        .or_else(|| from_config(&config.paths.steam_root_override));
+    let manifests_path = match from_config(&config.paths.manifests) {
         Some(path) if !path.is_file() => bail!(
             "paths.manifests in {} points at {path}, which is not a file",
-            config_path
-                .as_deref()
-                .map_or("the config file".into(), |p| p.to_string())
+            config_path.unwrap_or_default()
         ),
         Some(path) => Some(path),
         None => config_base.map(|dir| dir.join(crate::manifest::OVERRIDE_FILE_NAME)),
     };
 
     Ok(Settings {
-        config_loaded: config.is_some(),
+        config_loaded,
         config_path,
         backup_root,
         steam_root_override,
         manifests_path,
-        retention: config
-            .as_ref()
-            .map_or_else(Retention::default, |config| config.retention),
-        steam_ids: config.map(|config| config.steam_ids).unwrap_or_default(),
+        retention: config.retention,
+        steam_ids: config.steam_ids,
     })
 }
 

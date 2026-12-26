@@ -737,7 +737,7 @@ impl eframe::App for SaveUiApp {
                 self.card_flash = Some((event.game, event.at));
             }
         }
-        // Running-game indicators come from detection; refresh now and then.
+        // Keeps relative times ("5 min ago") current.
         ctx.request_repaint_after(Duration::from_secs(5));
         let recording_hotkey = self
             .settings_form

@@ -376,11 +376,8 @@ impl SaveUiApp {
             edit.state.store(ui.ctx(), response.id);
         }
         if response.lost_focus() {
-            let cancelled = ui.input(|input| input.key_pressed(egui::Key::Escape));
             let label = self.label_edit.trim().to_owned();
-            if cancelled {
-                self.label_edit = saved;
-            } else if label != saved {
+            if label != saved.trim() {
                 actions.push(SnapshotAction::Rename {
                     id: summary.id.clone(),
                     label: label.clone(),

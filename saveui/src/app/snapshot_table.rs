@@ -1708,16 +1708,7 @@ fn cell_text(ui: &Ui, cell: Rect, text: &str, color: Color32, right: bool) -> bo
     } else {
         Align2::LEFT_CENTER
     };
-    let pos = anchor
-        .anchor_size(
-            if right {
-                cell.right_center()
-            } else {
-                cell.left_center()
-            },
-            galley.size(),
-        )
-        .min;
+    let pos = anchor.align_size_within_rect(galley.size(), cell).min;
     ui.painter().galley(pos, galley, color);
     elided
 }

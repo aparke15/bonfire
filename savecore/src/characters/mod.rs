@@ -681,6 +681,45 @@ mod tests {
         assert_eq!(live(&fixture), fake::save(ME, &[]));
     }
 
+    /// Copies the character in slot 1 of `main`, the only save of `game`, to
+    /// slot 3: refused while `exe` runs, listed the same afterwards, and the
+    /// game's backup copy left alone. Returns the slots listed before, and
+    /// the copy.
+    fn copies_slot_1_to_3(
+        fixture: &Fixture,
+        game: &str,
+        main: &str,
+        exe: &str,
+    ) -> (CharactersResult, CopyCharacterResult) {
+        let backup = fixture.save_dir.join(format!("{main}.bak"));
+        fs::write(&backup, b"the game's backup").unwrap();
+        let ctx = fixture.ctx();
+        let list = CharactersRequest {
+            game_slug: game.into(),
+            ..Default::default()
+        };
+        let listed = api::list_characters(&ctx, &list).unwrap();
+        assert_eq!(listed.files, [main], "{game}");
+
+        let request = CopyCharacterRequest {
+            game_slug: game.into(),
+            from_slot: 1,
+            to_slot: 3,
+            ..Default::default()
+        };
+        let error = api::copy_character(&fixture.ctx_running(exe), &request).unwrap_err();
+        assert!(format!("{error:#}").contains("close the game"), "{error:#}");
+        let copied = api::copy_character(&ctx, &request).unwrap();
+        assert_eq!(copied.file, main);
+        assert_eq!(copied.steam_id_changed, None);
+        assert!(copied.safety_backup.is_some());
+        let now = api::list_characters(&ctx, &list).unwrap();
+        assert!(now.slots[2].active && now.slots[2].checksum_ok);
+        assert_eq!(now.slots[2].label(), listed.slots[0].label());
+        assert_eq!(fs::read(&backup).unwrap(), b"the game's backup");
+        (listed, copied)
+    }
+
     #[test]
     fn moves_sekiro_characters_listed_by_place_and_play_time() {
         use crate::detect::sekiro::fake::{self as sekiro, Character as Shinobi};
@@ -689,36 +728,12 @@ mod tests {
             seconds_played: 3 * 3600 + 5 * 60 + 59,
             place_id: 1100,
         }]));
-        // The game's backup copy, which Bonfire leaves alone.
-        let backup = fixture.save_dir.join("S0000.sl2.bak");
-        fs::write(&backup, sekiro::save(&[])).unwrap();
-        let ctx = fixture.ctx();
-        let list = CharactersRequest {
-            game_slug: "sekiro".into(),
-            ..Default::default()
-        };
-        let listed = api::list_characters(&ctx, &list).unwrap();
-        assert_eq!(listed.files, ["S0000.sl2"]);
+        let (listed, copied) = copies_slot_1_to_3(&fixture, "sekiro", "S0000.sl2", "sekiro.exe");
         assert_eq!(listed.steam_id64, Some(sekiro::ME.to_string()));
         let first = &listed.slots[0];
         assert_eq!((first.name.as_deref(), first.level), (None, None));
         assert_eq!(first.label(), "Ashina Outskirts, 3 h 05 min played");
-
-        let request = CopyCharacterRequest {
-            game_slug: "sekiro".into(),
-            from_slot: 1,
-            to_slot: 3,
-            ..Default::default()
-        };
-        let error = api::copy_character(&fixture.ctx_running("sekiro.exe"), &request).unwrap_err();
-        assert!(format!("{error:#}").contains("close the game"), "{error:#}");
-        let result = api::copy_character(&ctx, &request).unwrap();
-        assert_eq!((result.file.as_str(), result.name), ("S0000.sl2", None));
-        assert!(result.safety_backup.is_some());
-        let now = api::list_characters(&ctx, &list).unwrap();
-        assert!(now.slots[2].active && now.slots[2].checksum_ok);
-        assert_eq!(now.slots[2].label(), "Ashina Outskirts, 3 h 05 min played");
-        assert_eq!(fs::read(&backup).unwrap(), sekiro::save(&[]));
+        assert_eq!(copied.name, None);
     }
 
     #[test]
@@ -731,58 +746,19 @@ mod tests {
             name: "Knight",
             level: 21,
         }]));
-        // The game's backup copy, which Bonfire leaves alone.
-        let backup = fixture.save_dir.join("DRAKS0005.sl2.bak");
-        fs::write(&backup, ds1r::save(&[])).unwrap();
-        let ctx = fixture.ctx();
-        let list = CharactersRequest {
-            game_slug: "ds1r".into(),
-            ..Default::default()
-        };
-        let listed = api::list_characters(&ctx, &list).unwrap();
-        assert_eq!(listed.files, ["DRAKS0005.sl2"]);
+        let (listed, copied) =
+            copies_slot_1_to_3(&fixture, "ds1r", "DRAKS0005.sl2", "DarkSoulsRemastered.exe");
         assert_eq!(listed.steam_id64, None);
         assert_eq!(listed.slots[0].label(), "Knight, level 21");
         assert_eq!(listed.slots[0].place.as_deref(), Some("Undead Burg"));
-
-        let request = CopyCharacterRequest {
-            game_slug: "ds1r".into(),
-            from_slot: 1,
-            to_slot: 3,
-            ..Default::default()
-        };
-        let running = fixture.ctx_running("DarkSoulsRemastered.exe");
-        let error = api::copy_character(&running, &request).unwrap_err();
-        assert!(format!("{error:#}").contains("close the game"), "{error:#}");
-        let result = api::copy_character(&ctx, &request).unwrap();
-        assert_eq!(result.name.as_deref(), Some("Knight"));
-        assert_eq!(result.steam_id_changed, None);
-        assert!(result.safety_backup.is_some());
-        let now = api::list_characters(&ctx, &list).unwrap();
-        assert!(now.slots[2].active && now.slots[2].checksum_ok);
-        assert_eq!(now.slots[2].label(), "Knight, level 21");
-        assert_eq!(fs::read(&backup).unwrap(), ds1r::save(&[]));
+        assert_eq!(copied.name.as_deref(), Some("Knight"));
     }
 
     #[test]
     fn moves_dark_souls_ii_characters_in_either_release() {
         use crate::detect::ds2::fake::{self as ds2, Character as Bearer};
-        let releases = [
-            (
-                Fixture::ds2 as fn(&[u8]) -> Fixture,
-                "ds2",
-                "DARKSII0000.sl2",
-                ds2::ORIGINAL,
-            ),
-            (
-                Fixture::ds2_sotfs,
-                "ds2-sotfs",
-                "DS2SOFS0000.sl2",
-                ds2::SOTFS,
-            ),
-        ];
-        for (fixture, game, main, key) in releases {
-            let fixture = fixture(&ds2::save(
+        let save = |key| {
+            ds2::save(
                 key,
                 &[Bearer {
                     slot: 0,
@@ -791,38 +767,21 @@ mod tests {
                     name: "Bearer",
                     level: 12,
                 }],
-            ));
-            // The game's backup copy, which Bonfire leaves alone.
-            let backup = fixture.save_dir.join(format!("{main}.bak"));
-            fs::write(&backup, ds2::save(key, &[])).unwrap();
-            let ctx = fixture.ctx();
-            let list = CharactersRequest {
-                game_slug: game.into(),
-                ..Default::default()
-            };
-            let listed = api::list_characters(&ctx, &list).unwrap();
-            assert_eq!(listed.files, [main], "{game}");
+            )
+        };
+        for (fixture, game, main) in [
+            (Fixture::ds2(&save(ds2::ORIGINAL)), "ds2", "DARKSII0000.sl2"),
+            (
+                Fixture::ds2_sotfs(&save(ds2::SOTFS)),
+                "ds2-sotfs",
+                "DS2SOFS0000.sl2",
+            ),
+        ] {
+            let (listed, copied) = copies_slot_1_to_3(&fixture, game, main, "DarkSoulsII.exe");
             assert_eq!(listed.steam_id64, None);
             assert_eq!(listed.slots[0].label(), "Bearer, level 12");
             assert_eq!(listed.slots[0].place.as_deref(), Some("Majula"));
-
-            let request = CopyCharacterRequest {
-                game_slug: game.into(),
-                from_slot: 1,
-                to_slot: 3,
-                ..Default::default()
-            };
-            let running = fixture.ctx_running("DarkSoulsII.exe");
-            let error = api::copy_character(&running, &request).unwrap_err();
-            assert!(format!("{error:#}").contains("close the game"), "{error:#}");
-            let result = api::copy_character(&ctx, &request).unwrap();
-            assert_eq!(result.file, main);
-            assert_eq!(result.name.as_deref(), Some("Bearer"));
-            assert!(result.safety_backup.is_some());
-            let now = api::list_characters(&ctx, &list).unwrap();
-            assert!(now.slots[2].active && now.slots[2].checksum_ok);
-            assert_eq!(now.slots[2].label(), "Bearer, level 12");
-            assert_eq!(fs::read(&backup).unwrap(), ds2::save(key, &[]));
+            assert_eq!(copied.name.as_deref(), Some("Bearer"));
         }
     }
 

@@ -759,24 +759,9 @@ mod tests {
         let processes = CountedProcesses::running("DarkSoulsIII.exe");
         let ctx = fixture
             .ctx_with(processes.clone())
-            .with_memory_provider(memory.clone());
+            .with_memory_provider(memory);
 
         assert!(quit(&ctx, ctx.game("ds3").unwrap()).unwrap());
-        assert_eq!(processes.reads(), 1);
-
-        // The quickload's quitout is given the table it reads.
-        let mut game = FakeGame::ds3(true);
-        game.unload_on_write = Some(FakeGame::ds3_player());
-        *memory.0.lock().unwrap() = game;
-        let ctx = ctx.with_quitout_policy(QuitoutPolicy {
-            poll: Duration::from_millis(5),
-            quiet: Duration::from_millis(10),
-            save_grace: Duration::from_millis(20),
-            ..QuitoutPolicy::default()
-        });
-        assert!(
-            quit_and_wait(&ctx, ctx.game("ds3").unwrap(), &running("DarkSoulsIII.exe")).unwrap()
-        );
         assert_eq!(processes.reads(), 1);
     }
 

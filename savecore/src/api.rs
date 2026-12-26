@@ -488,9 +488,9 @@ pub fn game_snapshots(ctx: &Context, game_slug: &str) -> anyhow::Result<GameSnap
 
 /// Creates a folder (or finds it, ignoring letter case) and returns its name.
 pub fn create_folder(ctx: &Context, game_slug: &str, name: &str) -> anyhow::Result<FolderResult> {
-    let slug = ctx.game(game_slug)?.manifest.slug.clone();
+    ctx.game(game_slug)?;
     Ok(FolderResult {
-        folder: folders::ensure(&ctx.lock_backup_root()?, &slug, name)?,
+        folder: folders::ensure(&ctx.lock_backup_root()?, game_slug, name)?,
     })
 }
 
@@ -502,9 +502,9 @@ pub fn rename_folder(
     from: &str,
     to: &str,
 ) -> anyhow::Result<FolderResult> {
-    let slug = ctx.game(game_slug)?.manifest.slug.clone();
+    ctx.game(game_slug)?;
     Ok(FolderResult {
-        folder: folders::rename(&ctx.lock_backup_root()?, &slug, from, to)?,
+        folder: folders::rename(&ctx.lock_backup_root()?, game_slug, from, to)?,
     })
 }
 
@@ -514,9 +514,9 @@ pub fn remove_folder(
     game_slug: &str,
     name: &str,
 ) -> anyhow::Result<RemoveFolderResult> {
-    let slug = ctx.game(game_slug)?.manifest.slug.clone();
+    ctx.game(game_slug)?;
     Ok(RemoveFolderResult {
-        unfiled: folders::remove(&ctx.lock_backup_root()?, &slug, name)?,
+        unfiled: folders::remove(&ctx.lock_backup_root()?, game_slug, name)?,
     })
 }
 
@@ -550,10 +550,10 @@ pub fn label_snapshot(
 /// A game's locations in use on live snapshots with their counts, grouped
 /// ignoring letter case and showing the first spelling seen.
 pub fn list_locations(ctx: &Context, game_slug: &str) -> anyhow::Result<ListLocationsResult> {
-    let slug = ctx.game(game_slug)?.manifest.slug.clone();
-    let locations = locations::list(&ctx.snapshots(), &slug)?;
+    ctx.game(game_slug)?;
+    let locations = locations::list(&ctx.snapshots(), game_slug)?;
     Ok(ListLocationsResult {
-        game_slug: slug,
+        game_slug: game_slug.to_string(),
         locations,
     })
 }
@@ -580,8 +580,8 @@ pub fn rename_location(
     from: &str,
     to: &str,
 ) -> anyhow::Result<RenameLocationResult> {
-    let slug = ctx.game(game_slug)?.manifest.slug.clone();
-    locations::rename(&ctx.lock_backup_root()?, &slug, from, to)
+    ctx.game(game_slug)?;
+    locations::rename(&ctx.lock_backup_root()?, game_slug, from, to)
 }
 
 /// Sets a snapshot's attempt count (pass `0` to reset it).

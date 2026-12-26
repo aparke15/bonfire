@@ -411,6 +411,7 @@ fn parse_kv_line(line: &str) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::app_manifest;
     use std::{fs, time::SystemTime};
 
     #[test]
@@ -425,7 +426,7 @@ mod tests {
         .unwrap();
         fs::write(
             steamapps.join("appmanifest_374320.acf"),
-            "\"AppState\"\n{\n  \"appid\" \"374320\"\n  \"name\" \"DARK SOULS III\"\n  \"installdir\" \"DARK SOULS III\"\n}\n",
+            app_manifest(374320, "DARK SOULS III"),
         )
         .unwrap();
 
@@ -458,7 +459,7 @@ mod tests {
         .unwrap();
         fs::write(
             secondary_steamapps.join("appmanifest_374320.acf"),
-            "\"AppState\"\n{\n  \"appid\" \"374320\"\n  \"name\" \"DARK SOULS III\"\n  \"installdir\" \"DARK SOULS III\"\n}\n",
+            app_manifest(374320, "DARK SOULS III"),
         )
         .unwrap();
 
@@ -482,19 +483,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = fake_steam_root(&dir);
         let steamapps = root.join("steamapps");
-        let manifest = |appid: u32, name: &str| {
-            format!(
-                "\"AppState\"\n{{\n  \"appid\" \"{appid}\"\n  \"name\" \"{name}\"\n  \"installdir\" \"{name}\"\n}}\n"
-            )
-        };
         fs::write(
             steamapps.join("appmanifest_374320.acf"),
-            manifest(374320, "DARK SOULS III"),
+            app_manifest(374320, "DARK SOULS III"),
         )
         .unwrap();
         fs::write(
             steamapps.join("appmanifest_440.acf"),
-            manifest(440, "Team Fortress 2"),
+            app_manifest(440, "Team Fortress 2"),
         )
         .unwrap();
         // Unrelated and unreadable: reading it would fail the discovery.
@@ -502,12 +498,12 @@ mod tests {
         // A name without an app ID: read, and kept only for an app asked for.
         fs::write(
             steamapps.join("appmanifest_copy.acf"),
-            manifest(1245620, "ELDEN RING"),
+            app_manifest(1245620, "ELDEN RING"),
         )
         .unwrap();
         fs::write(
             steamapps.join("appmanifest_other.acf"),
-            manifest(570, "Dota 2"),
+            app_manifest(570, "Dota 2"),
         )
         .unwrap();
 

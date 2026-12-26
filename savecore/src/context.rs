@@ -228,7 +228,7 @@ impl fmt::Debug for Context {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::Fixture;
+    use crate::test_support::{Fixture, app_manifest};
     use std::fs;
 
     fn load(fixture: &Fixture) -> anyhow::Result<Context> {
@@ -306,11 +306,6 @@ mod tests {
     fn steam_finds_a_game_only_the_override_file_names() {
         let fixture = Fixture::ds3();
         let steamapps = fixture.steam_root.join("steamapps");
-        let app_manifest = |appid: u32, name: &str| {
-            format!(
-                "\"AppState\"\n{{\n  \"appid\" \"{appid}\"\n  \"name\" \"{name}\"\n  \"installdir\" \"{name}\"\n}}\n"
-            )
-        };
         fs::write(
             steamapps.join("appmanifest_4000000.acf"),
             app_manifest(4000000, "Another Game"),

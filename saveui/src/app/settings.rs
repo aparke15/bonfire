@@ -70,7 +70,7 @@ pub(super) enum CloseTarget {
 /// Theme picks (`app.theme`, `app.themes`) are deliberately excluded: they
 /// apply and save immediately, so changing them never dirties the form and
 /// Revert never undoes them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct SettingsSnapshot {
     backup_root: Option<String>,
     steam_root_override: Option<String>,
@@ -124,23 +124,7 @@ impl SettingsForm {
             backup_root,
             steam_root_override,
             app,
-            baseline: SettingsSnapshot {
-                backup_root: None,
-                steam_root_override: None,
-                retention: None,
-                hotkeys_enabled: false,
-                quicksave_key: String::new(),
-                quickload_key: String::new(),
-                quitout_key: String::new(),
-                quickload_quits_out: false,
-                notifications: false,
-                sounds: false,
-                close_to_tray: false,
-                start_minimized: false,
-                start_on_login: false,
-                show_game_art: true,
-                show_attempt_count: true,
-            },
+            baseline: SettingsSnapshot::default(),
             section: SettingsSection::default(),
             recording: None,
             confirm_close: None,

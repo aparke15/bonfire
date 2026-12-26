@@ -166,6 +166,8 @@ pub struct SaveUiApp {
     table_rows: snapshot_table::RowCache,
     /// The label being edited in its table cell.
     rename: Option<selection::InlineRename>,
+    /// Who the keys pressed since the last frame were for.
+    last_focus: keys::LastFocus,
     /// A snapshot the table keeps in view after the keyboard moved to it.
     follow: Option<String>,
     /// The M key asked for the Move to menu at the selected row.
@@ -260,6 +262,7 @@ impl SaveUiApp {
             table_order: Vec::new(),
             table_rows: Default::default(),
             rename: None,
+            last_focus: Default::default(),
             follow: None,
             open_move_menu: false,
             details_open: false,
@@ -784,6 +787,7 @@ impl eframe::App for SaveUiApp {
         self.show_restore_dialog(root.ctx());
         self.show_backup_dialog(root.ctx());
         self.show_toasts(root.ctx());
+        self.last_focus = keys::LastFocus::now(root.ctx());
     }
 }
 

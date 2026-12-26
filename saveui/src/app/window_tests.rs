@@ -8,6 +8,8 @@ pub(super) struct Window {
     fixture: Fixture,
     ctx: egui::Context,
     pub(super) app: SaveUiApp,
+    /// The accessible name of the widget that has the keyboard.
+    focused: String,
 }
 
 impl Window {
@@ -40,7 +42,13 @@ impl Window {
         };
         let ctx = egui::Context::default();
         let app = SaveUiApp::without_tray(&ctx, deps);
-        let mut window = Self { fixture, ctx, app };
+        ctx.enable_accesskit();
+        let mut window = Self {
+            fixture,
+            ctx,
+            app,
+            focused: String::new(),
+        };
         window.settle();
         (window, ids)
     }
@@ -63,6 +71,12 @@ impl Window {
             eframe::App::ui(app, ui, &mut frame);
         });
         output.textures_delta.clear();
+        let update = output.platform_output.accesskit_update.unwrap();
+        let focused = update.nodes.iter().find(|(id, _)| *id == update.focus);
+        self.focused = focused
+            .and_then(|(_, node)| node.label().or(node.value()))
+            .unwrap_or_default()
+            .to_owned();
     }
 
     /// Draws frames until the background jobs are done and shown.
@@ -83,12 +97,16 @@ impl Window {
 
     /// Presses and lets go of `key`, then lets its effects finish.
     fn press(&mut self, key: Key) {
+        self.press_with(Modifiers::NONE, key);
+    }
+
+    fn press_with(&mut self, modifiers: Modifiers, key: Key) {
         let event = |pressed| Event::Key {
             key,
             physical_key: None,
             pressed,
             repeat: false,
-            modifiers: Modifiers::NONE,
+            modifiers,
         };
         self.frame(vec![event(true), event(false)]);
         self.settle();
@@ -105,6 +123,22 @@ impl Window {
         self.frame(vec![button(true)]);
         self.frame(vec![button(false)]);
         self.settle();
+    }
+
+    /// Presses Tab until the widget called `name` has the keyboard.
+    fn tab_to(&mut self, name: &str) {
+        for _ in 0..200 {
+            self.press(Key::Tab);
+            if self.focused == name {
+                return;
+            }
+        }
+        panic!("Tab never reached {name}");
+    }
+
+    fn quick_slot(&self) -> Option<String> {
+        let snapshots = api::game_snapshots(&self.fixture.ctx(), "ds3").unwrap();
+        snapshots.quick.current
     }
 
     /// The label saved for snapshot `id`.
@@ -137,4 +171,70 @@ fn renaming_a_filtered_out_snapshot_starts_from_its_label() {
     window.click(egui::pos2(560.0, 700.0));
 
     assert_eq!(window.saved_label(&middle).as_deref(), Some("Margit"));
+}
+
+#[test]
+fn enter_and_space_on_a_focused_button_only_press_it() {
+    let (mut window, [oldest, _, newest]) = Window::open();
+    window.app.select_snapshot(Some(oldest));
+    window.settle();
+    window.tab_to("Hotkey target");
+
+    window.press(Key::Enter);
+    assert_eq!(window.quick_slot().as_ref(), Some(&newest));
+    window.press(Key::Space);
+    assert!(window.app.details_open);
+}
+
+#[test]
+fn enter_and_space_reach_the_table_when_nothing_is_focused() {
+    let (mut window, [oldest, ..]) = Window::open();
+    window.app.select_snapshot(Some(oldest.clone()));
+    window.settle();
+
+    window.press(Key::Space);
+    assert!(!window.app.details_open);
+    window.press(Key::Enter);
+    assert_eq!(window.quick_slot(), Some(oldest));
+}
+
+#[test]
+fn enter_in_a_text_field_leaves_the_quick_slot() {
+    let (mut window, [oldest, _, newest]) = Window::open();
+    window.app.select_snapshot(Some(oldest));
+    window.settle();
+
+    window.press_with(Modifiers::COMMAND, Key::F);
+    window.frame(vec![Event::Text("quick".into())]);
+    window.press(Key::Enter);
+    assert_eq!(window.app.text_filter, "quick");
+    assert_eq!(window.quick_slot().as_ref(), Some(&newest));
+
+    window.app.focus_label = true;
+    window.settle();
+    window.press(Key::Enter);
+    assert_eq!(window.quick_slot().as_ref(), Some(&newest));
+}
+
+#[test]
+fn esc_in_a_text_field_leaves_the_details_open() {
+    let (mut window, [oldest, ..]) = Window::open();
+    window.app.select_snapshot(Some(oldest.clone()));
+    window.settle();
+
+    window.press_with(Modifiers::COMMAND, Key::F);
+    window.frame(vec![Event::Text("quick".into())]);
+    window.press(Key::Escape);
+    assert_eq!(window.app.text_filter, "");
+    assert!(window.app.details_open);
+
+    window.app.focus_label = true;
+    window.settle();
+    window.frame(vec![Event::Text("typed".into())]);
+    window.press(Key::Escape);
+    assert_eq!(window.saved_label(&oldest), None);
+    assert!(window.app.details_open);
+
+    window.press(Key::Escape);
+    assert!(!window.app.details_open);
 }

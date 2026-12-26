@@ -146,6 +146,14 @@ pub fn run() -> anyhow::Result<()> {
             Err(error) => eprintln!("can't write the log file {path}: {error}"),
         }
     }
+    if settings.start_on_login
+        && let Err(error) = autostart::refresh()
+    {
+        hub.log(
+            hub::LogLevel::Error,
+            format!("couldn't update the start on login entry: {error:#}"),
+        );
+    }
     {
         let wake = shared.clone();
         hub.set_repaint(Some(Box::new(move || wake.wake())));

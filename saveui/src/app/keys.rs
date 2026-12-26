@@ -27,7 +27,7 @@ impl SaveUiApp {
     }
 
     /// No dialog, popup, text field or label editor has the keyboard.
-    fn keys_free(&self, ctx: &egui::Context) -> bool {
+    pub(super) fn keys_free(&self, ctx: &egui::Context) -> bool {
         !self.modal_open()
             && self.rename.is_none()
             && !ctx.text_edit_focused()

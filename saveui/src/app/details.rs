@@ -121,11 +121,7 @@ impl SaveUiApp {
             return;
         };
         if self.details_open
-            && self.dialog.is_none()
-            && self.restore.is_none()
-            && self.rename.is_none()
-            && !ctx.text_edit_focused()
-            && !egui::Popup::is_any_open(&ctx)
+            && self.keys_free(&ctx)
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.details_open = false;

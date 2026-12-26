@@ -702,10 +702,8 @@ impl Dialog {
 impl SaveUiApp {
     pub(super) fn folder_shortcut(&mut self, ctx: &egui::Context) {
         if self.view == View::Game
-            && !self.modal_open()
             && self.selected_game().is_some()
-            && !ctx.text_edit_focused()
-            && !egui::Popup::is_any_open(ctx)
+            && self.keys_free(ctx)
             && ctx.input_mut(|input| {
                 input.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::N)
             })

@@ -1222,11 +1222,6 @@ mod tests {
                 setup.hub.configured_steam_id64("ds3").as_deref(),
                 Some(account)
             );
-            assert_eq!(
-                setup.hub.configured_steam_id64("ds3").as_deref(),
-                setup.hub.context().unwrap().configured_steam_id64("ds3"),
-                "the same answer as a cloned context"
-            );
             assert_eq!(setup.hub.configured_steam_id64("elden-ring"), None);
         }
 

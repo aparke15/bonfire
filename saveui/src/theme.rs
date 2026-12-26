@@ -209,7 +209,8 @@ impl Surfaces {
         }
     }
 
-    pub fn all(&self) -> [Color32; 5] {
+    /// `color`'s contrast on the surface where it's hardest to read.
+    pub fn worst_contrast(&self, color: Color32) -> f32 {
         [
             self.base,
             self.panel,
@@ -217,14 +218,9 @@ impl Surfaces {
             self.pressed,
             self.selection,
         ]
-    }
-
-    /// `color`'s contrast on the surface where it's hardest to read.
-    pub fn worst_contrast(&self, color: Color32) -> f32 {
-        self.all()
-            .into_iter()
-            .map(|surface| contrast(color, surface))
-            .fold(f32::INFINITY, f32::min)
+        .into_iter()
+        .map(|surface| contrast(color, surface))
+        .fold(f32::INFINITY, f32::min)
     }
 }
 

@@ -967,7 +967,6 @@ fn primary_button_palette(tokens: &Tokens) -> (Color32, Color32, Color32, Color3
     (fill, hover_fill, active_fill, text, keycap_fill)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn action_button(
     ui: &mut Ui,
     label: &str,

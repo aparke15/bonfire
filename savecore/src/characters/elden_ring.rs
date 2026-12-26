@@ -26,7 +26,7 @@ mod places;
 
 use super::layout::{Container, Level, Plain, SaveInfo, SaveLayout, u32_at};
 use crate::{
-    detect::summary::{self, InUse, PlayTime},
+    detect::summary::{self, InUse},
     snapshot::PlayTimes,
 };
 use std::ops::Range;
@@ -108,26 +108,19 @@ fn summary_place(summary: &[u8]) -> Option<&'static str> {
 fn played_slot(current: &SaveInfo, previous: Option<&PlayTimes>) -> Option<usize> {
     // Another account's save says nothing about this one's characters.
     let previous = previous.filter(|previous| previous.steam_id64 == current.steam_id64);
-    summary::played_slot(
-        &slot_times(current),
-        previous.map(summary::previous_slots).as_deref(),
-    )
-}
-
-fn slot_times(info: &SaveInfo) -> Vec<PlayTime> {
-    info.slots
-        .iter()
-        .map(|slot| PlayTime {
-            in_use: slot.active,
-            seconds_played: slot.seconds_played,
-        })
-        .collect()
+    summary::played_slot(&recorded(current), previous)
 }
 
 /// The slots' play times and the account, as the game's next snapshot
 /// compares them (see [`PlayTimes`]).
 fn recorded(info: &SaveInfo) -> PlayTimes {
-    summary::recorded(info.steam_id64, &slot_times(info))
+    PlayTimes {
+        steam_id64: info.steam_id64,
+        seconds_played: std::array::from_fn(|index| {
+            let slot = &info.slots[index];
+            slot.active.then_some(slot.seconds_played)
+        }),
+    }
 }
 
 /// The play times the game's next snapshot compares with this file's (see

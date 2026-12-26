@@ -287,13 +287,13 @@ impl SaveLayout {
                 let bytes = menu
                     .get(self.summary(index))
                     .context("the menu block is too small for its summaries")?;
-                let active = summary.play_time.in_use;
+                let active = summary.in_use;
                 Ok(Slot {
                     index,
                     active,
                     name: self.name.and_then(|at| name(&bytes[at..])),
                     level: self.level.map(|level| level.read(bytes)),
-                    seconds_played: summary.play_time.seconds_played,
+                    seconds_played: summary.seconds_played,
                     place: active.then(|| (self.place)(bytes)).flatten(),
                     checksum_ok: false,
                 })

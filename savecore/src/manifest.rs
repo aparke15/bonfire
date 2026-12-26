@@ -99,22 +99,17 @@ fn validate_template(template: &str) -> anyhow::Result<()> {
     }
     let mut rest = template;
     while let Some(start) = rest.find('{') {
-        let after = &rest[start + 1..];
-        let Some(end) = after.find('}') else {
+        let Some(len) = rest[start..].find('}') else {
             bail!("has an unclosed '{{'");
         };
-        let token = &after[..end];
+        let (token, after) = rest[start..].split_at(len + 1);
         if !KNOWN_TOKENS.contains(&token) {
             bail!(
-                "uses unknown token {{{token}}}; known tokens: {}",
-                KNOWN_TOKENS
-                    .iter()
-                    .map(|token| format!("{{{token}}}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                "uses unknown token {token}; known tokens: {}",
+                KNOWN_TOKENS.join(", ")
             );
         }
-        rest = &after[end + 1..];
+        rest = after;
     }
     let steam_tokens = SteamIdToken::ALL
         .iter()

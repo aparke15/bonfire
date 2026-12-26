@@ -37,11 +37,11 @@ const STEAM_ID64_BASE: u64 = 76_561_197_960_265_728;
 
 /// Every `{token}` a save location may contain.
 pub const KNOWN_TOKENS: [&str; 5] = [
-    "steamLibrary",
-    "installDir",
-    "steamId64",
-    "steamId64Hex",
-    "steamAccountId",
+    STEAM_LIBRARY_TOKEN,
+    INSTALL_DIR_TOKEN,
+    SteamIdToken::Decimal.placeholder(),
+    SteamIdToken::Hex.placeholder(),
+    SteamIdToken::AccountId.placeholder(),
 ];
 
 /// How a save path spells the Steam account.
@@ -58,7 +58,7 @@ pub(crate) enum SteamIdToken {
 impl SteamIdToken {
     pub(crate) const ALL: [Self; 3] = [Self::Decimal, Self::Hex, Self::AccountId];
 
-    pub(crate) fn placeholder(self) -> &'static str {
+    pub(crate) const fn placeholder(self) -> &'static str {
         match self {
             Self::Decimal => "{steamId64}",
             Self::Hex => "{steamId64Hex}",

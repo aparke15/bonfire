@@ -223,7 +223,7 @@ fn quick_reports_a_corrupt_quick_slot_alongside_the_quicksaves() {
 fn quick_selection_flags_are_exclusive() {
     let fixture = Fixture::new();
     let output = fixture.run(&["quick", "ds3", "--older", "--newer"]);
-    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("cannot be used with"));
 }
 
 #[test]

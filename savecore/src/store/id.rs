@@ -1,7 +1,6 @@
 //! The [`SnapshotId`]: the name of a snapshot in the backup root.
 
 use anyhow::bail;
-use serde::{Serialize, Serializer};
 use std::fmt;
 
 /// The name of a snapshot in the backup root, written `<game>/<name>`.
@@ -10,7 +9,7 @@ use std::fmt;
 /// gives two snapshots of a game the same one. Names are zero-padded
 /// timestamps with an optional `-NN` suffix, so within a game the order of
 /// IDs is creation order.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct SnapshotId {
     game: String,
     name: String,
@@ -55,12 +54,6 @@ impl fmt::Display for SnapshotId {
     }
 }
 
-impl Serialize for SnapshotId {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,10 +64,6 @@ mod tests {
         assert_eq!(id.game(), "ds3");
         assert_eq!(id.name(), "20261128T101500.123Z");
         assert_eq!(id.to_string(), "ds3/20261128T101500.123Z");
-        assert_eq!(
-            serde_json::to_value(&id).unwrap(),
-            "ds3/20261128T101500.123Z"
-        );
     }
 
     #[test]

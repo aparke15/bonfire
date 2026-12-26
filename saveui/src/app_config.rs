@@ -170,8 +170,8 @@ pub fn app_settings(doc: &ConfigDocument) -> AppSettings {
     let string_or = |key: &str, default: &str| {
         app.get(key)
             .and_then(Item::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| default.to_string())
+            .unwrap_or(default)
+            .to_string()
     };
     AppSettings {
         hotkeys_enabled: bool_or("hotkeys_enabled", defaults.hotkeys_enabled),
@@ -427,11 +427,8 @@ pub fn set_app_settings(doc: &mut ConfigDocument, settings: &AppSettings) -> any
     set_value(app, "close_to_tray", settings.close_to_tray);
     set_value(app, "start_minimized", settings.start_minimized);
     set_value(app, "start_on_login", settings.start_on_login);
-    let mut games = toml_edit::Array::new();
-    for game in &settings.auto_backup {
-        games.push(game.as_str());
-    }
-    set_value(app, "auto_backup", games);
+    let games = settings.auto_backup.iter().map(String::as_str);
+    set_value(app, "auto_backup", games.collect::<toml_edit::Array>());
     match settings.active_game.as_deref() {
         Some(game) => set_value(app, "active_game", game),
         None => {

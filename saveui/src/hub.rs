@@ -16,6 +16,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
@@ -35,6 +36,9 @@ const DUPLICATE_WINDOW: Duration = Duration::from_millis(400);
 const AUTO_RETRY: Duration = Duration::from_secs(30);
 /// How often the running games are checked, for the window's indicator.
 const RUNNING_POLL: Duration = Duration::from_secs(2);
+/// The same while no window shows the indicator. The check still runs, to warn
+/// about games that hide key presses; quick actions make their own check.
+const HIDDEN_RUNNING_POLL: Duration = Duration::from_secs(10);
 
 /// What to do about [`HubState::keys_hidden`].
 pub const KEYS_HIDDEN_HELP: &str = "Hotkeys can't reach Bonfire while the game has focus. \
@@ -181,7 +185,7 @@ pub struct HubState {
     pub busy: bool,
     pub stopped: bool,
     /// Slugs of the supported games running now (checked every
-    /// [`RUNNING_POLL`]).
+    /// [`RUNNING_POLL`], or [`HIDDEN_RUNNING_POLL`] without a window).
     pub running: BTreeSet<String>,
     /// Those of `running` that Windows hides key presses from the app for
     /// (see [`crate::elevation`]), so hotkeys don't work in them.
@@ -203,6 +207,8 @@ pub struct Hub {
     loader: Arc<Mutex<ContextLoader>>,
     /// The current context, or why it couldn't be built.
     context: Arc<Mutex<Result<Context, String>>>,
+    /// Whether the window is closed to the tray (see [`Hub::set_window_shown`]).
+    window_hidden: Arc<AtomicBool>,
 }
 
 impl Hub {
@@ -250,8 +256,16 @@ impl Hub {
             log_file: Arc::default(),
             loader: Arc::new(Mutex::new(loader)),
             context: Arc::new(Mutex::new(context)),
+            window_hidden: Arc::default(),
         };
         (hub, inbox)
+    }
+
+    /// Tells the hub whether there is a window to keep up to date. Running
+    /// games are checked less often without one, and again soon after it is
+    /// shown.
+    pub fn set_window_shown(&self, shown: bool) {
+        self.window_hidden.store(!shown, Ordering::Relaxed);
     }
 
     /// A clone of the current context.
@@ -565,9 +579,14 @@ impl Worker {
     }
 
     fn check_running(&mut self) {
+        let poll = if self.hub.window_hidden.load(Ordering::Relaxed) {
+            HIDDEN_RUNNING_POLL
+        } else {
+            RUNNING_POLL
+        };
         if self
             .last_running_check
-            .is_some_and(|at| at.elapsed() < RUNNING_POLL)
+            .is_some_and(|at| at.elapsed() < poll)
         {
             return;
         }
@@ -1159,6 +1178,25 @@ mod tests {
             worker.last_running_check = None;
             worker.check_running();
             assert!(running().is_empty());
+        }
+
+        #[test]
+        fn the_poll_slows_down_without_a_window() {
+            let setup = setup();
+            let mut worker = Worker::new(setup.hub.clone());
+            let running = || setup.hub.state.lock().unwrap().running.len();
+            let checked = Instant::now().checked_sub(RUNNING_POLL * 2).unwrap();
+            setup.processes.set_running(DS3_EXE);
+
+            setup.hub.set_window_shown(false);
+            worker.last_running_check = Some(checked);
+            worker.check_running();
+            assert_eq!(running(), 0);
+
+            // Showing the window makes the overdue check due at once.
+            setup.hub.set_window_shown(true);
+            worker.check_running();
+            assert_eq!(running(), 1);
         }
 
         #[test]

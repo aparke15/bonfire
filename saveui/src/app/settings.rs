@@ -912,29 +912,19 @@ impl SaveUiApp {
                     .num_columns(2)
                     .spacing([16.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label("Quicksaves");
-                        ui.add(
-                            egui::DragValue::new(&mut retention.quick)
-                                .range(0..=500)
-                                .suffix(" per game"),
-                        );
-                        ui.end_row();
-
-                        ui.label("Auto-backups");
-                        ui.add(
-                            egui::DragValue::new(&mut retention.auto)
-                                .range(0..=500)
-                                .suffix(" per game"),
-                        );
-                        ui.end_row();
-
-                        ui.label("Safety snapshots");
-                        ui.add(
-                            egui::DragValue::new(&mut retention.safety)
-                                .range(0..=500)
-                                .suffix(" per game"),
-                        );
-                        ui.end_row();
+                        for (label, count) in [
+                            ("Quicksaves", &mut retention.quick),
+                            ("Auto-backups", &mut retention.auto),
+                            ("Safety snapshots", &mut retention.safety),
+                        ] {
+                            ui.label(label);
+                            ui.add(
+                                egui::DragValue::new(count)
+                                    .range(0..=500)
+                                    .suffix(" per game"),
+                            );
+                            ui.end_row();
+                        }
                     });
                 ui.add_space(8.0);
                 ui.label(

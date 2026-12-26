@@ -42,7 +42,7 @@ pub enum LocationSource {
     /// Typed by the player.
     Player,
     /// Read from the save when the snapshot was taken (see
-    /// [`crate::characters::detect_location`]).
+    /// `crate::detect`).
     Detected,
 }
 

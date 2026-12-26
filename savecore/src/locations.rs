@@ -8,7 +8,7 @@
 //! spelling seen (in creation order) is shown.
 //!
 //! A new snapshot of a game Bonfire can read a location from gets one
-//! detected from the save (see [`crate::characters::detect_location`]),
+//! detected from the save (see `crate::detect`),
 //! unless the player typed one. Setting or renaming a location makes it the
 //! player's ([`LocationSource`]).
 

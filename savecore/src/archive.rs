@@ -110,7 +110,7 @@ pub fn inventory(path: &Utf8Path) -> anyhow::Result<Vec<ArchiveEntry>> {
             continue;
         }
         let name = entry.name()?.into_owned();
-        validate_entry(&name, entry.unix_mode(), entry.is_symlink())?;
+        validate_entry(&name, entry.unix_mode())?;
         entries.push(ArchiveEntry {
             path: name,
             size: entry.size(),
@@ -159,21 +159,19 @@ fn open(path: &Utf8Path) -> anyhow::Result<ZipArchive<fs::File>> {
     ZipArchive::new(file).with_context(|| format!("{path} is not a readable zip archive"))
 }
 
-fn validate_entry(name: &str, unix_mode: Option<u32>, is_symlink: bool) -> anyhow::Result<()> {
+fn validate_entry(name: &str, unix_mode: Option<u32>) -> anyhow::Result<()> {
     let file_type = unix_mode.map(|mode| mode & 0o170000).unwrap_or(0);
-    if is_symlink || (file_type != 0 && file_type != 0o100000) {
+    if file_type != 0 && file_type != 0o100000 {
         bail!("unsupported zip entry type: {name}");
     }
     validate_entry_path(name)
 }
 
 pub(crate) fn validate_entry_path(name: &str) -> anyhow::Result<()> {
-    if name.is_empty() || name.contains('\\') || name.contains(':') {
-        bail!("unsafe zip entry path: {name}");
-    }
-    let path = Path::new(name);
-    if path.is_absolute()
-        || !path
+    if name.is_empty()
+        || name.contains('\\')
+        || name.contains(':')
+        || !Path::new(name)
             .components()
             .all(|part| matches!(part, Component::Normal(_)))
     {

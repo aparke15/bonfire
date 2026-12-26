@@ -12,6 +12,7 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 - Copying a character with both `ER0000.sl2` and Seamless Co-op's `ER0000.co2` in the live save (or Dark Souls III's pair) can no longer overwrite a character you didn't pick. **Into your save** listed the slots of the `.sl2` while the copy went to the `.co2`. It now always lists the file the copy writes to, and changing the file clears **Replace**. When the live save has no such file, **Copy character** is disabled instead of failing.
 - Changing the retention counts, the backup folder or a game's Steam account now reaches auto-backup at once. An auto-backup that was already running kept the settings it started with, so it could delete auto snapshots the new count keeps, write to the old folder, or never back up the account you picked.
 - Renaming a snapshot with F2 always starts from its label. With the details panel closed and the snapshot's row filtered out, the field opened empty and clicking away erased the label.
+- Deleting, moving or restoring several snapshots at once keeps the window right when one of them fails, because a file in its folder is open, for example. The ones already done stayed in the table as they were, without an Undo, and trying again failed on them. The table now shows them where they went, with an Undo for just those, and the error for the rest.
 
 ## [0.1.0-beta.5] - 2026-12-22
 

@@ -415,32 +415,6 @@ mod tests {
     use std::{fs, time::SystemTime};
 
     #[test]
-    fn discovers_apps_from_fake_steam_root() {
-        let root = unique_temp_dir("fake-steam-root");
-        let steamapps = root.join("steamapps");
-        fs::create_dir_all(&steamapps).unwrap();
-        fs::write(
-            steamapps.join("libraryfolders.vdf"),
-            "\"libraryfolders\"\n{\n}\n",
-        )
-        .unwrap();
-        fs::write(
-            steamapps.join("appmanifest_374320.acf"),
-            app_manifest(374320, "DARK SOULS III"),
-        )
-        .unwrap();
-
-        let install = discover(std::slice::from_ref(&root), &HashSet::from([374320])).unwrap();
-        let app = install.apps.get(&374320).unwrap();
-
-        assert_eq!(install.roots, vec![root.clone()]);
-        assert_eq!(app.steamapps_dir, steamapps);
-        assert_eq!(app.install_dir, steamapps.join("common/DARK SOULS III"));
-
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn discovers_apps_from_secondary_libraryfolders_path() {
         let root = unique_temp_dir("fake-steam-root-secondary");
         let primary_steamapps = root.join("steamapps");
@@ -521,6 +495,7 @@ mod tests {
             install.apps[&1245620].install_dir,
             steamapps.join("common/ELDEN RING")
         );
+        assert_eq!(install.roots, [root]);
         assert_eq!(install.libraries, [steamapps]);
     }
 

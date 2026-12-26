@@ -470,14 +470,6 @@ impl SaveUiApp {
         {
             snapshot.attempts = attempts;
         }
-        if let Some(details) = &mut self.details
-            && details.snapshot.id == id
-        {
-            details.snapshot.attempts = attempts;
-            if let Some(metadata) = &mut details.metadata {
-                metadata.attempts = attempts;
-            }
-        }
     }
 
     /// Changes app settings in `config.toml` and tells the hub.

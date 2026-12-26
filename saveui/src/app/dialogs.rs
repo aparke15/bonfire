@@ -821,11 +821,6 @@ impl SaveUiApp {
                     self.dialog = None;
                 }
                 let previous = self.toasts.take_pending_moves(&ids);
-                if let Some(details) = &mut self.details
-                    && ids.iter().any(|id| id == &details.snapshot.id)
-                {
-                    details.snapshot.folder = folder.clone();
-                }
                 self.toasts
                     .push_undo(build_move_toast(game, previous, folder.as_deref()));
                 message
@@ -835,12 +830,6 @@ impl SaveUiApp {
                 uniform_folder,
                 message,
             }) => {
-                if let Some(details) = &mut self.details
-                    && let Some((_, folder)) =
-                        moves.iter().find(|(id, _)| id == &details.snapshot.id)
-                {
-                    details.snapshot.folder = folder.clone();
-                }
                 let uniform = uniform_folder.as_ref().map(|folder| folder.as_deref());
                 self.toasts
                     .push_info(build_move_back_message(moves.len(), uniform));
@@ -931,14 +920,8 @@ impl SaveUiApp {
                 // Shown at once; the reload below confirms it.
                 if same_game {
                     for (id, location) in &changes {
-                        let location = locations::normalize(location.as_deref());
                         if let Some(snapshot) = self.snapshots.iter_mut().find(|s| &s.id == id) {
-                            snapshot.location = location.clone();
-                        }
-                        if let Some(details) = &mut self.details
-                            && &details.snapshot.id == id
-                        {
-                            details.snapshot.location = location;
+                            snapshot.location = locations::normalize(location.as_deref());
                         }
                     }
                 }

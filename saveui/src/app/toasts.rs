@@ -939,9 +939,6 @@ impl SaveUiApp {
                     .log(LogLevel::Info, format!("Label saved for {id}"));
                 if self.selected_snapshot.as_deref() == Some(id) {
                     self.label_edit = summary.label.clone().unwrap_or_default();
-                    if let Some(details) = &mut self.details {
-                        details.snapshot.label = summary.label.clone();
-                    }
                 }
                 match pending {
                     Some(PendingRename { is_undo: true, .. }) => {

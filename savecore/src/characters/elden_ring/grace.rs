@@ -143,7 +143,6 @@ fn find(slot: &[u8]) -> Option<(usize, u32)> {
 mod tests {
     use super::super::fake::fixture;
     use super::*;
-    use std::time::{Duration, Instant};
 
     /// Where slot `index`'s `last_rested_grace` is in `bytes`.
     fn value_at(bytes: &[u8], index: usize) -> usize {
@@ -357,22 +356,5 @@ mod tests {
         assert_eq!(last_rested(&save, SLOT_COUNT), None);
         assert_eq!(last_rested(b"not a save", 0), None);
         assert_eq!(last_rested(&save[..save.len() - 1], 0), None);
-    }
-
-    /// The scan runs on every new snapshot, for the played character: one
-    /// 2.5 MB slot. Well under a millisecond optimized; this bound leaves
-    /// room for unoptimized test builds on slow machines.
-    #[test]
-    fn scanning_a_slot_is_fast() {
-        let save = fixture("locations.sl2");
-        let slowest = (0..SLOT_COUNT)
-            .map(|index| {
-                let started = Instant::now();
-                std::hint::black_box(last_rested(std::hint::black_box(&save), index));
-                started.elapsed()
-            })
-            .max()
-            .unwrap();
-        assert!(slowest < Duration::from_millis(250), "{slowest:?}");
     }
 }

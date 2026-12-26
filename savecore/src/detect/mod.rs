@@ -151,17 +151,7 @@ mod tests {
     const ME: u64 = 76_561_198_000_000_000;
 
     fn back_up(fixture: &Fixture, game: &str, location: Option<&str>) -> SnapshotMetadata {
-        api::backup_game(
-            &fixture.ctx(),
-            &BackupRequest {
-                game_slug: game.into(),
-                location: location.map(str::to_string),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .metadata
-        .unwrap()
+        back_up_into(fixture, game, location).1
     }
 
     fn located(metadata: &SnapshotMetadata) -> (Option<&str>, Option<LocationSource>) {

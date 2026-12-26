@@ -334,15 +334,8 @@ pub(super) fn compare_natural_ci(mut a: &str, mut b: &str) -> Ordering {
     }
 }
 
-/// Pure comparator for snapshot table rows:
-/// - Label: case-insensitive natural order; unlabelled last in both directions.
-/// - Kind: manual → quick → auto → safety → incomplete.
-/// - Folder: user's folder order; unfiled last in both directions.
-/// - Location: case-insensitive; none last in both directions.
-/// - When: creation time (or ID timestamp); unknown times last in both directions.
-/// - Attempts: numeric quickload count.
-/// - Size: archive size; unknown sizes last in both directions.
-/// - Ties: When (newest first, unknown last), then snapshot ID.
+/// Compares two rows for `sort`. Rows missing the sorted value come last in
+/// both directions.
 fn compare_rows(sort: Sort, folder_order: &[FolderInfo], a: &Row, b: &Row) -> Ordering {
     let orient = |ord: Ordering| if sort.descending { ord.reverse() } else { ord };
     let primary = match sort.column {

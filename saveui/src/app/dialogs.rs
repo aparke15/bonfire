@@ -861,6 +861,10 @@ impl SaveUiApp {
                 self.trash_state
                     .clear_ids(restored.iter().map(|snapshot| snapshot.id.as_str()));
                 let count = restored.len();
+                let restored_text = match count {
+                    1 => "Restored from Trash".to_owned(),
+                    n => format!("Restored {n} snapshots from Trash"),
+                };
                 if let Some(quick_id) = restore_quick_slot {
                     let today = Local::now().date_naive();
                     let restored_name = restored
@@ -884,16 +888,10 @@ impl SaveUiApp {
                             LogLevel::Warning,
                             "Wait for the current quick slot change to finish",
                         );
-                        self.toasts.push_info(match count {
-                            1 => "Restored from Trash".to_owned(),
-                            n => format!("Restored {n} snapshots from Trash"),
-                        });
+                        self.toasts.push_info(restored_text);
                     }
                 } else {
-                    self.toasts.push_info(match count {
-                        1 => "Restored from Trash".to_owned(),
-                        n => format!("Restored {n} snapshots from Trash"),
-                    });
+                    self.toasts.push_info(restored_text);
                 }
                 message
             }

@@ -1,5 +1,7 @@
 //! Showing a file or folder in the desktop's file manager.
 
+use crate::hub::{Hub, LogLevel};
+use camino::Utf8PathBuf;
 use std::{io, path::Path, process::Command};
 
 /// Opens the file manager at `path`'s parent with `path` selected where the
@@ -7,6 +9,18 @@ use std::{io, path::Path, process::Command};
 /// so call it off the UI thread.
 pub fn show_item(path: &Path) -> io::Result<()> {
     platform::show_item(path)
+}
+
+/// Calls [`show_item`] on its own thread and logs a failure to `hub`.
+pub fn show_item_in_background(hub: Hub, path: Utf8PathBuf) {
+    std::thread::spawn(move || {
+        if let Err(error) = show_item(path.as_std_path()) {
+            hub.log(
+                LogLevel::Warning,
+                format!("couldn't show {path} in the file manager: {error}"),
+            );
+        }
+    });
 }
 
 /// Opens `path` itself in the file manager. Call it off the UI thread.

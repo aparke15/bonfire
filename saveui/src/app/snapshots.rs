@@ -21,7 +21,6 @@ use savecore::{
     config::ConfigDocument,
     types::{DetectGame, FolderInfo, QuickSelection, SnapshotSummary},
 };
-use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SnapshotEmpty {
@@ -617,15 +616,7 @@ impl SaveUiApp {
                 self.toasts.push_info(toast);
             }
             SnapshotAction::ShowInFileManager { dir } => {
-                let hub = self.deps.hub.clone();
-                std::thread::spawn(move || {
-                    if let Err(error) = file_manager::show_item(Path::new(&dir)) {
-                        hub.log(
-                            LogLevel::Warning,
-                            format!("couldn't show {dir} in the file manager: {error}"),
-                        );
-                    }
-                });
+                file_manager::show_item_in_background(self.deps.hub.clone(), dir.into());
             }
             action => {
                 match &action {

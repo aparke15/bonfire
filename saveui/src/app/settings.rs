@@ -4,7 +4,7 @@
 use super::{SaveUiApp, View};
 use crate::{
     app_config::{self, AppSettings},
-    autostart,
+    autostart, file_manager,
     hub::{HubCommand, LogLevel},
     jobs::Job,
     theme,
@@ -360,21 +360,6 @@ fn capture_recorded_hotkey(ctx: &egui::Context) -> CaptureOutcome {
         }
         outcome
     })
-}
-
-/// Shows `path` in the system file manager.
-fn reveal(path: &camino::Utf8Path) {
-    #[cfg(windows)]
-    let result = std::process::Command::new("explorer")
-        .arg(format!("/select,{}", path.as_str().replace('/', "\\")))
-        .spawn();
-    #[cfg(not(windows))]
-    let result = std::process::Command::new("xdg-open")
-        .arg(path.parent().unwrap_or(path).as_str())
-        .spawn();
-    if let Err(error) = result {
-        eprintln!("can't open the file manager: {error}");
-    }
 }
 
 impl SaveUiApp {
@@ -1038,7 +1023,7 @@ impl SaveUiApp {
                         .on_hover_text("Show in file manager")
                         .clicked()
                     {
-                        reveal(&path);
+                        file_manager::show_item_in_background(self.deps.hub.clone(), path);
                     }
                 });
                 ui.end_row();

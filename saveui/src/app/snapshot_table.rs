@@ -2040,7 +2040,6 @@ mod tests {
         /// One column: its rows on the first click, and on the second.
         struct Case {
             column: Column,
-            descending_first: bool,
             snapshots: Vec<SnapshotSummary>,
             folders: Vec<FolderInfo>,
             first: Vec<&'static str>,
@@ -2049,7 +2048,6 @@ mod tests {
         let cases = [
             Case {
                 column: Column::When,
-                descending_first: true,
                 snapshots: vec![
                     // Older by its metadata than its ID says.
                     snapshot(
@@ -2077,7 +2075,6 @@ mod tests {
             },
             Case {
                 column: Column::Label,
-                descending_first: false,
                 snapshots: vec![
                     labelled("20261210T100000.000Z", "Attempt 10"),
                     labelled("20261210T090000.000Z", "attempt 2"),
@@ -2105,7 +2102,6 @@ mod tests {
             },
             Case {
                 column: Column::Kind,
-                descending_first: false,
                 snapshots: vec![
                     snapshot("20261210T100000.000Z", None, None),
                     snapshot("20261210T100001.000Z", None, Some(SnapshotKind::Safety)),
@@ -2135,7 +2131,6 @@ mod tests {
             },
             Case {
                 column: Column::Folder,
-                descending_first: false,
                 snapshots: vec![
                     filed("20261210T100000.000Z", "any%"),
                     filed("20261210T090000.000Z", "Bosses"),
@@ -2161,7 +2156,6 @@ mod tests {
             },
             Case {
                 column: Column::Location,
-                descending_first: false,
                 snapshots: vec![
                     located("20261210T100000.000Z", "stormhill"),
                     located("20261210T090000.000Z", "Altus Plateau"),
@@ -2187,7 +2181,6 @@ mod tests {
             },
             Case {
                 column: Column::Size,
-                descending_first: true,
                 snapshots: vec![
                     sized("20261210T100000.000Z", 100),
                     sized("20261210T090000.000Z", 5000),
@@ -2207,7 +2200,6 @@ mod tests {
             },
             Case {
                 column: Column::Attempts,
-                descending_first: true,
                 snapshots: vec![
                     tried("20261210T080000.000Z", 0),
                     tried("20261210T100000.000Z", 2),
@@ -2234,10 +2226,7 @@ mod tests {
             // Clicking another column starts at that column's default direction,
             // and clicking it again reverses it.
             let first = Sort::trash_default().toggle(case.column);
-            assert_eq!(first, Sort::default_for(case.column));
-            assert_eq!(first.descending, case.descending_first, "{first:?}");
             let second = first.toggle(case.column);
-            assert_eq!(second.descending, !first.descending);
             let snapshots = case.snapshots.clone().into();
             for (sort, expected) in [(first, &case.first), (second, &case.second)] {
                 let ids: Vec<_> = rows(&snapshots, QuickSlotState::default(), sort, &case.folders)

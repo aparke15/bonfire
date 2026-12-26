@@ -72,7 +72,6 @@ pub(crate) struct Resolved {
     slug: String,
     pid: u32,
     base: u64,
-    pointer_size: u8,
     flag_global: u64,
     in_game_global: u64,
     /// The in-game field's offset, for the game's version.
@@ -229,7 +228,7 @@ impl Attached {
     }
 
     fn read_pointer(&self, address: u64) -> anyhow::Result<u64> {
-        if self.resolved.pointer_size == 4 {
+        if self.spec.pointer_size == 4 {
             return self.read_u32(address).map(u64::from);
         }
         let mut bytes = [0u8; 8];
@@ -305,7 +304,6 @@ fn resolve(
         slug: spec.slug.to_string(),
         pid,
         base,
-        pointer_size: image.pointer_size,
         flag_global,
         in_game_global,
         in_game_offset,

@@ -207,7 +207,7 @@ fn validate_set_location(draft: &str, previous: &[(String, Option<String>)]) -> 
     let unchanged = previous
         .iter()
         .all(|(_, old)| locations::normalize(old.as_deref()) == location);
-    if previous.is_empty() || unchanged {
+    if unchanged {
         return validation;
     }
     validation.action = Some(DialogAction::Submit(Organize::SetLocation {
@@ -727,22 +727,16 @@ impl SaveUiApp {
     /// Asks for the location of snapshots `ids` (a multi-selection sets them
     /// all), suggesting the game's locations.
     pub(super) fn open_set_location(&mut self, ids: Vec<String>) {
-        if ids.is_empty() {
-            return;
-        }
         let selected: Vec<&SnapshotSummary> = ids
             .iter()
             .filter_map(|id| self.snapshots.iter().find(|snapshot| &snapshot.id == id))
             .collect();
-        let previous = ids
+        if selected.is_empty() {
+            return;
+        }
+        let previous = selected
             .iter()
-            .map(|id| {
-                let location = selected
-                    .iter()
-                    .find(|snapshot| &snapshot.id == id)
-                    .and_then(|snapshot| snapshot.location.clone());
-                (id.clone(), location)
-            })
+            .map(|snapshot| (snapshot.id.clone(), snapshot.location.clone()))
             .collect();
         let retention_note = any_rotates_out(&selected);
         self.open_folder_dialog(Dialog::set_location(

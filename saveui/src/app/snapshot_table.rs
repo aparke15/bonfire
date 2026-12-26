@@ -1230,8 +1230,6 @@ impl TableCore<'_> {
                 ui.set_height(ROW_HEIGHT * lines.len() as f32);
                 let top = ui.max_rect().top();
                 let x = ui.max_rect().x_range();
-                // The scroll bar can take some of the width the header had.
-                let layout = Layout::new(self.columns, x);
                 let reveal = self.reveal.and_then(position);
                 if let Some(index) = reveal.or(keyboard_menu).or(keyboard_move) {
                     let y = top + index as f32 * ROW_HEIGHT;

@@ -357,8 +357,8 @@ pub fn prune(ctx: &Context, game_slug: Option<&str>, dry_run: bool) -> anyhow::R
     })
 }
 
-/// The character slots in a game's live save or in a snapshot (games
-/// whose manifest names a character format: Elden Ring).
+/// The character slots in a game's live save or in a snapshot, for games
+/// whose manifest names a character format.
 pub fn list_characters(
     ctx: &Context,
     request: &CharactersRequest,

@@ -46,6 +46,7 @@ mod snapshot_table;
 mod snapshots;
 mod toasts;
 mod trash;
+use characters::CharacterRead;
 
 pub struct AppDeps {
     pub hub: Hub,
@@ -81,6 +82,9 @@ struct CharactersTab {
     source_file: Option<String>,
     source_slots: Option<Result<CharactersResult, String>>,
     live_slots: Option<Result<CharactersResult, String>>,
+    /// The live save's file last asked for, which is the one a copy writes;
+    /// `None` is the main one.
+    live_file: Option<String>,
     from: Option<usize>,
     to: Option<usize>,
     replace: bool,
@@ -425,10 +429,19 @@ impl SaveUiApp {
     }
 
     fn spawn_characters(&mut self, live: bool, source: bool, account_changed: bool) {
+        let reads = self.characters.start_reads(live, source);
+        self.spawn_character_reads(reads, account_changed);
+    }
+
+    fn spawn_character_reads(
+        &mut self,
+        reads: impl IntoIterator<Item = CharacterRead>,
+        account_changed: bool,
+    ) {
         let Some(game) = self.selected_game.clone() else {
             return;
         };
-        for read in self.characters.start_reads(live, source) {
+        for read in reads {
             self.jobs.spawn(Job::Characters {
                 live: read.live,
                 game: game.clone(),
@@ -659,12 +672,19 @@ impl SaveUiApp {
                     live,
                     game,
                     snapshot,
+                    file,
                     result,
                 } => {
                     if self.selected_game.as_deref() != Some(&game) {
                         continue;
                     }
-                    self.characters.finish_read(live, snapshot, result);
+                    let read = CharacterRead {
+                        live,
+                        snapshot,
+                        file,
+                    };
+                    let next = self.characters.finish_read(read, result);
+                    self.spawn_character_reads(next, false);
                 }
                 Done::CopyCharacter { game, result } => match result {
                     Ok(result) => {

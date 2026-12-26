@@ -254,6 +254,7 @@ pub enum Done {
         live: bool,
         game: String,
         snapshot: Option<String>,
+        file: Option<String>,
         result: Outcome<CharactersResult>,
     },
     CopyCharacter {
@@ -434,7 +435,7 @@ fn run(job: Job, hub: &Hub) -> Done {
                     &CharactersRequest {
                         game_slug: game.clone(),
                         snapshot: snapshot.clone(),
-                        file,
+                        file: file.clone(),
                         // The core applies the configured Steam account.
                         steam_id64: None,
                     },
@@ -444,6 +445,7 @@ fn run(job: Job, hub: &Hub) -> Done {
             live,
             game,
             snapshot,
+            file,
         },
         Job::CopyCharacter(request) => Done::CopyCharacter {
             game: request.game_slug.clone(),

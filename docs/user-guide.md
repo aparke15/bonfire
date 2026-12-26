@@ -205,7 +205,7 @@ Deleting the quick slot makes quickload fall back to the newest remaining quicks
 Elden Ring, Sekiro, Dark Souls Remastered, Dark Souls II, Scholar of the First Sin and Dark Souls III each keep up to 10 characters in one save. The **Characters** tab (next to **Snapshots**) copies a character from your save, or from any snapshot, into a slot of your save:
 
 1. Close the game.
-2. Under **Copy from**, pick **Your save (live)** or a snapshot (or choose **Copy a character from this…** in a snapshot's menu), then the character. If the snapshot has Seamless Co-op saves too (Elden Ring, Dark Souls III), pick the file.
+2. Under **Copy from**, pick **Your save (live)** or a snapshot (or choose **Copy a character from this…** in a snapshot's menu), then the character. If there are Seamless Co-op saves too (Elden Ring, Dark Souls III), pick the file; the character goes into the same file of your save.
 3. Under **Into your save**, pick a slot. An empty slot is simplest; to overwrite a character, tick **Replace**.
 4. Choose **Copy character**.
 

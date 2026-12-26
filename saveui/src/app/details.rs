@@ -222,7 +222,7 @@ impl SaveUiApp {
             },
         };
 
-        self.label_field(ui, summary, &target, actions);
+        self.label_field(ui, summary, &target);
         ui.label(
             RichText::new(format!("{} · {}", kind_title(summary), when(summary))).color(colors.dim),
         );
@@ -341,13 +341,7 @@ impl SaveUiApp {
 
     /// The label, renamed in place: Enter or clicking elsewhere saves, Esc
     /// cancels, and an empty label clears it.
-    fn label_field(
-        &mut self,
-        ui: &mut egui::Ui,
-        summary: &SnapshotSummary,
-        target: &MenuTarget,
-        actions: &mut Vec<SnapshotAction>,
-    ) {
+    fn label_field(&mut self, ui: &mut egui::Ui, summary: &SnapshotSummary, target: &MenuTarget) {
         let saved = summary.label.clone().unwrap_or_default();
         let id = egui::Id::unique("details_label").with(&summary.id);
         let rename = state(target, Item::Rename);
@@ -378,14 +372,7 @@ impl SaveUiApp {
         if response.lost_focus() {
             let label = self.label_edit.trim().to_owned();
             if label != saved.trim() {
-                actions.push(SnapshotAction::Rename {
-                    id: summary.id.clone(),
-                    label: label.clone(),
-                });
-                // Shown at once; the list reload after the job confirms it.
-                if let Some(snapshot) = self.snapshots.iter_mut().find(|s| s.id == summary.id) {
-                    snapshot.label = (!label.is_empty()).then_some(label);
-                }
+                self.save_label(ui.ctx(), &summary.game_slug, &summary.id, label);
             }
         }
     }

@@ -287,7 +287,7 @@ impl SaveUiApp {
     }
 
     /// The label editor closed: saves the label unless it was cancelled or
-    /// didn't change. The table shows the new label at once.
+    /// didn't change.
     pub(super) fn end_rename(&mut self, ctx: &egui::Context, cancelled: bool) {
         let Some(rename) = self.rename.take() else {
             return;
@@ -295,15 +295,21 @@ impl SaveUiApp {
         let Some(label) = rename.commit(cancelled) else {
             return;
         };
+        self.save_label(ctx, &rename.game, &rename.id, label);
+    }
+
+    /// Saves a label and shows it at once; the list reload after the job
+    /// confirms it.
+    pub(super) fn save_label(&mut self, ctx: &egui::Context, game: &str, id: &str, label: String) {
         self.dispatch(
             ctx,
-            &rename.game,
+            game,
             SnapshotAction::Rename {
-                id: rename.id.clone(),
+                id: id.to_owned(),
                 label: label.clone(),
             },
         );
-        if let Some(snapshot) = self.snapshots.iter_mut().find(|s| s.id == rename.id) {
+        if let Some(snapshot) = self.snapshots.iter_mut().find(|s| s.id == id) {
             snapshot.label = (!label.is_empty()).then_some(label);
         }
     }

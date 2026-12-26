@@ -768,7 +768,7 @@ impl Worker {
                             self.hub.update(|state| state.snapshots_changed += 1);
                         }
                     }
-                    AutoBackupEvent::Error { message, .. } => {
+                    AutoBackupEvent::Error { message } => {
                         self.hub
                             .log(LogLevel::Warning, format!("{game}: auto-backup: {message}"));
                     }

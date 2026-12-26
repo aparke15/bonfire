@@ -1061,7 +1061,7 @@ fn print_watch_event(event: &AutoBackupEvent) {
             }
             print_pruned(&result.pruned);
         }
-        AutoBackupEvent::Error { message, .. } => eprintln!("[{time}] error: {message}"),
+        AutoBackupEvent::Error { message } => eprintln!("[{time}] error: {message}"),
         AutoBackupEvent::Stopped => println!("[{time}] stopped"),
     }
 }
@@ -1107,7 +1107,7 @@ impl<'a> From<&'a AutoBackupEvent> for WatchEvent<'a> {
                 },
                 result,
             },
-            AutoBackupEvent::Error { message, .. } => Self::Error { message },
+            AutoBackupEvent::Error { message } => Self::Error { message },
             AutoBackupEvent::Stopped => Self::Stopped,
         }
     }

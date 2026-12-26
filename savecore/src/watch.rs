@@ -90,7 +90,6 @@ pub enum AutoBackupEvent {
     },
     /// Something failed; the service keeps running.
     Error {
-        trigger: Option<AutoTrigger>,
         message: String,
     },
     /// The service has shut down; no further events follow.
@@ -166,7 +165,6 @@ impl AutoBackup {
                         result: Box::new(result),
                     }),
                     Err(error) => send(AutoBackupEvent::Error {
-                        trigger: Some(trigger),
                         message: format!("{error:#}"),
                     }),
                 };
@@ -202,7 +200,6 @@ impl AutoBackup {
                             }
                         }
                         Ok(Message::Fs(Err(error))) => send(AutoBackupEvent::Error {
-                            trigger: None,
                             message: format!("file watcher: {error}"),
                         }),
                         Err(RecvTimeoutError::Timeout) => {}
@@ -229,7 +226,6 @@ impl AutoBackup {
                             }
                             Ok(_) => {}
                             Err(error) => send(AutoBackupEvent::Error {
-                                trigger: None,
                                 message: format!("process check: {error:#}"),
                             }),
                         }
@@ -313,7 +309,7 @@ mod tests {
             let event = events
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .expect("timed out waiting for an auto-backup event");
-            if let AutoBackupEvent::Error { message, .. } = &event {
+            if let AutoBackupEvent::Error { message } = &event {
                 panic!("auto-backup error: {message}");
             }
             if let Some(value) = pick(&event) {

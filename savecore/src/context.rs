@@ -7,7 +7,7 @@ use crate::{
     GameManifest,
     clock::{Clock, SystemClock},
     config::{self, Environment, Settings, SettingsOverrides},
-    load_manifests, manifest,
+    manifest,
     memory::{MemoryProvider, PlatformMemoryProvider},
     process::{PlatformProcessProvider, ProcessProvider},
     quitout::{self, QuitoutPolicy},
@@ -62,7 +62,7 @@ impl Context {
 
     pub fn load_with(overrides: SettingsOverrides, env: &Environment) -> anyhow::Result<Self> {
         let settings = config::resolve_settings(overrides, env)?;
-        let mut manifests = load_manifests()?;
+        let mut manifests = manifest::built_in()?;
         let override_path = settings
             .manifests_path
             .as_deref()
@@ -250,7 +250,10 @@ mod tests {
         let ctx = load(&fixture).unwrap();
 
         assert!(!ctx.manifests_overridden());
-        assert_eq!(slugs(ctx.manifests()), slugs(&load_manifests().unwrap()));
+        assert_eq!(
+            slugs(ctx.manifests()),
+            slugs(&manifest::built_in().unwrap())
+        );
     }
 
     #[test]
@@ -284,7 +287,7 @@ mod tests {
         let ctx = load(&fixture).unwrap();
 
         assert!(ctx.manifests_overridden());
-        let mut expected = slugs(&load_manifests().unwrap())
+        let mut expected = slugs(&manifest::built_in().unwrap())
             .into_iter()
             .map(String::from)
             .collect::<Vec<_>>();

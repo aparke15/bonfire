@@ -108,9 +108,3 @@ pub struct SaveLocations {
     pub windows: Vec<String>,
     pub linux: Vec<String>,
 }
-
-/// The built-in manifests, without the user's override file (see
-/// [`manifest`]).
-pub fn load_manifests() -> anyhow::Result<Vec<GameManifest>> {
-    manifest::built_in()
-}

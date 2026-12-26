@@ -778,7 +778,7 @@ mod tests {
 
     #[test]
     fn every_built_in_game_resolves_on_windows_and_proton() {
-        let manifests = crate::load_manifests().unwrap();
+        let manifests = crate::manifest::built_in().unwrap();
         assert_eq!(manifests.len(), BUILT_IN_SAVES.len());
 
         for manifest in &manifests {

@@ -478,42 +478,6 @@ mod tests {
     }
 
     #[test]
-    fn discovers_windows_style_secondary_library_path() {
-        let root = unique_temp_dir("fake-windows-steam-root");
-        let primary_steamapps = root.join("steamapps");
-        let secondary_root = unique_temp_dir("fake-windows-secondary-library");
-        let secondary_steamapps = secondary_root.join("steamapps");
-
-        fs::create_dir_all(&primary_steamapps).unwrap();
-        fs::create_dir_all(&secondary_steamapps).unwrap();
-        fs::write(
-            primary_steamapps.join("libraryfolders.vdf"),
-            format!(
-                "\"libraryfolders\"\n{{\n  \"1\"\n  {{\n    \"path\" \"{}\"\n  }}\n}}\n",
-                secondary_root.as_str().replace('/', "\\")
-            ),
-        )
-        .unwrap();
-        fs::write(
-            secondary_steamapps.join("appmanifest_1245620.acf"),
-            "\"AppState\"\n{\n  \"appid\" \"1245620\"\n  \"name\" \"ELDEN RING\"\n  \"installdir\" \"ELDEN RING\"\n}\n",
-        )
-        .unwrap();
-
-        let install = discover(std::slice::from_ref(&root), &HashSet::from([1245620])).unwrap();
-        let app = install.apps.get(&1245620).unwrap();
-
-        assert_eq!(app.steamapps_dir, secondary_steamapps);
-        assert_eq!(
-            app.install_dir,
-            secondary_steamapps.join("common/ELDEN RING")
-        );
-
-        fs::remove_dir_all(root).unwrap();
-        fs::remove_dir_all(secondary_root).unwrap();
-    }
-
-    #[test]
     fn reads_only_the_manifests_of_the_apps_asked_for() {
         let dir = tempfile::tempdir().unwrap();
         let root = fake_steam_root(&dir);

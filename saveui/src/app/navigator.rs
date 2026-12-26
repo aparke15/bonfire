@@ -79,7 +79,7 @@ impl SaveUiApp {
             let is_running = running.contains(&game.slug);
             let is_hotkey_target = settings.active_game.as_deref() == Some(&game.slug);
             let auto_status = auto.get(&game.slug);
-            let is_watching = matches!(auto_status, Some(AutoStatus::Watching { .. }));
+            let is_watching = matches!(auto_status, Some(AutoStatus::Watching));
             let keys_blocked = settings.hotkeys_enabled && keys_hidden.contains(&game.slug);
             let mut problems = Vec::new();
             if keys_blocked {

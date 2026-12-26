@@ -153,7 +153,7 @@ impl ActivityLog {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AutoStatus {
-    Watching { save_dir: String },
+    Watching,
     Failed(String),
 }
 
@@ -742,12 +742,7 @@ impl Worker {
                 match event {
                     AutoBackupEvent::Watching { save_dir, .. } => {
                         self.hub.update(|state| {
-                            state.auto.insert(
-                                game.clone(),
-                                AutoStatus::Watching {
-                                    save_dir: save_dir.to_string(),
-                                },
-                            );
+                            state.auto.insert(game.clone(), AutoStatus::Watching);
                         });
                         self.hub.log(
                             LogLevel::Info,

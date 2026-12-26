@@ -271,6 +271,11 @@ impl KeyCommand {
     fn repeats(self) -> bool {
         matches!(self, Self::Move { .. })
     }
+
+    /// Its key also clicks the widget that has the keyboard: Enter and Space.
+    fn clicks(self) -> bool {
+        matches!(self, Self::Menu(Item::MakeQuickSlot) | Self::ToggleDetails)
+    }
 }
 
 /// The shortcut `key` with exactly `modifiers` is, if any.
@@ -324,12 +329,14 @@ pub(super) fn key_command(key: egui::Key, modifiers: egui::Modifiers) -> Option<
 
 /// Takes this frame's presses of `scope`'s shortcuts out of `input`, in
 /// order. Keys in `reserved` (the configured quicksave/quickload hotkeys)
-/// are left alone: the global hotkeys own them. Held-down action keys are
-/// taken but not repeated.
+/// are left alone: the global hotkeys own them. So are Enter and Space while
+/// a widget is `focused` (reached with Tab), which they click. Held-down
+/// action keys are taken but not repeated.
 pub(super) fn take_commands(
     input: &mut egui::InputState,
     scope: Scope,
     reserved: &[String],
+    focused: bool,
 ) -> Vec<KeyCommand> {
     let mut commands = Vec::new();
     input.events.retain(|event| {
@@ -346,7 +353,7 @@ pub(super) fn take_commands(
         let Some(command) = key_command(*key, *modifiers).filter(|c| c.scope() == scope) else {
             return true;
         };
-        if is_reserved(*key, *physical_key, *modifiers, reserved) {
+        if focused && command.clicks() || is_reserved(*key, *physical_key, *modifiers, reserved) {
             return true;
         }
         if !*repeat || command.repeats() {
@@ -682,7 +689,7 @@ mod tests {
         for events in frames {
             test_support::frame(&ctx, egui::vec2(800.0, 600.0), events, |ui| {
                 ui.input_mut(|input| {
-                    taken = take_commands(input, scope, &reserved);
+                    taken = take_commands(input, scope, &reserved, false);
                     left = input.events.len();
                 });
             });

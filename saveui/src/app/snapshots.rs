@@ -182,7 +182,8 @@ impl SaveUiApp {
 
     fn snapshot_toolbar(&mut self, ui: &mut egui::Ui) {
         let filter_id = ui.make_persistent_id("snapshot_filter");
-        let filter_focused = ui.ctx().memory(|mem| mem.focused() == Some(filter_id));
+        let filter_focused = ui.ctx().memory(|mem| mem.focused() == Some(filter_id))
+            || self.last_focus.widget == Some(filter_id);
         if !self.modal_open() && !egui::Popup::is_any_open(ui.ctx()) {
             if (!ui.ctx().text_edit_focused() || filter_focused)
                 && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
@@ -196,6 +197,7 @@ impl SaveUiApp {
                 ui.ctx().memory_mut(|mem| mem.surrender_focus(filter_id));
             } else if !filter_focused
                 && !ui.ctx().text_edit_focused()
+                && !self.last_focus.text
                 && self.rename.is_none()
                 && self.selected_snapshot.is_none()
                 && !self.text_filter.is_empty()

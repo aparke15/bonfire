@@ -44,11 +44,6 @@ pub struct AutoBackupOptions {
     pub debounce: Duration,
     /// How often to check whether the game is running.
     pub poll_interval: Duration,
-    pub watch_files: bool,
-    pub watch_process: bool,
-    /// Attempt a backup right after starting, to catch changes made while
-    /// nothing was watching.
-    pub backup_on_start: bool,
 }
 
 impl Default for AutoBackupOptions {
@@ -57,9 +52,6 @@ impl Default for AutoBackupOptions {
             steam_id64: None,
             debounce: Duration::from_secs(3),
             poll_interval: Duration::from_secs(2),
-            watch_files: true,
-            watch_process: true,
-            backup_on_start: true,
         }
     }
 }
@@ -123,24 +115,19 @@ impl AutoBackup {
         let manifest = game.manifest.clone();
 
         let (control, inbox) = mpsc::channel();
-        let watcher = if options.watch_files {
-            let fs_events = control.clone();
-            let mut watcher = notify::recommended_watcher(move |event| {
-                let _ = fs_events.send(Message::Fs(event));
-            })
-            .context("failed to start the file watcher")?;
-            watcher
-                .watch(save_dir.as_std_path(), RecursiveMode::Recursive)
-                .with_context(|| format!("failed to watch {save_dir}"))?;
-            Some(watcher)
-        } else {
-            None
-        };
+        let fs_events = control.clone();
+        let mut watcher = notify::recommended_watcher(move |event| {
+            let _ = fs_events.send(Message::Fs(event));
+        })
+        .context("failed to start the file watcher")?;
+        watcher
+            .watch(save_dir.as_std_path(), RecursiveMode::Recursive)
+            .with_context(|| format!("failed to watch {save_dir}"))?;
         let running = move |ctx: &Context| {
             process::activity_warnings(&manifest, ctx.processes())
                 .map(|warnings| !warnings.is_empty())
         };
-        let game_running = options.watch_process && running(&ctx)?;
+        let game_running = running(&ctx)?;
 
         let (events, receiver) = mpsc::channel();
         let request = AutoBackupRequest {
@@ -168,26 +155,17 @@ impl AutoBackup {
                         message: format!("{error:#}"),
                     }),
                 };
-                if options.backup_on_start {
-                    attempt(AutoTrigger::Started);
-                }
+                // Catches changes made while nothing was watching.
+                attempt(AutoTrigger::Started);
 
                 let mut was_running = game_running;
                 let mut next_poll = Instant::now() + options.poll_interval;
                 let mut last_change: Option<Instant> = None;
                 loop {
-                    let mut wake = options.watch_process.then_some(next_poll);
-                    if let Some(changed) = last_change {
-                        let due = changed + options.debounce;
-                        wake = Some(wake.map_or(due, |wake| wake.min(due)));
-                    }
-                    let message = match wake {
-                        Some(wake) => {
-                            inbox.recv_timeout(wake.saturating_duration_since(Instant::now()))
-                        }
-                        None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                    };
-                    match message {
+                    let wake = last_change.map_or(next_poll, |changed| {
+                        next_poll.min(changed + options.debounce)
+                    });
+                    match inbox.recv_timeout(wake.saturating_duration_since(Instant::now())) {
                         Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                         Ok(Message::Fs(Ok(event))) => {
                             let relevant = is_relevant(&event.kind)
@@ -210,7 +188,7 @@ impl AutoBackup {
                         last_change = None;
                         attempt(AutoTrigger::SaveChanged);
                     }
-                    if options.watch_process && now >= next_poll {
+                    if now >= next_poll {
                         next_poll = now + options.poll_interval;
                         match running(&ctx) {
                             Ok(true) if !was_running => {
@@ -328,15 +306,7 @@ mod tests {
     #[test]
     fn startup_backup_then_change_creates_one_auto_snapshot() {
         let fixture = Fixture::ds3();
-        let (service, events) = AutoBackup::start(
-            fixture.ctx(),
-            "ds3",
-            AutoBackupOptions {
-                watch_process: false,
-                ..fast()
-            },
-        )
-        .unwrap();
+        let (service, events) = AutoBackup::start(fixture.ctx(), "ds3", fast()).unwrap();
 
         let first = wait_for(&events, backup_from(AutoTrigger::Started));
         assert_eq!(
@@ -376,15 +346,7 @@ mod tests {
     fn unchanged_saves_are_not_backed_up_again() {
         let fixture = Fixture::ds3();
         let manual = fixture.backup("ds3");
-        let (_service, events) = AutoBackup::start(
-            fixture.ctx(),
-            "ds3",
-            AutoBackupOptions {
-                watch_process: false,
-                ..fast()
-            },
-        )
-        .unwrap();
+        let (_service, events) = AutoBackup::start(fixture.ctx(), "ds3", fast()).unwrap();
 
         let result = wait_for(&events, backup_from(AutoTrigger::Started));
         assert!(result.snapshot.is_none());
@@ -406,8 +368,8 @@ mod tests {
             ctx,
             "ds3",
             AutoBackupOptions {
-                watch_files: false,
-                backup_on_start: false,
+                // Too long for the change itself to be backed up.
+                debounce: Duration::from_secs(3600),
                 ..fast()
             },
         )
@@ -417,6 +379,7 @@ mod tests {
             _ => None,
         });
         assert!(game_running);
+        wait_for(&events, backup_from(AutoTrigger::Started));
 
         fs::write(fixture.save_file(), b"after the boss").unwrap();
         processes.set(Vec::new());
@@ -458,9 +421,6 @@ mod tests {
         let watched = |steam_id64: Option<&str>| {
             let options = AutoBackupOptions {
                 steam_id64: steam_id64.map(str::to_string),
-                watch_files: false,
-                watch_process: false,
-                backup_on_start: false,
                 ..fast()
             };
             let (service, events) = AutoBackup::start(fixture.ctx(), "ds3", options).unwrap();

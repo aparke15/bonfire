@@ -609,6 +609,16 @@ pub(super) struct Toasts {
     pending_quick_undo: Option<PendingQuickUndo>,
 }
 
+/// Takes the oldest entry waiting for `id`.
+fn pop_pending<T>(pending: &mut HashMap<String, VecDeque<T>>, id: &str) -> Option<T> {
+    let queue = pending.get_mut(id)?;
+    let entry = queue.pop_front();
+    if queue.is_empty() {
+        pending.remove(id);
+    }
+    entry
+}
+
 impl Toasts {
     pub(super) fn set_bottom_inset(&mut self, inset: f32) {
         self.bottom_inset = inset.max(0.0);
@@ -645,26 +655,14 @@ impl Toasts {
     pub(super) fn take_pending_moves(&mut self, ids: &[String]) -> Vec<(String, Option<String>)> {
         ids.iter()
             .map(|id| {
-                let old = self
-                    .pending_moves
-                    .get_mut(id)
-                    .and_then(VecDeque::pop_front)
-                    .flatten();
-                if self.pending_moves.get(id).is_some_and(VecDeque::is_empty) {
-                    self.pending_moves.remove(id);
-                }
+                let old = pop_pending(&mut self.pending_moves, id).flatten();
                 (id.clone(), old)
             })
             .collect()
     }
 
     pub(super) fn discard_pending_move(&mut self, id: &str) {
-        if let Some(queue) = self.pending_moves.get_mut(id) {
-            queue.pop_front();
-            if queue.is_empty() {
-                self.pending_moves.remove(id);
-            }
-        }
+        pop_pending(&mut self.pending_moves, id);
     }
 
     pub(super) fn remember_rename(
@@ -698,14 +696,7 @@ impl Toasts {
     }
 
     pub(super) fn take_pending_rename(&mut self, id: &str) -> Option<PendingRename> {
-        let entry = self
-            .pending_renames
-            .get_mut(id)
-            .and_then(VecDeque::pop_front);
-        if self.pending_renames.get(id).is_some_and(VecDeque::is_empty) {
-            self.pending_renames.remove(id);
-        }
-        entry
+        pop_pending(&mut self.pending_renames, id)
     }
 
     pub(super) fn remember_reset_attempts(&mut self, game: &str, id: &str, old_attempts: u32) {
@@ -731,18 +722,7 @@ impl Toasts {
     }
 
     pub(super) fn take_pending_attempts(&mut self, id: &str) -> Option<PendingAttemptsReset> {
-        let entry = self
-            .pending_attempts
-            .get_mut(id)
-            .and_then(VecDeque::pop_front);
-        if self
-            .pending_attempts
-            .get(id)
-            .is_some_and(VecDeque::is_empty)
-        {
-            self.pending_attempts.remove(id);
-        }
-        entry
+        pop_pending(&mut self.pending_attempts, id)
     }
 
     /// Returns `true` at most once per session when labelling a quick, auto or

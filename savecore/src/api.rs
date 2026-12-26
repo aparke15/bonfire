@@ -2059,6 +2059,10 @@ mod tests {
         assert!(list_trash(&ctx, None).unwrap().entries.is_empty());
     }
 
+    fn location_of(ctx: &Context, id: &str) -> Option<String> {
+        show_snapshot(ctx, id).unwrap().snapshot.location
+    }
+
     #[test]
     fn locations_can_be_set_cleared_and_multi_set() {
         let fixture = Fixture::ds3();
@@ -2081,11 +2085,7 @@ mod tests {
 
         // Backup trims the location.
         assert_eq!(
-            show_snapshot(&ctx, &c)
-                .unwrap()
-                .snapshot
-                .location
-                .as_deref(),
+            location_of(&ctx, &c).as_deref(),
             Some("High Wall of Lothric")
         );
 
@@ -2109,28 +2109,14 @@ mod tests {
         set_location(&ctx, &[&a], Some("Firelink Shrine")).unwrap();
         let cleared_blank = set_location(&ctx, &[&a], Some("   ")).unwrap();
         assert_eq!(cleared_blank.location, None);
-        assert_eq!(show_snapshot(&ctx, &a).unwrap().snapshot.location, None);
+        assert_eq!(location_of(&ctx, &a), None);
 
         // Multi-set sets every given snapshot in one operation.
         let multi = set_location(&ctx, &[&a, &b], Some("  Irithyll  ")).unwrap();
         assert_eq!(multi.location.as_deref(), Some("Irithyll"));
         assert_eq!(multi.snapshots.len(), 2);
-        assert_eq!(
-            show_snapshot(&ctx, &a)
-                .unwrap()
-                .snapshot
-                .location
-                .as_deref(),
-            Some("Irithyll")
-        );
-        assert_eq!(
-            show_snapshot(&ctx, &b)
-                .unwrap()
-                .snapshot
-                .location
-                .as_deref(),
-            Some("Irithyll")
-        );
+        assert_eq!(location_of(&ctx, &a).as_deref(), Some("Irithyll"));
+        assert_eq!(location_of(&ctx, &b).as_deref(), Some("Irithyll"));
         assert_eq!(
             show_snapshot(&ctx, &b).unwrap().snapshot.integrity,
             SnapshotIntegrity::Verified
@@ -2139,14 +2125,7 @@ mod tests {
         // Validation fails before writing any snapshot (empty, missing, cross-game).
         assert!(set_location::<&str>(&ctx, &[], Some("Nowhere")).is_err());
         assert!(set_location(&ctx, &[a.as_str(), "ds3/missing"], Some("Untouched")).is_err());
-        assert_eq!(
-            show_snapshot(&ctx, &a)
-                .unwrap()
-                .snapshot
-                .location
-                .as_deref(),
-            Some("Irithyll")
-        );
+        assert_eq!(location_of(&ctx, &a).as_deref(), Some("Irithyll"));
         assert!(
             set_location(
                 &ctx,
@@ -2155,14 +2134,7 @@ mod tests {
             )
             .is_err()
         );
-        assert_eq!(
-            show_snapshot(&ctx, &a)
-                .unwrap()
-                .snapshot
-                .location
-                .as_deref(),
-            Some("Irithyll")
-        );
+        assert_eq!(location_of(&ctx, &a).as_deref(), Some("Irithyll"));
     }
 
     #[test]
@@ -2226,22 +2198,8 @@ mod tests {
                 updated: 3,
             }
         );
-        assert_eq!(
-            show_snapshot(&ctx, &first)
-                .unwrap()
-                .snapshot
-                .location
-                .as_deref(),
-            Some("Leyndell")
-        );
-        assert_eq!(
-            show_snapshot(&ctx, &third)
-                .unwrap()
-                .snapshot
-                .location
-                .as_deref(),
-            Some("Leyndell")
-        );
+        assert_eq!(location_of(&ctx, &first).as_deref(), Some("Leyndell"));
+        assert_eq!(location_of(&ctx, &third).as_deref(), Some("Leyndell"));
         // Trashed snapshot was renamed too, and keeps Verified integrity when restored.
         let trash = list_trash(&ctx, Some("ds3")).unwrap();
         assert_eq!(
@@ -2264,14 +2222,7 @@ mod tests {
                 updated: 1,
             }
         );
-        assert_eq!(
-            show_snapshot(&ctx, &second)
-                .unwrap()
-                .snapshot
-                .location
-                .as_deref(),
-            Some("STORMHILL")
-        );
+        assert_eq!(location_of(&ctx, &second).as_deref(), Some("STORMHILL"));
 
         // Renaming onto another existing location merges and keeps its first spelling.
         let merged = rename_location(&ctx, "ds3", "stormhill", "leyndell").unwrap();

@@ -494,19 +494,15 @@ impl SaveUiApp {
         }
 
         // Capture a pressed key before any widget or Esc handler sees it.
-        if let Some(slot) = self.settings_form.as_ref().and_then(|form| form.recording) {
+        if let Some(form) = &mut self.settings_form
+            && let Some(slot) = form.recording
+        {
             match capture_recorded_hotkey(ui.ctx()) {
-                CaptureOutcome::Cancel => {
-                    if let Some(form) = &mut self.settings_form {
-                        form.recording = None;
-                    }
-                }
+                CaptureOutcome::Cancel => form.recording = None,
                 CaptureOutcome::Captured(binding) => {
-                    if let Some(form) = &mut self.settings_form {
-                        *form.hotkey_mut(slot) = binding;
-                        form.recording = None;
-                        form.error = None;
-                    }
+                    *form.hotkey_mut(slot) = binding;
+                    form.recording = None;
+                    form.error = None;
                 }
                 CaptureOutcome::None => {}
             }

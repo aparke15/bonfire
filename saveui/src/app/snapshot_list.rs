@@ -1,14 +1,8 @@
 //! The selected game's snapshots as the window last listed them, and what the
 //! window works out from them once rather than every frame.
 //!
-//! [`SnapshotList`] can be read like a `Vec`, but changed only through its
-//! own methods, and each change gives it a new [`generation`]. What is worked
-//! out from the list is keyed on that generation (the snapshot table's rows,
-//! see [`super::snapshot_table::RowCache`]) or kept inside the list and
-//! dropped on every change (the location summary), so a change can't leave a
-//! stale copy behind.
-//!
-//! [`generation`]: SnapshotList::generation
+//! That is keyed on the list's [`SnapshotList::generation`] or dropped on
+//! every change, so a change can't leave a stale copy behind.
 
 use savecore::{
     locations,

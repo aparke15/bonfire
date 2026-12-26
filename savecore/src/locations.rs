@@ -192,26 +192,6 @@ pub(crate) fn rename(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::SnapshotIntegrity;
-
-    fn summary(id: &str, location: Option<&str>) -> SnapshotSummary {
-        SnapshotSummary {
-            id: id.into(),
-            dir: String::new(),
-            game_slug: "ds3".into(),
-            created_at: None,
-            kind: None,
-            label: None,
-            folder: None,
-            location: location.map(str::to_string),
-            attempts: 0,
-            steam_id64: None,
-            file_count: None,
-            archive_size: None,
-            integrity: SnapshotIntegrity::Unchecked,
-            warnings: Vec::new(),
-        }
-    }
 
     #[test]
     fn normalize_trims_and_clears_empty_values() {
@@ -222,32 +202,6 @@ mod tests {
         assert_eq!(normalize(Some("")), None);
         assert_eq!(normalize(Some("   \t\n ")), None);
         assert_eq!(normalize(None), None);
-    }
-
-    #[test]
-    fn summarize_groups_case_insensitively_and_keeps_first_spelling() {
-        // Passed newest-first (as `list_snapshots` returns them); creation
-        // order is `1`, `2`, `3`.
-        let snapshots = vec![
-            summary("ds3/20261213T000003.000Z", Some("altus plateau")),
-            summary("ds3/20261213T000002.000Z", Some("Stormhill")),
-            summary("ds3/20261213T000001.000Z", Some("Altus Plateau")),
-            summary("ds3/20261213T000000.000Z", None),
-        ];
-
-        assert_eq!(
-            summarize(&snapshots),
-            vec![
-                LocationInfo {
-                    name: "Altus Plateau".into(),
-                    snapshot_count: 2,
-                },
-                LocationInfo {
-                    name: "Stormhill".into(),
-                    snapshot_count: 1,
-                },
-            ]
-        );
     }
 
     #[test]

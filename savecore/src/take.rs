@@ -353,13 +353,12 @@ impl SaveReading<'_> {
                 let recorded = recorded(path)?;
                 // Its play times, recorded with it, spare unzipping it.
                 if let Some(play_times) = metadata.play_times.get(path) {
-                    return Some(detect::Previous::PlayTimes(*play_times));
+                    return Some(*play_times);
                 }
-                let (_, bytes) = archive::read_entries(&dir.join(PAYLOAD_FILE), &[path])
-                    .ok()?
-                    .pop()?;
-                (archive::sha256_bytes(&bytes) == recorded.sha256)
-                    .then_some(detect::Previous::Contents(bytes))
+                let files = archive::read_entries(&dir.join(PAYLOAD_FILE), &[path]).ok()?;
+                (archive::sha256_bytes(&files[0].1) == recorded.sha256)
+                    .then(|| detect::play_times(format, &files).remove(path))
+                    .flatten()
             },
         )
     }

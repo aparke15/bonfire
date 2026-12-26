@@ -74,15 +74,12 @@ impl Game {
 
 /// Where the character being played is in a new snapshot's `files` (paths
 /// in the save directory, and contents), named for the snapshot's location.
-/// Only the game's main save file is read: Sekiro's `S0000.sl2`, Dark Souls
-/// Remastered's `DRAKS0005.sl2`, Dark Souls II's `DARKSII0000.sl2` or
-/// `DS2SOFS0000.sl2`, Dark Souls III's `DS30000.sl2`, or Elden Ring's
-/// `ER0000.sl2` (Seamless Co-op's `.co2` when that's the one that changed),
-/// never `practicing/ER0000.sl2` or a backup. The game's previous snapshot
-/// tells which character was played: `unchanged` says whether a file, by its
-/// path, is the same as there, and `previous` gets its play times there. Only
-/// the file that changed is asked for, so a main file that didn't change is
-/// never unzipped. `None` on any doubt.
+/// Only the game's main save files are read, never `practicing/ER0000.sl2`
+/// or a backup. The game's previous snapshot tells which character was
+/// played: `unchanged` says whether a file, by its path, is the same as
+/// there, and `previous` gets its play times there. Only the file that
+/// changed is asked for, so a main file that didn't change is never
+/// unzipped. `None` on any doubt.
 pub(crate) fn location(
     format: LocationFormat,
     files: &[(String, Vec<u8>)],

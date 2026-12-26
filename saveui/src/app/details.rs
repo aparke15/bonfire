@@ -7,7 +7,7 @@ use super::{
     checkpoint_card::marker_for_game,
     format::{kind_title, when},
     snapshot_menu::{Item, MenuContext, MenuTarget, State, item_action, snapshot_menu, state},
-    snapshot_table::{QUICK_SLOT_TOOLTIP, size_label},
+    snapshot_table::{QUICK_SLOT_TOOLTIP, incomplete_reason, size_label},
     snapshots::SnapshotAction,
 };
 use crate::{
@@ -16,9 +16,7 @@ use crate::{
     theme,
 };
 use eframe::egui::{self, RichText, text::CCursorRange};
-use savecore::types::{
-    DetectGame, ShowSnapshotResult, SnapshotIntegrity, SnapshotSummary, SnapshotWarning,
-};
+use savecore::types::{DetectGame, ShowSnapshotResult, SnapshotIntegrity, SnapshotSummary};
 
 /// Below this width beside the navigator, the panel floats over the table
 /// instead of taking room from it.
@@ -287,8 +285,8 @@ impl SaveUiApp {
             ui.label(RichText::new("Notes").color(colors.dim));
             ui.label(notes);
         }
-        for warning in &summary.warnings {
-            ui.colored_label(colors.warn, warning_text(*warning));
+        if !summary.warnings.is_empty() {
+            ui.colored_label(colors.warn, incomplete_reason(summary));
         }
         if let Some(metadata) = metadata {
             egui::CollapsingHeader::new(format!("Files ({})", metadata.files.len()))
@@ -442,15 +440,6 @@ fn explain(response: egui::Response, state: &State, what: &str) {
         State::Enabled => {
             response.on_hover_text(what);
         }
-    }
-}
-
-fn warning_text(warning: SnapshotWarning) -> &'static str {
-    match warning {
-        SnapshotWarning::MissingMetadata => "metadata.json is missing (incomplete snapshot)",
-        SnapshotWarning::InvalidMetadata => "metadata.json is unreadable",
-        SnapshotWarning::UnsupportedFormatVersion => "Made by an incompatible version",
-        SnapshotWarning::MissingArchive => "payload.zip is missing",
     }
 }
 

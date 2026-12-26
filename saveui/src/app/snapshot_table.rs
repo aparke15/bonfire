@@ -917,17 +917,15 @@ pub(super) fn expires_label(
     }
 }
 
-/// Why a snapshot is incomplete, for its warning glyph's tooltip.
-fn incomplete_reason(snapshot: &SnapshotSummary) -> String {
+/// Why a snapshot is incomplete.
+pub(super) fn incomplete_reason(snapshot: &SnapshotSummary) -> String {
     let reasons: Vec<&str> = snapshot
         .warnings
         .iter()
         .map(|warning| match warning {
             SnapshotWarning::MissingMetadata => "its metadata file is missing",
             SnapshotWarning::InvalidMetadata => "its metadata can't be read",
-            SnapshotWarning::UnsupportedFormatVersion => {
-                "it was made by a newer version of Bonfire"
-            }
+            SnapshotWarning::UnsupportedFormatVersion => "it was made by an incompatible version",
             SnapshotWarning::MissingArchive => "its archive is missing",
         })
         .collect();

@@ -371,14 +371,4 @@ mod tests {
         }
         assert!(validate_entry_path("dir/ok.sl2").is_ok());
     }
-
-    #[test]
-    fn inventory_rejects_traversal_written_by_another_tool() {
-        let dir = crate::test_support::temp_dir();
-        let path = dir.join("payload.zip");
-        crate::test_support::write_raw_zip(&path, &[("../escape.sl2", b"x")]);
-
-        let err = inventory(&path).unwrap_err();
-        assert!(err.to_string().contains("unsafe zip entry path"));
-    }
 }

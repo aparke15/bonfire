@@ -65,7 +65,7 @@ impl MenuTarget<'_> {
     }
 
     /// The IDs the menu acts on.
-    fn ids(&self) -> Vec<String> {
+    pub(super) fn ids(&self) -> Vec<String> {
         if self.multi() {
             self.context
                 .selection
@@ -133,25 +133,6 @@ impl Item {
             Self::ShowInFileManager => "Show in file manager",
             Self::Delete => "Delete",
         }
-    }
-
-    /// The action of an item that is a plain button (not Move to).
-    fn action(self, snapshot: &SnapshotSummary) -> Option<SnapshotAction> {
-        let id = snapshot.id.clone();
-        Some(match self {
-            Self::MakeQuickSlot => SnapshotAction::MakeQuickSlot { id },
-            Self::Restore => SnapshotAction::OpenRestore { id },
-            Self::Rename => SnapshotAction::StartRename { id },
-            Self::MoveTo => return None,
-            Self::SetLocation => SnapshotAction::SetLocation { ids: vec![id] },
-            Self::ResetAttempts => SnapshotAction::ResetAttempts { id },
-            Self::CopyCharacter => SnapshotAction::CopyCharacterFrom { id },
-            Self::CopyId => SnapshotAction::CopyId { id },
-            Self::ShowInFileManager => SnapshotAction::ShowInFileManager {
-                dir: snapshot.dir.clone(),
-            },
-            Self::Delete => SnapshotAction::Delete { id },
-        })
     }
 }
 
@@ -238,18 +219,28 @@ pub(super) fn move_targets(target: &MenuTarget) -> Vec<(Option<String>, bool)> {
 }
 
 /// What choosing `item` does for `target`: on every selected snapshot when
-/// several are, otherwise on the target alone.
+/// several are, otherwise on the target alone. `None` for Move to, which has
+/// a menu of its own, and for a one-snapshot item while several are selected.
 pub(super) fn item_action(target: &MenuTarget, item: Item) -> Option<SnapshotAction> {
-    if target.multi() {
-        let ids = target.ids();
-        return match item {
-            Item::SetLocation => Some(SnapshotAction::SetLocation { ids }),
-            Item::CopyId => Some(SnapshotAction::CopyIds { ids }),
-            Item::Delete => Some(SnapshotAction::DeleteAll { ids }),
-            _ => None,
-        };
+    if target.multi() && !item.acts_on_all() {
+        return None;
     }
-    item.action(target.snapshot)
+    let ids = target.ids();
+    let id = target.snapshot.id.clone();
+    Some(match item {
+        Item::MakeQuickSlot => SnapshotAction::MakeQuickSlot { id },
+        Item::Restore => SnapshotAction::OpenRestore { id },
+        Item::Rename => SnapshotAction::StartRename { id },
+        Item::MoveTo => return None,
+        Item::SetLocation => SnapshotAction::SetLocation { ids },
+        Item::ResetAttempts => SnapshotAction::ResetAttempts { id },
+        Item::CopyCharacter => SnapshotAction::CopyCharacterFrom { id },
+        Item::CopyId => SnapshotAction::CopyIds { ids },
+        Item::ShowInFileManager => SnapshotAction::ShowInFileManager {
+            dir: target.snapshot.dir.clone(),
+        },
+        Item::Delete => SnapshotAction::Delete { ids },
+    })
 }
 
 /// Draws the menu's items into a menu `ui` and returns what was chosen.
@@ -313,8 +304,6 @@ pub(super) fn snapshot_menu(ui: &mut Ui, target: &MenuTarget) -> Option<Snapshot
 
 /// Move to's choices: also the menu the M key opens at the row.
 pub(super) fn move_menu(ui: &mut Ui, target: &MenuTarget) -> Option<SnapshotAction> {
-    let id = &target.snapshot.id;
-    let multi = target.multi();
     let mut chosen = None;
     for (folder, here) in move_targets(target) {
         let name = folder.as_deref().unwrap_or("Unfiled").to_owned();
@@ -324,25 +313,20 @@ pub(super) fn move_menu(ui: &mut Ui, target: &MenuTarget) -> Option<SnapshotActi
         }
         // Choosing where it already is does nothing, so it just closes.
         if ui.add(button).clicked() && !here {
-            chosen = Some(if multi {
-                SnapshotAction::MoveAll {
-                    ids: target.ids(),
-                    folder,
-                }
-            } else {
-                SnapshotAction::Move {
-                    id: id.clone(),
-                    folder,
-                }
+            chosen = Some(SnapshotAction::Move {
+                ids: target.ids(),
+                folder,
             });
         }
     }
     ui.separator();
     let new_folder = ui
-        .add_enabled(!multi, egui::Button::new("New folder…"))
+        .add_enabled(!target.multi(), egui::Button::new("New folder…"))
         .on_disabled_hover_text("Select just one snapshot to move it into a new folder");
     if new_folder.clicked() {
-        chosen = Some(SnapshotAction::MoveToNewFolder { id: id.clone() });
+        chosen = Some(SnapshotAction::MoveToNewFolder {
+            id: target.snapshot.id.clone(),
+        });
     }
     chosen
 }
@@ -548,7 +532,7 @@ mod tests {
         let ids = vec![first.id.clone(), second.id.clone()];
         assert!(matches!(
             item_action(&target, Item::Delete),
-            Some(SnapshotAction::DeleteAll { ids: deleted }) if deleted == ids
+            Some(SnapshotAction::Delete { ids: deleted }) if deleted == ids
         ));
         assert!(matches!(
             item_action(&target, Item::CopyId),
@@ -598,7 +582,7 @@ mod tests {
         assert_eq!(state(&target, Item::Restore), State::Enabled);
         assert!(matches!(
             item_action(&target, Item::Delete),
-            Some(SnapshotAction::Delete { id }) if id == other.id
+            Some(SnapshotAction::Delete { ids }) if ids == [other.id.clone()]
         ));
     }
 
@@ -639,22 +623,23 @@ mod tests {
     #[test]
     fn items_act_on_their_own_snapshot() {
         let snapshot = snapshot();
+        let target = target(&snapshot);
         assert!(matches!(
-            Item::ShowInFileManager.action(&snapshot),
+            item_action(&target, Item::ShowInFileManager),
             Some(SnapshotAction::ShowInFileManager { dir }) if dir == snapshot.dir
         ));
         assert!(matches!(
-            Item::CopyId.action(&snapshot),
-            Some(SnapshotAction::CopyId { id }) if id == snapshot.id
+            item_action(&target, Item::CopyId),
+            Some(SnapshotAction::CopyIds { ids }) if ids == [snapshot.id.clone()]
         ));
         assert!(matches!(
-            Item::ResetAttempts.action(&snapshot),
+            item_action(&target, Item::ResetAttempts),
             Some(SnapshotAction::ResetAttempts { id }) if id == snapshot.id
         ));
         assert!(matches!(
-            Item::SetLocation.action(&snapshot),
+            item_action(&target, Item::SetLocation),
             Some(SnapshotAction::SetLocation { ids }) if ids == [snapshot.id.clone()]
         ));
-        assert!(Item::MoveTo.action(&snapshot).is_none());
+        assert!(item_action(&target, Item::MoveTo).is_none());
     }
 }

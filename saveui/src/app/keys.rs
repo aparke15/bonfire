@@ -235,15 +235,9 @@ impl SaveUiApp {
                 }
             }
             Item::Delete => {
-                let Some(action) = snapshot_menu::item_action(&target, item) else {
-                    return;
-                };
-                let removed = match &action {
-                    SnapshotAction::DeleteAll { ids } => ids.clone(),
-                    _ => vec![snapshot.id.clone()],
-                };
-                let next = next_after_removal(order, Some(&snapshot.id), &removed);
-                self.dispatch(ctx, &game.slug, action);
+                let ids = target.ids();
+                let next = next_after_removal(order, Some(&snapshot.id), &ids);
+                self.dispatch(ctx, &game.slug, SnapshotAction::Delete { ids });
                 // The next row takes over, so Del can be pressed again.
                 let details_open = self.details_open;
                 self.select_snapshot(next.clone());

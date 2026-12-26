@@ -319,7 +319,7 @@ fn validate_move(draft: &str, id: &str, folders: &[FolderInfo]) -> Validation {
     let mut validation = validate_name(draft, None, folders);
     let into = |folder| {
         DialogAction::Submit(Organize::Move {
-            id: id.to_owned(),
+            ids: vec![id.to_owned()],
             folder: Some(folder),
         })
     };
@@ -724,8 +724,8 @@ impl SaveUiApp {
                 if let Some(game) = self.selected_game.clone() {
                     dialog.pending = Some(action.clone());
                     dialog.error = None;
-                    if let Organize::Move { id, .. } = &action {
-                        self.remember_move(id);
+                    if let Organize::Move { ids, .. } = &action {
+                        self.remember_moves(ids);
                     }
                     self.jobs.spawn(Job::Organize { game, action });
                 }
@@ -899,10 +899,7 @@ impl SaveUiApp {
                 message
             }
             Err(error) => {
-                if let Organize::Move { id, .. } = action {
-                    self.toasts.discard_pending_move(id);
-                }
-                if let Organize::MoveAll { ids, .. } = action {
+                if let Organize::Move { ids, .. } = action {
                     for id in ids {
                         self.toasts.discard_pending_move(id);
                     }
@@ -1005,8 +1002,8 @@ mod tests {
         assert_eq!(created.button, "Create");
         assert!(matches!(
             created.action,
-            Some(DialogAction::Submit(Organize::Move { id: moved, folder: Some(folder) }))
-                if moved == id && folder == "Any%"
+            Some(DialogAction::Submit(Organize::Move { ids, folder: Some(folder) }))
+                if ids == [id] && folder == "Any%"
         ));
 
         let existing = validate_move("bosses", id, &[bosses()]);
@@ -1017,8 +1014,8 @@ mod tests {
         );
         assert!(matches!(
             existing.action,
-            Some(DialogAction::Submit(Organize::Move { id: moved, folder: Some(folder) }))
-                if moved == id && folder == "Bosses"
+            Some(DialogAction::Submit(Organize::Move { ids, folder: Some(folder) }))
+                if ids == [id] && folder == "Bosses"
         ));
 
         assert!(validate_move("a/b", id, &[]).action.is_none());

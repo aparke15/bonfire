@@ -112,12 +112,8 @@ pub enum Organize {
     RemoveFolder {
         name: String,
     },
+    /// Moves every snapshot in `ids` to one folder.
     Move {
-        id: String,
-        folder: Option<String>,
-    },
-    /// Moves every snapshot in `ids` to one folder (a multi-selection).
-    MoveAll {
         ids: Vec<String>,
         folder: Option<String>,
     },
@@ -496,28 +492,18 @@ fn organize(ctx: &Context, game: &str, action: &Organize) -> anyhow::Result<Orga
                 selected_folder: None,
             }
         }
-        Organize::Move { id, folder } => {
-            let summary = api::move_snapshot(ctx, id, folder.as_deref())?;
-            let message = match &summary.folder {
-                Some(folder) => format!("Moved {id} to \"{folder}\""),
-                None => format!("{id} is no longer in a folder"),
-            };
-            Organized::Moved {
-                ids: vec![id.clone()],
-                folder: summary.folder,
-                message,
-            }
-        }
-        Organize::MoveAll { ids, folder } => {
+        Organize::Move { ids, folder } => {
             let mut moved = Vec::with_capacity(ids.len());
             let mut target = folder.clone();
             for id in ids {
                 target = api::move_snapshot(ctx, id, folder.as_deref())?.folder;
                 moved.push(id.clone());
             }
-            let message = match &target {
-                Some(folder) => format!("Moved {} snapshots to \"{folder}\"", moved.len()),
-                None => format!("Moved {} snapshots to Unfiled", moved.len()),
+            let message = match (moved.as_slice(), &target) {
+                ([id], Some(folder)) => format!("Moved {id} to \"{folder}\""),
+                ([id], None) => format!("{id} is no longer in a folder"),
+                (ids, Some(folder)) => format!("Moved {} snapshots to \"{folder}\"", ids.len()),
+                (ids, None) => format!("Moved {} snapshots to Unfiled", ids.len()),
             };
             Organized::Moved {
                 ids: moved,
@@ -885,7 +871,7 @@ mod tests {
         let Organized::Moved { ids, folder, .. } = organize(
             &ctx,
             "ds3",
-            &Organize::MoveAll {
+            &Organize::Move {
                 ids: vec![a.clone(), b.clone()],
                 folder: Some("bosses".into()),
             },

@@ -45,10 +45,6 @@ pub fn detect_games(ctx: &Context) -> anyhow::Result<DetectGamesResult> {
 }
 
 pub fn backup_game(ctx: &Context, request: &BackupRequest) -> anyhow::Result<BackupResult> {
-    let request = &BackupRequest {
-        steam_id64: ctx.steam_id64_for(&request.game_slug, request.steam_id64.as_deref()),
-        ..request.clone()
-    };
     let game = ctx.game(&request.game_slug)?;
     let reading = take::read_save(
         ctx,
@@ -80,7 +76,7 @@ pub fn backup_game(ctx: &Context, request: &BackupRequest) -> anyhow::Result<Bac
 }
 
 pub fn plan_restore(ctx: &Context, request: &RestoreRequest) -> anyhow::Result<RestorePlanResult> {
-    restore::plan(ctx, &with_configured_account(ctx, request))
+    restore::plan(ctx, request)
 }
 
 /// Restores a snapshot. Blocking plan warnings abort before anything is
@@ -92,36 +88,13 @@ pub fn restore_game(
     dry_run: bool,
 ) -> anyhow::Result<RestoreResult> {
     let store = (!dry_run).then(|| ctx.lock_backup_root()).transpose()?;
-    restore::restore(
-        ctx,
-        store.as_ref(),
-        &with_configured_account(ctx, request),
-        None,
-    )
-}
-
-/// `request`, restoring into the configured Steam account when it names
-/// none.
-fn with_configured_account(ctx: &Context, request: &RestoreRequest) -> RestoreRequest {
-    RestoreRequest {
-        steam_id64: ctx.steam_id64_for(&request.game_slug, request.steam_id64.as_deref()),
-        ..request.clone()
-    }
-}
-
-/// `request`, acting on the configured Steam account when it names none.
-fn with_configured_quick_account(ctx: &Context, request: &QuickRequest) -> QuickRequest {
-    QuickRequest {
-        steam_id64: ctx.steam_id64_for(&request.game_slug, request.steam_id64.as_deref()),
-        ..request.clone()
-    }
+    restore::restore(ctx, store.as_ref(), request, None)
 }
 
 /// Snapshots the save files as a quicksave and makes it the current quick
 /// slot. Works while the game is running (the read waits for the files to
 /// settle). Older quicksaves beyond `[retention] quick` are pruned.
 pub fn quicksave(ctx: &Context, request: &QuickRequest) -> anyhow::Result<QuicksaveResult> {
-    let request = &with_configured_quick_account(ctx, request);
     let store = ctx.lock_backup_root()?;
     let game = ctx.game(&request.game_slug)?;
     let reading = take::read_save(
@@ -148,7 +121,6 @@ pub fn quicksave(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quicks
 /// restore waits for the save the game writes on the way. Nothing is
 /// restored when that fails, since the game would overwrite it.
 pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<QuickloadResult> {
-    let request = &with_configured_quick_account(ctx, request);
     let game = ctx.game(&request.game_slug)?;
     // The process table the quitout read, for the restore to go on with
     // when there was nothing to quit out of. After a quitout and its wait,
@@ -177,7 +149,9 @@ pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quickl
         &RestoreRequest {
             game_slug: request.game_slug.clone(),
             snapshot: snapshot_id.to_string(),
-            steam_id64: request.steam_id64.clone().or(loaded.metadata.steam_id64),
+            steam_id64: ctx
+                .steam_id64_for(&request.game_slug, request.steam_id64.as_deref())
+                .or(loaded.metadata.steam_id64),
             allow_while_running: true,
         },
         processes,
@@ -279,10 +253,6 @@ pub fn select_quick(
 /// snapshot of the game. Older auto snapshots beyond `[retention] auto` are
 /// pruned. [`crate::watch::AutoBackup`] calls this.
 pub fn auto_backup(ctx: &Context, request: &AutoBackupRequest) -> anyhow::Result<AutoBackupResult> {
-    let request = &AutoBackupRequest {
-        steam_id64: ctx.steam_id64_for(&request.game_slug, request.steam_id64.as_deref()),
-        ..request.clone()
-    };
     let game = ctx.game(&request.game_slug)?;
     let store = ctx.lock_backup_root()?;
     let reading = take::read_save(
@@ -363,10 +333,6 @@ pub fn list_characters(
     ctx: &Context,
     request: &CharactersRequest,
 ) -> anyhow::Result<CharactersResult> {
-    let request = &CharactersRequest {
-        steam_id64: ctx.steam_id64_for(&request.game_slug, request.steam_id64.as_deref()),
-        ..request.clone()
-    };
     characters::list(ctx, request)
 }
 
@@ -377,10 +343,6 @@ pub fn copy_character(
     ctx: &Context,
     request: &CopyCharacterRequest,
 ) -> anyhow::Result<CopyCharacterResult> {
-    let request = &CopyCharacterRequest {
-        steam_id64: ctx.steam_id64_for(&request.game_slug, request.steam_id64.as_deref()),
-        ..request.clone()
-    };
     let store = ctx.lock_backup_root()?;
     characters::copy(ctx, &store, request)
 }

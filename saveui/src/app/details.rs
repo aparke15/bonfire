@@ -7,7 +7,7 @@ use super::{
     checkpoint_card::marker_for_game,
     format::{kind_title, when},
     snapshot_menu::{Item, MenuContext, MenuTarget, State, item_action, snapshot_menu, state},
-    snapshot_table::QUICK_SLOT_TOOLTIP,
+    snapshot_table::{QUICK_SLOT_TOOLTIP, size_label},
     snapshots::SnapshotAction,
 };
 use crate::{
@@ -307,9 +307,9 @@ impl SaveUiApp {
                     for file in &metadata.files {
                         ui.label(
                             RichText::new(format!(
-                                "{}  ({} KB)",
+                                "{}  ({})",
                                 file.path,
-                                file.size.div_ceil(1024)
+                                size_label(Some(file.size))
                             ))
                             .color(colors.dim),
                         );

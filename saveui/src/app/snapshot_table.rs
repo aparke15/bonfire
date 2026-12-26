@@ -18,7 +18,7 @@
 
 use super::{
     FolderView, KindFilter,
-    format::{kind_name, kind_title, when as absolute_when},
+    format::{kind_name, kind_title, trimmed, when as absolute_when},
     selection::InlineRename,
     snapshot_list::SnapshotList,
     snapshot_menu::{self, MenuContext, MenuTarget, is_complete, move_menu, snapshot_menu},
@@ -262,19 +262,11 @@ impl Sort {
 }
 
 fn clean_label(snapshot: &SnapshotSummary) -> Option<&str> {
-    snapshot
-        .label
-        .as_deref()
-        .map(str::trim)
-        .filter(|label| !label.is_empty())
+    trimmed(snapshot.label.as_deref())
 }
 
 fn clean_location(snapshot: &SnapshotSummary) -> Option<&str> {
-    snapshot
-        .location
-        .as_deref()
-        .map(str::trim)
-        .filter(|location| !location.is_empty())
+    trimmed(snapshot.location.as_deref())
 }
 
 fn kind_rank(kind: Option<SnapshotKind>) -> u8 {

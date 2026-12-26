@@ -5,12 +5,12 @@
 //! function of app state; [`show`] renders it and returns any [`CardAction`]
 //! triggered this frame.
 
-use super::format::{kind_name, short_id};
+use super::format::{kind_and_time, kind_name, short_id, short_time, trimmed};
 use crate::{
     icons::{self, Icon, Tone},
     theme::{self, Tokens},
 };
-use chrono::{DateTime, Local, NaiveDate};
+use chrono::NaiveDate;
 use eframe::egui::{
     self, Align, Atom, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Mesh,
     Pos2, Rect, Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, Vec2,
@@ -206,14 +206,9 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
         };
         let slot = match summary {
             Some(snapshot) => {
-                let label = snapshot
-                    .label
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|label| !label.is_empty());
-                let (headline, headline_is_fallback) = match label {
+                let (headline, headline_is_fallback) = match trimmed(snapshot.label.as_deref()) {
                     Some(label) => (label.to_string(), false),
-                    None => (fallback_headline(snapshot, input.today), true),
+                    None => (kind_and_time(snapshot, input.today), true),
                 };
                 ReadySlot {
                     snapshot_id: current_id.to_string(),
@@ -300,62 +295,15 @@ fn build_stepper(current_id: &str, quicksaves: &[SnapshotSummary], busy: bool) -
     }
 }
 
-fn fallback_headline(snapshot: &SnapshotSummary, today: NaiveDate) -> String {
-    let kind = super::format::kind_title(snapshot);
-    let time = format_short_time(snapshot, today);
-    format!("{kind} · {time}")
-}
-
 fn format_meta(snapshot: &SnapshotSummary, today: NaiveDate) -> String {
     let mut parts = vec![
         kind_name(snapshot).to_string(),
-        format_meta_time(snapshot, today),
+        short_time(snapshot, today, "today "),
     ];
-    if let Some(folder) = snapshot
-        .folder
-        .as_deref()
-        .map(str::trim)
-        .filter(|folder| !folder.is_empty())
-    {
+    if let Some(folder) = trimmed(snapshot.folder.as_deref()) {
         parts.push(folder.to_string());
     }
     parts.join(" · ")
-}
-
-fn parsed_local_time(snapshot: &SnapshotSummary) -> Option<DateTime<Local>> {
-    snapshot
-        .created_at
-        .as_deref()
-        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
-        .map(|at| at.with_timezone(&Local))
-}
-
-fn format_short_time(snapshot: &SnapshotSummary, today: NaiveDate) -> String {
-    let Some(at) = parsed_local_time(snapshot) else {
-        return short_id(&snapshot.id).to_string();
-    };
-    let date = at.date_naive();
-    if date == today {
-        at.format("%H:%M").to_string()
-    } else if Some(date) == today.pred_opt() {
-        format!("yesterday {}", at.format("%H:%M"))
-    } else {
-        at.format("%Y-%m-%d %H:%M").to_string()
-    }
-}
-
-fn format_meta_time(snapshot: &SnapshotSummary, today: NaiveDate) -> String {
-    let Some(at) = parsed_local_time(snapshot) else {
-        return short_id(&snapshot.id).to_string();
-    };
-    let date = at.date_naive();
-    if date == today {
-        format!("today {}", at.format("%H:%M"))
-    } else if Some(date) == today.pred_opt() {
-        format!("yesterday {}", at.format("%H:%M"))
-    } else {
-        at.format("%Y-%m-%d %H:%M").to_string()
-    }
 }
 
 /// Draws the checkpoint card and returns any action the user triggered.
@@ -1422,7 +1370,7 @@ pub fn preview_models(today: NaiveDate) -> Vec<(&'static str, CheckpointCardMode
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use chrono::{Local, TimeZone};
     use savecore::types::SnapshotIntegrity;
 
     fn today() -> NaiveDate {

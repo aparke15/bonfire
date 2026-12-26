@@ -457,10 +457,7 @@ fn run(cli: Cli) -> Result<()> {
             if json {
                 return print_json(&result);
             }
-            println!(
-                "quicksaved {}",
-                result.backup.snapshot_id.as_deref().unwrap_or("?")
-            );
+            println!("quicksaved {}", result.backup.display_id());
             print_pruned(&result.pruned);
         }
         Cmd::Quickload {
@@ -1045,10 +1042,9 @@ fn print_watch_event(event: &AutoBackupEvent) {
         AutoBackupEvent::GameExited => println!("[{time}] game exited"),
         AutoBackupEvent::Backup { trigger, result } => {
             match (&result.snapshot, &result.unchanged_since) {
-                (Some(backup), _) => println!(
-                    "[{time}] created {} ({trigger:?})",
-                    backup.snapshot_id.as_deref().unwrap_or("?")
-                ),
+                (Some(backup), _) => {
+                    println!("[{time}] created {} ({trigger:?})", backup.display_id())
+                }
                 (None, Some(id)) => println!("[{time}] unchanged since {id} ({trigger:?})"),
                 (None, None) => {}
             }

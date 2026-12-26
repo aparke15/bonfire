@@ -229,14 +229,13 @@ mod platform {
         Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation},
         Win32::{
             Foundation::{
-                CloseHandle, FILETIME, HANDLE, STATUS_BUFFER_TOO_SMALL,
-                STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING,
+                CloseHandle, FILETIME, STATUS_BUFFER_TOO_SMALL, STATUS_INFO_LENGTH_MISMATCH,
+                UNICODE_STRING,
             },
             System::{
-                ProcessStatus::K32GetModuleFileNameExW,
                 Threading::{
-                    GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_INFORMATION,
-                    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+                    GetCurrentProcess, GetProcessTimes, OpenProcess,
+                    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
                 },
                 WindowsProgramming::SYSTEM_PROCESS_INFORMATION,
             },
@@ -437,33 +436,25 @@ mod platform {
 
     /// The full path of `pid`'s executable, or `None` when the process can't
     /// be opened (another user's, or protected) or its path can't be read.
-    /// Asks for full query rights, then limited ones, which elevated
-    /// processes allow; the path can be read with either.
     fn image_path(pid: u32, buffer: &mut [u16]) -> Option<String> {
         // The System Idle Process can't be opened.
         if pid == 0 {
             return None;
         }
-        let open = |access| {
-            // SAFETY: plain call; the handle is closed by the caller.
-            let handle = unsafe { OpenProcess(access, 0, pid) };
-            (!handle.is_null()).then_some(handle)
-        };
-        let handle: HANDLE = open(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)
-            .or_else(|| open(PROCESS_QUERY_LIMITED_INFORMATION))?;
-        let capacity = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
-        // SAFETY: `buffer` is valid for `capacity` UTF-16 units; a null module
-        // means the executable.
-        let len = unsafe {
-            K32GetModuleFileNameExW(handle, ptr::null_mut(), buffer.as_mut_ptr(), capacity)
-        } as usize;
-        // SAFETY: the handle came from OpenProcess and is closed once.
-        unsafe { CloseHandle(handle) };
-        // A full buffer means the path was cut short.
-        if len == 0 || len >= buffer.len() {
+        // SAFETY: plain call; the handle is closed below.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
             return None;
         }
-        String::from_utf16(&buffer[..len])
+        let mut len = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
+        // SAFETY: `buffer` is valid for `len` UTF-16 units.
+        let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut len) };
+        // SAFETY: the handle came from OpenProcess and is closed once.
+        unsafe { CloseHandle(handle) };
+        if ok == 0 {
+            return None;
+        }
+        String::from_utf16(&buffer[..len as usize])
             .ok()
             .as_deref()
             .and_then(non_empty)

@@ -1756,17 +1756,6 @@ fn marker_gutter(
     icon: Icon,
     tokens: &Tokens,
 ) -> Option<SnapshotAction> {
-    if row.marker == Marker::None {
-        return None;
-    }
-    let glyph = Rect::from_center_size(gutter.center(), egui::Vec2::splat(MARKER));
-    let clickable = row.marker == Marker::Available;
-    let sense = if clickable {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let response = ui.interact(gutter, row_id.with("marker"), sense);
     let (label, tooltip) = match row.marker {
         Marker::QuickSlot => ("Quick slot", QUICK_SLOT_TOOLTIP.to_owned()),
         Marker::Pending => (
@@ -1786,8 +1775,16 @@ fn marker_gutter(
             "Former quick slot",
             "Was the quick slot when deleted".to_owned(),
         ),
-        Marker::None => unreachable!(),
+        Marker::None => return None,
     };
+    let glyph = Rect::from_center_size(gutter.center(), egui::Vec2::splat(MARKER));
+    let clickable = row.marker == Marker::Available;
+    let sense = if clickable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let response = ui.interact(gutter, row_id.with("marker"), sense);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, clickable, label));
     match row.marker {
         Marker::QuickSlot => icons::paint(ui.painter(), glyph, icon, tokens.accent),

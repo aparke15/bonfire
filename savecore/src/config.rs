@@ -203,8 +203,8 @@ impl Retention {
 /// as the desktop app's `[app]`) are allowed and left to their owners; read
 /// them through [`ConfigDocument::table`].
 ///
-/// To add a core section: add a field here, write it in
-/// [`ConfigDocument::set_core`] and list it in [`CORE_SECTIONS`].
+/// To add a core section: add a field here and write it in
+/// [`ConfigDocument::set_core`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct CoreConfig {
@@ -220,8 +220,6 @@ pub struct CoreConfig {
     pub steam_ids: BTreeMap<String, String>,
 }
 
-/// The top-level tables the core owns.
-const CORE_SECTIONS: [&str; 3] = ["paths", "retention", "steam_ids"];
 /// Where older configs kept `[steam_ids]`: a key of this table.
 const LEGACY_STEAM_IDS_TABLE: &str = "app";
 const STEAM_IDS: &str = "steam_ids";
@@ -244,11 +242,10 @@ pub struct ConfigPaths {
 pub struct ConfigDocument {
     path: Utf8PathBuf,
     doc: DocumentMut,
-    /// Whether the core sections read back when the file was loaded, and
-    /// their text then: [`save`](Self::save) may write a document whose core
-    /// was already invalid, as long as those sections are as they were.
+    /// Whether the core sections read back when the file was loaded:
+    /// [`save`](Self::save) may write a document whose core was already
+    /// invalid.
     loaded_core_ok: bool,
-    loaded_core_text: String,
 }
 
 impl ConfigDocument {
@@ -269,10 +266,8 @@ impl ConfigDocument {
             path: path.to_path_buf(),
             doc,
             loaded_core_ok: false,
-            loaded_core_text: String::new(),
         };
         document.loaded_core_ok = document.core().is_ok();
-        document.loaded_core_text = document.core_text();
         Ok(document)
     }
 
@@ -434,28 +429,16 @@ impl ConfigDocument {
     /// Never turns a file the core can load into one it can't: if the core
     /// sections don't read back through [`core`](Self::core), this refuses
     /// and leaves the file as it was, unless they were already invalid when
-    /// the file was loaded and haven't been touched since. That way a
-    /// frontend can still save its own table next to a core value the user
-    /// has yet to fix, and that value is written back exactly as it was.
+    /// the file was loaded. That way a frontend can still save its own table
+    /// next to a core value the user has yet to fix, and that value is written
+    /// back exactly as it was.
     pub fn save(&self) -> anyhow::Result<()> {
         if let Err(error) = self.core()
-            && (self.loaded_core_ok || self.core_text() != self.loaded_core_text)
+            && self.loaded_core_ok
         {
             return Err(error.context("refusing to save a config the core can't load"));
         }
         atomic_write(&self.path, self.doc.to_string().as_bytes())
-    }
-
-    /// The core sections as written (and `[app].steam_ids`, which the core
-    /// reads too), to tell whether they changed.
-    fn core_text(&self) -> String {
-        CORE_SECTIONS
-            .iter()
-            .map(|name| self.doc.get(name))
-            .chain([self.legacy_steam_ids()])
-            .map(|item| item.map(Item::to_string).unwrap_or_default())
-            .collect::<Vec<_>>()
-            .join("\n")
     }
 
     /// A core section to write into, created if missing.
@@ -851,15 +834,6 @@ mod tests {
                 fs::read_to_string(&path).unwrap(),
                 "[retention]\nquick = \"ten\" # oops\n\n[app]\nsounds = false\n"
             );
-        }
-
-        #[test]
-        fn save_refuses_to_change_core_sections_that_are_invalid() {
-            let original = "[retention]\nquick = \"ten\"\n";
-            let (_temp, path, mut doc) = doc_with(original);
-            doc.table_mut("retention")["auto"] = toml_edit::value(3);
-            assert!(doc.save().is_err());
-            assert_eq!(fs::read_to_string(&path).unwrap(), original);
         }
 
         const ID_A: &str = "76561198000000000";

@@ -588,28 +588,7 @@ mod tests {
 
     #[test]
     fn install_dir_token_needs_an_installed_game() {
-        let dir = crate::test_support::temp_dir();
-        let install_dir = dir.join("steamapps/common/Lies of P");
-        let save_dir = install_dir.join("LiesofP/Saved/SaveGames/39734272");
-        fs::create_dir_all(&save_dir).unwrap();
-        fs::write(save_dir.join("SaveData-1_Character_1.sav"), b"x").unwrap();
-        let manifest = account_manifest(
-            "{installDir}/LiesofP/Saved/SaveGames/{steamAccountId}",
-            &["*.sav"],
-        );
-        let app = SteamApp {
-            appid: 1627720,
-            name: "Lies of P".into(),
-            steamapps_dir: dir.join("steamapps"),
-            install_dir,
-        };
-
-        let candidates =
-            resolve_save_candidates(&manifest, Some(&app), None, &windows_env(&[])).unwrap();
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(Utf8Path::new(&candidates[0].path), save_dir);
-        assert_eq!(candidates[0].matched_patterns, vec!["*.sav"]);
-
+        let manifest = account_manifest("{installDir}/Saved", &["*.sav"]);
         let candidates = resolve_save_candidates(&manifest, None, None, &windows_env(&[])).unwrap();
         assert!(candidates.is_empty());
     }

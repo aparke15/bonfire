@@ -678,25 +678,6 @@ fn parse_rfc3339(raw: &str) -> Option<DateTime<Utc>> {
         .map(|at| at.with_timezone(&Utc))
 }
 
-/// Computes when `entry` expires from the retention setting (`trash_days`),
-/// falling back to the entry's own `expires_at` when settings aren't loaded.
-/// `Some(0)` means never expires (`None`).
-pub(super) fn trash_expires_at(
-    entry: &TrashEntry,
-    trash_days: Option<u32>,
-) -> Option<DateTime<Utc>> {
-    match trash_days {
-        Some(0) => None,
-        Some(days) => entry
-            .trashed_at
-            .as_deref()
-            .and_then(parse_rfc3339)
-            .map(|at| at + chrono::Duration::days(i64::from(days)))
-            .or_else(|| entry.expires_at.as_deref().and_then(parse_rfc3339)),
-        None => entry.expires_at.as_deref().and_then(parse_rfc3339),
-    }
-}
-
 fn trash_marker(snapshot: &SnapshotSummary, ghost_quick_slots: &HashSet<String>) -> Marker {
     if !is_complete(snapshot) {
         Marker::Incomplete
@@ -710,7 +691,6 @@ fn trash_marker(snapshot: &SnapshotSummary, ghost_quick_slots: &HashSet<String>)
 /// The rows for `entries` in the Trash view, in `sort` order.
 pub(super) fn trash_rows<'a>(
     entries: &'a [TrashEntry],
-    trash_days: Option<u32>,
     ghost_quick_slots: &HashSet<String>,
     sort: Sort,
 ) -> Vec<Row<'a>> {
@@ -725,7 +705,7 @@ pub(super) fn trash_rows<'a>(
                 day: row_day(sort, time, deleted_at),
                 marker: trash_marker(&entry.summary, ghost_quick_slots),
                 deleted_at,
-                expires_at: trash_expires_at(entry, trash_days),
+                expires_at: entry.expires_at.as_deref().and_then(parse_rfc3339),
             }
         })
         .collect();
@@ -1121,12 +1101,7 @@ impl SnapshotTable<'_> {
 impl TrashTable<'_> {
     pub fn show(self, ui: &mut Ui) -> Vec<TableEvent> {
         let columns = trash_columns();
-        let rows = trash_rows(
-            self.entries,
-            self.trash_days,
-            self.ghost_quick_slots,
-            self.sort,
-        );
+        let rows = trash_rows(self.entries, self.ghost_quick_slots, self.sort);
         let core = TableCore {
             columns: &columns,
             sort: self.sort,
@@ -3050,13 +3025,13 @@ mod tests {
                 "20261201T100000.000Z",
                 Some(SnapshotKind::Quick),
                 Some("2026-12-05T10:00:00Z"),
-                None,
+                Some("2027-01-04T10:00:00Z"),
             ),
             trash_entry(
                 "20261202T100000.000Z",
                 Some(SnapshotKind::Manual),
                 Some("2026-12-10T10:00:00Z"),
-                None,
+                Some("2027-01-09T10:00:00Z"),
             ),
             trash_entry("20261203T100000.000Z", Some(SnapshotKind::Auto), None, None),
         ];
@@ -3074,54 +3049,13 @@ mod tests {
             (expires, [first, second, unknown]),
             (expires.toggle(Column::Expires), [second, first, unknown]),
         ] {
-            let rows = trash_rows(&entries, Some(30), &ghosts, sort);
+            let rows = trash_rows(&entries, &ghosts, sort);
             assert_eq!(ids_of(&rows), expected, "{sort:?}");
         }
 
-        // Retention 0: nothing expires; ties break by Deleted newest first.
-        let never: Vec<_> = trash_rows(
-            &entries,
-            Some(0),
-            &ghosts,
-            Sort::default_for(Column::Expires),
-        )
-        .iter()
-        .map(|row| (row.snapshot.id.as_str(), row.expires_at))
-        .collect();
-        assert_eq!(
-            never,
-            [
-                ("ds3/20261202T100000.000Z", None),
-                ("ds3/20261201T100000.000Z", None),
-                ("ds3/20261203T100000.000Z", None),
-            ]
-        );
-    }
-
-    #[test]
-    fn trash_expires_at_recomputes_from_retention_and_falls_back_when_unloaded() {
-        let entry = trash_entry(
-            "20261201T100000.000Z",
-            Some(SnapshotKind::Quick),
-            Some("2026-12-01T10:00:00Z"),
-            Some("2026-12-31T10:00:00Z"),
-        );
-        assert_eq!(trash_expires_at(&entry, Some(0)), None);
-        assert_eq!(
-            trash_expires_at(&entry, Some(7)),
-            parse_rfc3339("2026-12-08T10:00:00Z")
-        );
-        assert_eq!(
-            trash_expires_at(&entry, None),
-            parse_rfc3339("2026-12-31T10:00:00Z")
-        );
-        let no_date = trash_entry(
-            "20261201T100000.000Z",
-            Some(SnapshotKind::Quick),
-            None,
-            None,
-        );
-        assert_eq!(trash_expires_at(&no_date, Some(30)), None);
+        // Ties (no sizes here) break by Deleted newest first, unknown last.
+        let ties = trash_rows(&entries, &ghosts, Sort::default_for(Column::Size));
+        assert_eq!(ids_of(&ties), [second, first, unknown]);
     }
 
     #[test]
@@ -3187,7 +3121,7 @@ mod tests {
         );
         let ghosts = HashSet::from([ghost.summary.id.clone(), broken.summary.id.clone()]);
         let entries = [ghost, plain, broken];
-        let rows = trash_rows(&entries, Some(30), &ghosts, Sort::trash_default());
+        let rows = trash_rows(&entries, &ghosts, Sort::trash_default());
         assert_eq!(
             rows.iter().map(|row| row.marker).collect::<Vec<_>>(),
             [Marker::GhostQuickSlot, Marker::None, Marker::Incomplete]

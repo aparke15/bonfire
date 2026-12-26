@@ -408,7 +408,6 @@ mod tests {
         let mut target = original.clone();
         let report = SAVE.copy_character(&source, 2, &mut target, 0).unwrap();
         assert_eq!(report.steam_id_changed, Some((FRIEND, fake::ME)));
-        assert_eq!(report.steam_id_occurrences, 1);
         // The source's data with the ID replaced, encrypted again with the
         // source entry's IV.
         let mut expected = fake::slot(&source, 2);

@@ -128,9 +128,6 @@ pub(crate) struct CopyReport {
     /// SteamID64 rewritten from → to, when the files belong to different
     /// accounts.
     pub steam_id_changed: Option<(u64, u64)>,
-    /// How many times the source account's ID was found and replaced in the
-    /// slot's data.
-    pub steam_id_occurrences: usize,
 }
 
 /// Bytes to write into a save, at a range of it.
@@ -364,7 +361,6 @@ impl SaveLayout {
             replaced,
             name: slot.name.clone(),
             steam_id_changed,
-            steam_id_occurrences,
         })
     }
 

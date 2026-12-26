@@ -394,9 +394,7 @@ fn folders_delete_and_trash_round_trip() {
     );
 }
 
-// The next tests pin the exact bytes of output whose shape the CLI owns
-// (not a serialized api type), so moving the rules behind the api can't
-// change it.
+// The next two tests pin exact bytes that scripts may depend on.
 
 #[test]
 fn trash_empty_json_is_byte_for_byte_stable() {

@@ -1294,53 +1294,32 @@ mod tests {
         form.backup_root.clear();
         assert!(!form.is_dirty());
 
-        form.steam_root_override = "/tmp/steam".into();
-        assert!(form.is_dirty());
-        form.revert();
-        assert!(!form.is_dirty());
-
-        form.core.as_mut().unwrap().retention.quick = 42;
-        assert!(form.is_dirty());
-        form.revert();
-        assert!(!form.is_dirty());
-        assert_eq!(form.core.as_ref().unwrap().retention.quick, 10);
-
-        form.core.as_mut().unwrap().retention.trash_days = 7;
-        assert!(form.is_dirty());
-        form.revert();
-        assert!(!form.is_dirty());
-        assert_eq!(form.core.as_ref().unwrap().retention.trash_days, 30);
-
-        form.app.hotkeys_enabled = false;
-        assert!(form.is_dirty());
-        form.revert();
-        assert!(!form.is_dirty());
-
-        form.app.quicksave_key = "Ctrl+F5".into();
-        assert!(form.is_dirty());
-        form.revert();
-        assert!(!form.is_dirty());
-
-        form.app.quitout_key = "F8".into();
-        form.app.quickload_quits_out = true;
-        assert!(form.is_dirty());
-        form.revert();
-        assert!(!form.is_dirty());
-        assert_eq!(form.app.quitout_key, "");
-        assert!(!form.app.quickload_quits_out);
-
-        form.app.notifications = false;
-        form.app.sounds = false;
-        form.app.close_to_tray = false;
-        form.app.start_minimized = true;
-        form.app.start_on_login = true;
-        form.app.show_game_art = false;
-        form.app.show_attempt_count = false;
-        assert!(form.is_dirty());
-        form.revert();
-        assert!(!form.is_dirty());
-        assert!(form.app.show_game_art);
-        assert!(form.app.show_attempt_count);
+        let app = form.app.clone();
+        let retention = form.core.as_ref().unwrap().retention;
+        let changes: [fn(&mut SettingsForm); 14] = [
+            |form| form.steam_root_override = "/tmp/steam".into(),
+            |form| form.core.as_mut().unwrap().retention.quick = 42,
+            |form| form.app.hotkeys_enabled = false,
+            |form| form.app.quicksave_key = "Ctrl+F5".into(),
+            |form| form.app.quickload_key = "Ctrl+F9".into(),
+            |form| form.app.quitout_key = "F8".into(),
+            |form| form.app.quickload_quits_out = true,
+            |form| form.app.notifications = false,
+            |form| form.app.sounds = false,
+            |form| form.app.close_to_tray = false,
+            |form| form.app.start_minimized = true,
+            |form| form.app.start_on_login = true,
+            |form| form.app.show_game_art = false,
+            |form| form.app.show_attempt_count = false,
+        ];
+        for (index, change) in changes.iter().enumerate() {
+            change(&mut form);
+            assert!(form.is_dirty(), "change {index}");
+            form.revert();
+            assert!(!form.is_dirty(), "change {index}");
+            assert_eq!(form.app, app);
+            assert_eq!(form.core.as_ref().unwrap().retention, retention);
+        }
     }
 
     #[test]

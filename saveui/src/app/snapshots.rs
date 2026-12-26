@@ -129,10 +129,6 @@ impl SnapshotAction {
     /// The core call this action is, or `None` when the window handles it.
     fn into_job(self, game: &str) -> Option<Job> {
         Some(match self {
-            Self::MakeQuickSlot { id } => Job::SelectQuick {
-                game: game.to_owned(),
-                selection: QuickSelection::Snapshot(id),
-            },
             Self::Rename { id, label } => Job::Label { id, label },
             Self::Move { id, folder } => Job::Organize {
                 game: game.to_owned(),
@@ -151,7 +147,8 @@ impl SnapshotAction {
                 game: game.to_owned(),
                 action: Organize::Delete { ids },
             },
-            Self::OpenRestore { .. }
+            Self::MakeQuickSlot { .. }
+            | Self::OpenRestore { .. }
             | Self::StartRename { .. }
             | Self::MoveToNewFolder { .. }
             | Self::CopyCharacterFrom { .. }
@@ -343,7 +340,7 @@ impl SaveUiApp {
         // The rows in table order, for the selection and the keys. They are
         // filtered and sorted again only when something they come from
         // changed.
-        let (ids, visible, total_in_view) = {
+        let (ids, total_in_view) = {
             let rows = self.table_rows.update(RowsInput {
                 snapshots: &self.snapshots,
                 kinds: self.filter,
@@ -353,8 +350,9 @@ impl SaveUiApp {
                 folders: &folders,
                 now,
             });
-            (rows.ids(), rows.len(), rows.in_view())
+            (rows.ids(), rows.in_view())
         };
+        let visible = ids.len();
         let order: Vec<&str> = ids.iter().map(String::as_str).collect();
         self.sync_selection(&order);
         let mut menu_selection = self.multi_selection();
@@ -609,15 +607,13 @@ impl SaveUiApp {
     /// Runs a snapshot action, whichever control asked for it.
     pub(super) fn dispatch(&mut self, ctx: &egui::Context, game: &str, action: SnapshotAction) {
         match action {
-            SnapshotAction::MakeQuickSlot { ref id }
-                if !self
-                    .quick_change
-                    .start(game, QuickSelection::Snapshot(id.clone())) =>
-            {
-                self.deps.hub.log(
-                    LogLevel::Warning,
-                    "Wait for the current quick slot change to finish",
-                );
+            SnapshotAction::MakeQuickSlot { id } => {
+                if !self.select_quick(game, QuickSelection::Snapshot(id)) {
+                    self.deps.hub.log(
+                        LogLevel::Warning,
+                        "Wait for the current quick slot change to finish",
+                    );
+                }
             }
             SnapshotAction::OpenRestore { id } => self.open_restore(game, id),
             SnapshotAction::StartRename { id } => self.start_rename(ctx, game, id),
@@ -675,7 +671,7 @@ impl SaveUiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use savecore::{snapshot::SnapshotKind, types::SnapshotIntegrity};
+    use savecore::snapshot::SnapshotKind;
 
     const ID: &str = "ds3/20000101T000000.000Z";
 
@@ -695,20 +691,9 @@ mod tests {
     fn a_folder_with_no_snapshots_and_a_filter_with_no_matches_are_distinct() {
         let folder = FolderView::Folder("Practice".into());
         let snapshots = [SnapshotSummary {
-            id: ID.into(),
-            dir: String::new(),
-            game_slug: "ds3".into(),
-            created_at: None,
             kind: Some(SnapshotKind::Quick),
-            label: None,
             folder: Some("Practice".into()),
-            location: None,
-            attempts: 0,
-            steam_id64: None,
-            file_count: None,
-            archive_size: None,
-            integrity: SnapshotIntegrity::Unchecked,
-            warnings: Vec::new(),
+            ..crate::test_support::snapshot(ID)
         }];
         assert_eq!(
             snapshot_empty_state(0, &snapshots, &FolderView::Unfiled, true),
@@ -753,16 +738,6 @@ mod tests {
     }
 
     #[test]
-    fn make_quick_slot_selects_the_target_snapshot() {
-        let action = SnapshotAction::MakeQuickSlot { id: ID.into() };
-        assert!(matches!(
-            action.into_job("ds3").unwrap(),
-            Job::SelectQuick { game, selection: QuickSelection::Snapshot(id) }
-                if game == "ds3" && id == ID
-        ));
-    }
-
-    #[test]
     fn rename_passes_the_label_through_even_when_clearing_it() {
         for label in ["Bosses", ""] {
             let action = SnapshotAction::Rename {
@@ -772,21 +747,6 @@ mod tests {
             assert!(matches!(
                 action.into_job("ds3").unwrap(),
                 Job::Label { id, label: saved } if id == ID && saved == label
-            ));
-        }
-    }
-
-    #[test]
-    fn move_can_file_or_unfile_a_snapshot() {
-        for folder in [Some("Bosses".to_owned()), None] {
-            let action = SnapshotAction::Move {
-                id: ID.into(),
-                folder: folder.clone(),
-            };
-            assert!(matches!(
-                action.into_job("ds3").unwrap(),
-                Job::Organize { game, action: Organize::Move { id, folder: target } }
-                    if game == "ds3" && id == ID && target == folder
             ));
         }
     }

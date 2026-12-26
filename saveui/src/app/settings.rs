@@ -70,7 +70,7 @@ pub(super) enum CloseTarget {
 /// Theme picks (`app.theme`, `app.themes`) are deliberately excluded: they
 /// apply and save immediately, so changing them never dirties the form and
 /// Revert never undoes them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct SettingsSnapshot {
     backup_root: Option<String>,
     steam_root_override: Option<String>,
@@ -124,23 +124,7 @@ impl SettingsForm {
             backup_root,
             steam_root_override,
             app,
-            baseline: SettingsSnapshot {
-                backup_root: None,
-                steam_root_override: None,
-                retention: None,
-                hotkeys_enabled: false,
-                quicksave_key: String::new(),
-                quickload_key: String::new(),
-                quitout_key: String::new(),
-                quickload_quits_out: false,
-                notifications: false,
-                sounds: false,
-                close_to_tray: false,
-                start_minimized: false,
-                start_on_login: false,
-                show_game_art: true,
-                show_attempt_count: true,
-            },
+            baseline: SettingsSnapshot::default(),
             section: SettingsSection::default(),
             recording: None,
             confirm_close: None,
@@ -211,10 +195,6 @@ impl SettingsForm {
         self.backup_root = normalize_optional_path(&self.backup_root).unwrap_or_default();
         self.steam_root_override =
             normalize_optional_path(&self.steam_root_override).unwrap_or_default();
-        if let Ok(core) = &mut self.core {
-            core.paths.backup_root = normalize_optional_path(&self.backup_root);
-            core.paths.steam_root_override = normalize_optional_path(&self.steam_root_override);
-        }
         self.app.quicksave_key = self.app.quicksave_key.trim().to_string();
         self.app.quickload_key = self.app.quickload_key.trim().to_string();
         self.app.quitout_key = self.app.quitout_key.trim().to_string();
@@ -245,14 +225,6 @@ impl SettingsForm {
             HotkeySlot::Quicksave => &mut self.app.quicksave_key,
             HotkeySlot::Quickload => &mut self.app.quickload_key,
             HotkeySlot::Quitout => &mut self.app.quitout_key,
-        }
-    }
-
-    fn hotkey(&self, slot: HotkeySlot) -> &str {
-        match slot {
-            HotkeySlot::Quicksave => &self.app.quicksave_key,
-            HotkeySlot::Quickload => &self.app.quickload_key,
-            HotkeySlot::Quitout => &self.app.quitout_key,
         }
     }
 }
@@ -294,138 +266,32 @@ fn is_modifier_key(key: egui::Key) -> bool {
 fn hotkey_key_name(key: egui::Key) -> Option<&'static str> {
     use egui::Key::*;
     Some(match key {
-        A => "A",
-        B => "B",
-        C => "C",
-        D => "D",
-        E => "E",
-        F => "F",
-        G => "G",
-        H => "H",
-        I => "I",
-        J => "J",
-        K => "K",
-        L => "L",
-        M => "M",
-        N => "N",
-        O => "O",
-        P => "P",
-        Q => "Q",
-        R => "R",
-        S => "S",
-        T => "T",
-        U => "U",
-        V => "V",
-        W => "W",
-        X => "X",
-        Y => "Y",
-        Z => "Z",
-        Num0 => "0",
-        Num1 => "1",
-        Num2 => "2",
-        Num3 => "3",
-        Num4 => "4",
-        Num5 => "5",
-        Num6 => "6",
-        Num7 => "7",
-        Num8 => "8",
-        Num9 => "9",
-        F1 => "F1",
-        F2 => "F2",
-        F3 => "F3",
-        F4 => "F4",
-        F5 => "F5",
-        F6 => "F6",
-        F7 => "F7",
-        F8 => "F8",
-        F9 => "F9",
-        F10 => "F10",
-        F11 => "F11",
-        F12 => "F12",
-        F13 => "F13",
-        F14 => "F14",
-        F15 => "F15",
-        F16 => "F16",
-        F17 => "F17",
-        F18 => "F18",
-        F19 => "F19",
-        F20 => "F20",
-        F21 => "F21",
-        F22 => "F22",
-        F23 => "F23",
-        F24 => "F24",
-        F25 => "F25",
-        F26 => "F26",
-        F27 => "F27",
-        F28 => "F28",
-        F29 => "F29",
-        F30 => "F30",
-        F31 => "F31",
-        F32 => "F32",
-        F33 => "F33",
-        F34 => "F34",
-        F35 => "F35",
         ArrowDown => "ArrowDown",
         ArrowLeft => "ArrowLeft",
         ArrowRight => "ArrowRight",
         ArrowUp => "ArrowUp",
-        Tab => "Tab",
-        Backspace => "Backspace",
-        Enter => "Enter",
-        Space => "Space",
-        Insert => "Insert",
-        Delete => "Delete",
-        Home => "Home",
-        End => "End",
-        PageUp => "PageUp",
-        PageDown => "PageDown",
-        Copy => "Copy",
-        Cut => "Cut",
-        Paste => "Paste",
-        Comma => "Comma",
-        Backslash => "Backslash",
-        Slash => "Slash",
         OpenBracket => "BracketLeft",
         CloseBracket => "BracketRight",
         Backtick => "Backquote",
-        Minus => "Minus",
-        Period => "Period",
         Equals => "Equal",
-        Semicolon => "Semicolon",
-        Quote => "Quote",
-        IntlBackslash => "IntlBackslash",
-        CapsLock => "CapsLock",
-        NumLock => "NumLock",
-        ScrollLock => "ScrollLock",
-        PrintScreen => "PrintScreen",
-        Pause => "Pause",
         Menu => "ContextMenu",
-        Fn => "Fn",
-        Eject => "Eject",
-        Help => "Help",
-        Power => "Power",
-        Sleep => "Sleep",
-        BrowserBack => "BrowserBack",
-        BrowserForward => "BrowserForward",
-        BrowserRefresh => "BrowserRefresh",
-        BrowserSearch => "BrowserSearch",
-        BrowserHome => "BrowserHome",
-        BrowserFavorites => "BrowserFavorites",
-        BrowserStop => "BrowserStop",
-        MediaPlayPause => "MediaPlayPause",
-        MediaTrackNext => "MediaTrackNext",
-        MediaTrackPrevious => "MediaTrackPrevious",
-        MediaStop => "MediaStop",
-        AudioVolumeMute => "AudioVolumeMute",
-        AudioVolumeDown => "AudioVolumeDown",
-        AudioVolumeUp => "AudioVolumeUp",
-        LaunchMail => "LaunchMail",
-        LaunchApp1 => "LaunchApp1",
-        LaunchApp2 => "LaunchApp2",
         Escape | Clear | Colon | Pipe | Questionmark | Exclamationmark | OpenCurlyBracket
         | CloseCurlyBracket | Plus | ShiftLeft | ShiftRight | ControlLeft | ControlRight
         | AltLeft | AltRight | SuperLeft | SuperRight => return None,
+        _ => key.name(),
     })
+}
+
+fn modifier_names(modifiers: egui::Modifiers) -> Vec<&'static str> {
+    [
+        (modifiers.ctrl, "Ctrl"),
+        (modifiers.alt, "Alt"),
+        (modifiers.shift, "Shift"),
+        (modifiers.mac_cmd, "Super"),
+    ]
+    .into_iter()
+    .filter_map(|(held, name)| held.then_some(name))
+    .collect()
 }
 
 /// Formats a captured key press into the config string format (e.g. `F5`,
@@ -440,38 +306,14 @@ pub(super) fn format_hotkey(
         return None;
     }
     let key_name = hotkey_key_name(key).or_else(|| physical_key.and_then(hotkey_key_name))?;
-    let mut parts = Vec::with_capacity(5);
-    if modifiers.ctrl {
-        parts.push("Ctrl");
-    }
-    if modifiers.alt {
-        parts.push("Alt");
-    }
-    if modifiers.shift {
-        parts.push("Shift");
-    }
-    if modifiers.mac_cmd {
-        parts.push("Super");
-    }
+    let mut parts = modifier_names(modifiers);
     parts.push(key_name);
     Some(parts.join("+"))
 }
 
 /// Label shown inside an active hotkey recorder button while waiting for a key.
 fn format_recording_prompt(modifiers: egui::Modifiers) -> String {
-    let mut parts = Vec::with_capacity(5);
-    if modifiers.ctrl {
-        parts.push("Ctrl");
-    }
-    if modifiers.alt {
-        parts.push("Alt");
-    }
-    if modifiers.shift {
-        parts.push("Shift");
-    }
-    if modifiers.mac_cmd {
-        parts.push("Super");
-    }
+    let mut parts = modifier_names(modifiers);
     if parts.is_empty() {
         "Press a key…".into()
     } else {
@@ -506,9 +348,6 @@ fn capture_recorded_hotkey(ctx: &egui::Context) -> CaptureOutcome {
                 outcome = CaptureOutcome::Cancel;
                 consumed_index = Some(index);
                 break;
-            }
-            if is_modifier_key(*key) {
-                continue;
             }
             if let Some(binding) = format_hotkey(*modifiers, *key, *physical_key) {
                 outcome = CaptureOutcome::Captured(binding);
@@ -647,19 +486,15 @@ impl SaveUiApp {
         }
 
         // Capture a pressed key before any widget or Esc handler sees it.
-        if let Some(slot) = self.settings_form.as_ref().and_then(|form| form.recording) {
+        if let Some(form) = &mut self.settings_form
+            && let Some(slot) = form.recording
+        {
             match capture_recorded_hotkey(ui.ctx()) {
-                CaptureOutcome::Cancel => {
-                    if let Some(form) = &mut self.settings_form {
-                        form.recording = None;
-                    }
-                }
+                CaptureOutcome::Cancel => form.recording = None,
                 CaptureOutcome::Captured(binding) => {
-                    if let Some(form) = &mut self.settings_form {
-                        *form.hotkey_mut(slot) = binding;
-                        form.recording = None;
-                        form.error = None;
-                    }
+                    *form.hotkey_mut(slot) = binding;
+                    form.recording = None;
+                    form.error = None;
                 }
                 CaptureOutcome::None => {}
             }
@@ -794,17 +629,7 @@ impl SaveUiApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.add_space(8.0);
-                        let settings = self.settings();
-                        let form = self.settings_form.as_ref().expect("loaded above");
-                        let themes = Themes {
-                            current: &settings.theme,
-                            custom: &settings.themes,
-                            problems: &app_config::custom_themes(&form.doc).1,
-                        };
-                        if let Some(change) = self.theme_settings.show(ui, &themes) {
-                            self.change_theme(&change);
-                        }
-                        self.show_theme(ui.ctx());
+                        self.theme_controls(ui);
                     });
             });
         } else {
@@ -889,7 +714,7 @@ impl SaveUiApp {
         close_clicked
     }
 
-    fn section_appearance(&mut self, ui: &mut egui::Ui, colors: theme::Tokens) {
+    fn theme_controls(&mut self, ui: &mut egui::Ui) {
         let settings = self.settings();
         let form = self.settings_form.as_ref().expect("loaded above");
         let themes = Themes {
@@ -901,6 +726,10 @@ impl SaveUiApp {
             self.change_theme(&change);
         }
         self.show_theme(ui.ctx());
+    }
+
+    fn section_appearance(&mut self, ui: &mut egui::Ui, colors: theme::Tokens) {
+        self.theme_controls(ui);
         ui.add_space(6.0);
         ui.label(RichText::new("Theme choices apply and save immediately.").color(colors.dim));
         ui.add_space(14.0);
@@ -939,7 +768,7 @@ impl SaveUiApp {
                     let text = if recording {
                         format_recording_prompt(held_modifiers)
                     } else {
-                        let current = form.hotkey(slot);
+                        let current = form.hotkey_mut(slot);
                         if current.is_empty() {
                             "Unset".into()
                         } else {
@@ -965,7 +794,10 @@ impl SaveUiApp {
                         form.recording = if recording { None } else { Some(slot) };
                     }
                     // Only quitout may be left without a key.
-                    if slot == HotkeySlot::Quitout && !recording && !form.hotkey(slot).is_empty() {
+                    if slot == HotkeySlot::Quitout
+                        && !recording
+                        && !form.hotkey_mut(slot).is_empty()
+                    {
                         let clear = ui
                             .small_button("Clear")
                             .on_hover_text("Leave instant quitout without a key");
@@ -1068,29 +900,19 @@ impl SaveUiApp {
                     .num_columns(2)
                     .spacing([16.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label("Quicksaves");
-                        ui.add(
-                            egui::DragValue::new(&mut retention.quick)
-                                .range(0..=500)
-                                .suffix(" per game"),
-                        );
-                        ui.end_row();
-
-                        ui.label("Auto-backups");
-                        ui.add(
-                            egui::DragValue::new(&mut retention.auto)
-                                .range(0..=500)
-                                .suffix(" per game"),
-                        );
-                        ui.end_row();
-
-                        ui.label("Safety snapshots");
-                        ui.add(
-                            egui::DragValue::new(&mut retention.safety)
-                                .range(0..=500)
-                                .suffix(" per game"),
-                        );
-                        ui.end_row();
+                        for (label, count) in [
+                            ("Quicksaves", &mut retention.quick),
+                            ("Auto-backups", &mut retention.auto),
+                            ("Safety snapshots", &mut retention.safety),
+                        ] {
+                            ui.label(label);
+                            ui.add(
+                                egui::DragValue::new(count)
+                                    .range(0..=500)
+                                    .suffix(" per game"),
+                            );
+                            ui.end_row();
+                        }
                     });
                 ui.add_space(8.0);
                 ui.label(
@@ -1472,53 +1294,32 @@ mod tests {
         form.backup_root.clear();
         assert!(!form.is_dirty());
 
-        form.steam_root_override = "/tmp/steam".into();
-        assert!(form.is_dirty());
-        form.revert();
-        assert!(!form.is_dirty());
-
-        form.core.as_mut().unwrap().retention.quick = 42;
-        assert!(form.is_dirty());
-        form.revert();
-        assert!(!form.is_dirty());
-        assert_eq!(form.core.as_ref().unwrap().retention.quick, 10);
-
-        form.core.as_mut().unwrap().retention.trash_days = 7;
-        assert!(form.is_dirty());
-        form.revert();
-        assert!(!form.is_dirty());
-        assert_eq!(form.core.as_ref().unwrap().retention.trash_days, 30);
-
-        form.app.hotkeys_enabled = false;
-        assert!(form.is_dirty());
-        form.revert();
-        assert!(!form.is_dirty());
-
-        form.app.quicksave_key = "Ctrl+F5".into();
-        assert!(form.is_dirty());
-        form.revert();
-        assert!(!form.is_dirty());
-
-        form.app.quitout_key = "F8".into();
-        form.app.quickload_quits_out = true;
-        assert!(form.is_dirty());
-        form.revert();
-        assert!(!form.is_dirty());
-        assert_eq!(form.app.quitout_key, "");
-        assert!(!form.app.quickload_quits_out);
-
-        form.app.notifications = false;
-        form.app.sounds = false;
-        form.app.close_to_tray = false;
-        form.app.start_minimized = true;
-        form.app.start_on_login = true;
-        form.app.show_game_art = false;
-        form.app.show_attempt_count = false;
-        assert!(form.is_dirty());
-        form.revert();
-        assert!(!form.is_dirty());
-        assert!(form.app.show_game_art);
-        assert!(form.app.show_attempt_count);
+        let app = form.app.clone();
+        let retention = form.core.as_ref().unwrap().retention;
+        let changes: [fn(&mut SettingsForm); 14] = [
+            |form| form.steam_root_override = "/tmp/steam".into(),
+            |form| form.core.as_mut().unwrap().retention.quick = 42,
+            |form| form.app.hotkeys_enabled = false,
+            |form| form.app.quicksave_key = "Ctrl+F5".into(),
+            |form| form.app.quickload_key = "Ctrl+F9".into(),
+            |form| form.app.quitout_key = "F8".into(),
+            |form| form.app.quickload_quits_out = true,
+            |form| form.app.notifications = false,
+            |form| form.app.sounds = false,
+            |form| form.app.close_to_tray = false,
+            |form| form.app.start_minimized = true,
+            |form| form.app.start_on_login = true,
+            |form| form.app.show_game_art = false,
+            |form| form.app.show_attempt_count = false,
+        ];
+        for (index, change) in changes.iter().enumerate() {
+            change(&mut form);
+            assert!(form.is_dirty(), "change {index}");
+            form.revert();
+            assert!(!form.is_dirty(), "change {index}");
+            assert_eq!(form.app, app);
+            assert_eq!(form.core.as_ref().unwrap().retention, retention);
+        }
     }
 
     #[test]

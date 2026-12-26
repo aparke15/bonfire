@@ -10,6 +10,7 @@
 //!   configured quicksave/quickload keys.
 //! - [`InlineRename`]: the label being edited in its table cell.
 
+use super::snapshot_menu::Item;
 use eframe::egui;
 use std::collections::HashSet;
 
@@ -27,11 +28,6 @@ pub(super) struct Selection {
 }
 
 impl Selection {
-    #[cfg(test)]
-    pub fn ids(&self) -> &[String] {
-        &self.ids
-    }
-
     pub fn contains(&self, id: &str) -> bool {
         self.lookup.contains(id)
     }
@@ -169,14 +165,9 @@ impl Selection {
             .map(|row| (*row).to_owned())
             .collect();
         if ids.len() < self.ids.len() {
-            let shown: HashSet<&str> = ids.iter().map(String::as_str).collect();
-            let hidden: Vec<String> = self
-                .ids
-                .iter()
-                .filter(|id| !shown.contains(id.as_str()))
-                .cloned()
-                .collect();
-            ids.extend(hidden);
+            let shown = self.shown(order);
+            let hidden = self.ids.iter().filter(|id| !shown.contains(id.as_str()));
+            ids.extend(hidden.cloned());
         }
         ids
     }
@@ -245,18 +236,8 @@ pub(super) enum KeyCommand {
     Move { nav: Nav, extend: bool },
     /// Ctrl+A.
     SelectAll,
-    /// Enter.
-    MakeQuickSlot,
-    /// Ctrl+R.
-    Restore,
-    /// F2.
-    Rename,
-    /// M: the Move to menu at the row.
-    MoveTo,
-    /// L: Set location….
-    SetLocation,
-    /// Del.
-    Delete,
+    /// Enter, Ctrl+R, F2, M, L and Del: an item of the snapshot menu.
+    Menu(Item),
     /// Space: show or hide the details panel.
     ToggleDetails,
     /// Esc: close details, then clear the selection (then the filter clears).
@@ -325,12 +306,12 @@ pub(super) fn key_command(key: egui::Key, modifiers: egui::Modifiers) -> Option<
     .iter()
     .position(|number| *number == key);
     match key {
-        Key::Enter if none => Some(KeyCommand::MakeQuickSlot),
-        Key::R if command => Some(KeyCommand::Restore),
-        Key::F2 if none => Some(KeyCommand::Rename),
-        Key::M if none => Some(KeyCommand::MoveTo),
-        Key::L if none => Some(KeyCommand::SetLocation),
-        Key::Delete if none => Some(KeyCommand::Delete),
+        Key::Enter if none => Some(KeyCommand::Menu(Item::MakeQuickSlot)),
+        Key::R if command => Some(KeyCommand::Menu(Item::Restore)),
+        Key::F2 if none => Some(KeyCommand::Menu(Item::Rename)),
+        Key::M if none => Some(KeyCommand::Menu(Item::MoveTo)),
+        Key::L if none => Some(KeyCommand::Menu(Item::SetLocation)),
+        Key::Delete if none => Some(KeyCommand::Menu(Item::Delete)),
         Key::Space if none => Some(KeyCommand::ToggleDetails),
         Key::Escape if none => Some(KeyCommand::Escape),
         Key::A if command => Some(KeyCommand::SelectAll),
@@ -390,20 +371,6 @@ fn is_reserved(
     })
 }
 
-/// Whether the quick slot can step `older` (or newer) among the quicksaves,
-/// as the checkpoint card's stepper decides.
-pub(super) fn can_step_quick_slot(
-    current: Option<&str>,
-    quicksave_ids: &[&str],
-    older: bool,
-) -> bool {
-    current.is_some_and(|current| {
-        quicksave_ids
-            .iter()
-            .any(|id| if older { *id < current } else { *id > current })
-    })
-}
-
 /// A label being edited in its table cell. Enter or clicking elsewhere saves
 /// it, Esc cancels, and an empty label clears it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -443,6 +410,7 @@ impl InlineRename {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support;
     use egui::{Key, Modifiers};
 
     const ORDER: [&str; 5] = ["a", "b", "c", "d", "e"];
@@ -465,7 +433,7 @@ mod tests {
         assert_eq!(selection.toggle("d", Some("d")).as_deref(), Some("b"));
         assert_eq!(selected(&selection), ["b"]);
         assert_eq!(selection.toggle("b", Some("b")), None);
-        assert!(selection.ids().is_empty());
+        assert!(selection.ids.is_empty());
     }
 
     #[test]
@@ -521,7 +489,7 @@ mod tests {
         // A primary missing from the set is put back.
         let mut selection = Selection::default();
         selection.retain(&ORDER, Some("c"));
-        assert_eq!(selection.ids(), ["c"]);
+        assert_eq!(selection.ids, ["c"]);
     }
 
     /// `contains` answers from a set kept beside the ordered IDs; it must
@@ -533,7 +501,7 @@ mod tests {
             for id in ORDER.iter().chain(&["hidden"]) {
                 assert_eq!(
                     selection.contains(id),
-                    selection.ids().iter().any(|selected| selected == id),
+                    selection.ids.iter().any(|selected| selected == id),
                     "{step}: {id}"
                 );
             }
@@ -544,10 +512,10 @@ mod tests {
         agrees(&selection, "reset");
         selection.toggle("b", Some("d"));
         selection.toggle("e", Some("b"));
-        assert_eq!(selection.ids(), ["d", "b", "e"], "in the order selected");
+        assert_eq!(selection.ids, ["d", "b", "e"], "in the order selected");
         agrees(&selection, "toggle on");
         selection.toggle("b", Some("e"));
-        assert_eq!(selection.ids(), ["d", "e"]);
+        assert_eq!(selection.ids, ["d", "e"]);
         agrees(&selection, "toggle off");
         selection.extend("a", &ORDER);
         agrees(&selection, "extend");
@@ -555,7 +523,7 @@ mod tests {
         agrees(&selection, "select all");
         // A filter hides b and d; the primary d stays, after the rest.
         selection.retain(&["a", "c", "e"], Some("d"));
-        assert_eq!(selection.ids(), ["a", "c", "d", "e"]);
+        assert_eq!(selection.ids, ["a", "c", "d", "e"]);
         agrees(&selection, "retain");
         assert_eq!(selection.in_order(&["e", "c", "a"]), ["e", "c", "a", "d"]);
         // Every row still shown changes nothing.
@@ -630,20 +598,32 @@ mod tests {
         assert_eq!(key_command(Key::ArrowDown, Modifiers::CTRL), None);
         assert_eq!(
             key_command(Key::Enter, none),
-            Some(KeyCommand::MakeQuickSlot)
+            Some(KeyCommand::Menu(Item::MakeQuickSlot))
         );
         assert_eq!(key_command(Key::Enter, Modifiers::SHIFT), None);
         assert_eq!(
             key_command(Key::R, Modifiers::COMMAND),
-            Some(KeyCommand::Restore)
+            Some(KeyCommand::Menu(Item::Restore))
         );
         assert_eq!(key_command(Key::R, none), None);
-        assert_eq!(key_command(Key::F2, none), Some(KeyCommand::Rename));
-        assert_eq!(key_command(Key::M, none), Some(KeyCommand::MoveTo));
+        assert_eq!(
+            key_command(Key::F2, none),
+            Some(KeyCommand::Menu(Item::Rename))
+        );
+        assert_eq!(
+            key_command(Key::M, none),
+            Some(KeyCommand::Menu(Item::MoveTo))
+        );
         assert_eq!(key_command(Key::M, Modifiers::COMMAND), None);
-        assert_eq!(key_command(Key::L, none), Some(KeyCommand::SetLocation));
+        assert_eq!(
+            key_command(Key::L, none),
+            Some(KeyCommand::Menu(Item::SetLocation))
+        );
         assert_eq!(key_command(Key::L, Modifiers::COMMAND), None);
-        assert_eq!(key_command(Key::Delete, none), Some(KeyCommand::Delete));
+        assert_eq!(
+            key_command(Key::Delete, none),
+            Some(KeyCommand::Menu(Item::Delete))
+        );
         assert_eq!(
             key_command(Key::Space, none),
             Some(KeyCommand::ToggleDetails)
@@ -700,19 +680,12 @@ mod tests {
         let mut taken = Vec::new();
         let mut left = 0;
         for events in frames {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    ui.input_mut(|input| {
-                        taken = take_commands(input, scope, &reserved);
-                        left = input.events.len();
-                    });
-                },
-            );
-            output.textures_delta.clear();
+            test_support::frame(&ctx, egui::vec2(800.0, 600.0), events, |ui| {
+                ui.input_mut(|input| {
+                    taken = take_commands(input, scope, &reserved);
+                    left = input.events.len();
+                });
+            });
         }
         (taken, left)
     }
@@ -731,7 +704,7 @@ mod tests {
             Scope::Table,
             &["F2", "F9"],
         );
-        assert_eq!(taken, [KeyCommand::Delete]);
+        assert_eq!(taken, [KeyCommand::Menu(Item::Delete)]);
         assert_eq!(left, 1, "F2 stays for the global hotkey");
     }
 
@@ -747,7 +720,7 @@ mod tests {
             extend: false,
         };
         let (taken, left) = take(events.clone(), Scope::Table, &[]);
-        assert_eq!(taken, [down, KeyCommand::Delete]);
+        assert_eq!(taken, [down, KeyCommand::Menu(Item::Delete)]);
         assert_eq!(left, 1, "only the game-wide Ctrl+2 is left");
         let (taken, left) = take(events, Scope::Game, &[]);
         assert_eq!(taken, [KeyCommand::SwitchGame(1)]);
@@ -777,15 +750,6 @@ mod tests {
         );
         assert!(taken.is_empty(), "a held Del deletes once");
         assert_eq!(left, 0, "but the repeat is still taken");
-    }
-
-    #[test]
-    fn quick_slot_steps_only_where_quicksaves_exist() {
-        let ids = ["ds3/20260101T000000.000Z", "ds3/20260102T000000.000Z"];
-        assert!(can_step_quick_slot(Some(ids[1]), &ids, true));
-        assert!(!can_step_quick_slot(Some(ids[1]), &ids, false));
-        assert!(can_step_quick_slot(Some(ids[0]), &ids, false));
-        assert!(!can_step_quick_slot(None, &ids, true));
     }
 
     #[test]

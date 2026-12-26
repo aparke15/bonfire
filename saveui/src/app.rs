@@ -295,10 +295,10 @@ impl SaveUiApp {
         self.deps.hub.settings.lock().unwrap().clone()
     }
 
-    /// The Steam account `[steam_ids]` picks for `game`, as the hub's
-    /// context read it. Asked every frame, so it doesn't clone the context.
-    fn steam_id_for(&self, game: &str) -> Option<String> {
-        self.deps.hub.configured_steam_id64(game)
+    /// Whether snapshot `id` is the confirmed quick slot.
+    fn is_quick_slot(&self, id: &str) -> bool {
+        let quick = self.quick.as_ref();
+        quick.is_some_and(|quick| quick.current.as_deref() == Some(id))
     }
 
     /// Picks (or, with `None`, clears) the Steam account for `game` in the
@@ -396,7 +396,7 @@ impl SaveUiApp {
     /// filter currently hides it.
     pub(super) fn reveal_snapshot(&mut self, id: String) {
         self.tab = GameTab::Snapshots;
-        if let Some(snapshot) = self.snapshots.iter().find(|s| s.id == id).cloned() {
+        if let Some(snapshot) = self.snapshots.by_id(&id).cloned() {
             if !self.folder_view.shows(&snapshot) {
                 self.folder_view = FolderView::All;
             }
@@ -405,14 +405,12 @@ impl SaveUiApp {
             if self.filter != before {
                 self.save_kind_filter();
             }
-            if !self.text_filter.trim().is_empty()
-                && !snapshot_table::matches_text_filter(
-                    &snapshot,
-                    snapshot_table::local_created(&snapshot),
-                    chrono::Local::now().naive_local(),
-                    &self.text_filter,
-                )
-            {
+            if !snapshot_table::matches_text_filter(
+                &snapshot,
+                snapshot_table::local_created(&snapshot),
+                chrono::Local::now().naive_local(),
+                &self.text_filter,
+            ) {
                 self.text_filter.clear();
             }
         } else if self.folder_view == FolderView::Trash {
@@ -471,14 +469,6 @@ impl SaveUiApp {
             && let Some(snapshot) = quick.quicksaves.iter_mut().find(|s| s.id == id)
         {
             snapshot.attempts = attempts;
-        }
-        if let Some(details) = &mut self.details
-            && details.snapshot.id == id
-        {
-            details.snapshot.attempts = attempts;
-            if let Some(metadata) = &mut details.metadata {
-                metadata.attempts = attempts;
-            }
         }
     }
 
@@ -755,7 +745,7 @@ impl eframe::App for SaveUiApp {
                 self.card_flash = Some((event.game, event.at));
             }
         }
-        // Running-game indicators come from detection; refresh now and then.
+        // Keeps relative times ("5 min ago") current.
         ctx.request_repaint_after(Duration::from_secs(5));
         let recording_hotkey = self
             .settings_form
@@ -811,24 +801,12 @@ fn follow_system_theme(ctx: &egui::Context, shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use savecore::{snapshot::SnapshotKind, types::SnapshotIntegrity};
+    use savecore::snapshot::SnapshotKind;
 
     fn summary(kind: Option<SnapshotKind>) -> SnapshotSummary {
         SnapshotSummary {
-            id: "ds3/20000101T000000.000Z".into(),
-            dir: String::new(),
-            game_slug: "ds3".into(),
-            created_at: None,
             kind,
-            label: None,
-            folder: None,
-            location: None,
-            attempts: 0,
-            steam_id64: None,
-            file_count: None,
-            archive_size: None,
-            integrity: SnapshotIntegrity::Unchecked,
-            warnings: Vec::new(),
+            ..crate::test_support::snapshot("ds3/20000101T000000.000Z")
         }
     }
 

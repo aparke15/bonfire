@@ -3,10 +3,8 @@
 
 use super::{
     FolderView, GameTab, SaveUiApp, View,
-    selection::{
-        InlineRename, KeyCommand, Scope, can_step_quick_slot, navigate, next_after_removal,
-        take_commands,
-    },
+    checkpoint_card::build_stepper,
+    selection::{InlineRename, KeyCommand, Scope, navigate, next_after_removal, take_commands},
     snapshot_menu::{self, Item, MenuContext, MenuTarget, State},
     snapshot_table::{ROW_HEIGHT, TableEvent},
     snapshots::SnapshotAction,
@@ -21,15 +19,11 @@ impl SaveUiApp {
     /// never takes them: the global hotkeys own them.
     fn reserved_keys(&self) -> Vec<String> {
         let settings = self.deps.hub.settings.lock().unwrap();
-        [
-            &settings.quicksave_key,
-            &settings.quickload_key,
-            &settings.quitout_key,
+        vec![
+            settings.quicksave_key.clone(),
+            settings.quickload_key.clone(),
+            settings.quitout_key.clone(),
         ]
-        .into_iter()
-        .filter(|key| !key.trim().is_empty())
-        .cloned()
-        .collect()
     }
 
     /// No dialog, popup, text field or label editor has the keyboard.
@@ -66,22 +60,32 @@ impl SaveUiApp {
         let (Some(game), Some(quick)) = (self.selected_game.clone(), self.quick.as_ref()) else {
             return;
         };
-        let ids: Vec<&str> = quick
-            .quicksaves
-            .iter()
-            .map(|snapshot| snapshot.id.as_str())
-            .collect();
-        if !can_step_quick_slot(quick.current.as_deref(), &ids, older) {
+        let Some(current) = quick.current.as_deref() else {
+            return;
+        };
+        let stepper = build_stepper(current, &quick.quicksaves, false);
+        let (can_step, selection) = if older {
+            (stepper.can_older, QuickSelection::Older)
+        } else {
+            (stepper.can_newer, QuickSelection::Newer)
+        };
+        if !can_step {
             return;
         }
-        let selection = if older {
-            QuickSelection::Older
-        } else {
-            QuickSelection::Newer
-        };
-        if self.quick_change.start(&game, selection.clone()) {
-            self.jobs.spawn(Job::SelectQuick { game, selection });
+        self.select_quick(&game, selection);
+    }
+
+    /// Starts changing `game`'s quick slot. Returns false, doing nothing,
+    /// while another change is running.
+    pub(super) fn select_quick(&mut self, game: &str, selection: QuickSelection) -> bool {
+        let started = self.quick_change.start(game, selection.clone());
+        if started {
+            self.jobs.spawn(Job::SelectQuick {
+                game: game.to_owned(),
+                selection,
+            });
         }
+        started
     }
 
     /// The selected snapshots, in table order, when more than one is; empty
@@ -187,12 +191,7 @@ impl SaveUiApp {
                         self.select_snapshot(None);
                     }
                 }
-                KeyCommand::MakeQuickSlot
-                | KeyCommand::Restore
-                | KeyCommand::Rename
-                | KeyCommand::MoveTo
-                | KeyCommand::SetLocation
-                | KeyCommand::Delete => self.menu_key(ui.ctx(), game, order, context, command),
+                KeyCommand::Menu(item) => self.menu_key(ui.ctx(), game, order, context, item),
                 KeyCommand::OlderQuickSlot
                 | KeyCommand::NewerQuickSlot
                 | KeyCommand::SwitchGame(_) => {}
@@ -209,32 +208,21 @@ impl SaveUiApp {
         game: &DetectGame,
         order: &[&str],
         context: MenuContext,
-        command: KeyCommand,
+        item: Item,
     ) {
         let Some(snapshot) = self
             .selected_snapshot
             .as_deref()
-            .and_then(|id| self.snapshots.iter().find(|snapshot| snapshot.id == id))
+            .and_then(|id| self.snapshots.by_id(id))
             .cloned()
         else {
             return;
         };
-        let quick_slot = self
-            .quick
-            .as_ref()
-            .is_some_and(|quick| quick.current.as_deref() == Some(snapshot.id.as_str()));
+        let quick_slot = self.is_quick_slot(&snapshot.id);
         let target = MenuTarget {
             snapshot: &snapshot,
             quick_slot,
             context,
-        };
-        let item = match command {
-            KeyCommand::MakeQuickSlot => Item::MakeQuickSlot,
-            KeyCommand::Restore => Item::Restore,
-            KeyCommand::Rename => Item::Rename,
-            KeyCommand::MoveTo => Item::MoveTo,
-            KeyCommand::SetLocation => Item::SetLocation,
-            _ => Item::Delete,
         };
         if snapshot_menu::state(&target, item) != State::Enabled {
             return;
@@ -287,8 +275,7 @@ impl SaveUiApp {
         }
         let saved = self
             .snapshots
-            .iter()
-            .find(|snapshot| snapshot.id == id)
+            .by_id(&id)
             .and_then(|snapshot| snapshot.label.as_deref());
         self.rename = Some(InlineRename::new(
             game,
@@ -368,7 +355,7 @@ impl SaveUiApp {
                 self.end_rename(ctx, cancelled);
                 ctx.request_repaint();
             }
-            TableEvent::Sort(_) | TableEvent::Action(_) => {}
+            TableEvent::Sort(_) | TableEvent::Action(_) | TableEvent::TrashAction(_) => {}
         }
     }
 }

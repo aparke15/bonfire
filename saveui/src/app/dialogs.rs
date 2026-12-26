@@ -2,7 +2,7 @@
 
 use super::{
     FolderView, SaveUiApp, View,
-    format::short_snapshot_name,
+    format::{counted, short_snapshot_name},
     toasts::{
         build_delete_toast, build_move_back_message, build_move_toast, build_rename_location_toast,
         build_set_location_toast,
@@ -102,6 +102,11 @@ impl Message {
     }
 }
 
+fn merge_hint(target: &str, count: usize) -> Message {
+    let count = counted(count, "snapshot");
+    Message::Hint(format!("Merges into \"{target}\" ({count})"))
+}
+
 #[derive(Debug)]
 struct Validation {
     button: String,
@@ -148,12 +153,8 @@ fn validate_name(draft: &str, from: Option<&str>, folders: &[FolderInfo]) -> Val
     if let Some(folder) = existing {
         let target = &folder.name;
         if from.is_some() {
-            let count = folder.snapshot_count;
-            let unit = if count == 1 { "snapshot" } else { "snapshots" };
             validation.button = "Merge".into();
-            validation.message = Some(Message::Hint(format!(
-                "Merges into \"{target}\" ({count} {unit})"
-            )));
+            validation.message = Some(merge_hint(target, folder.snapshot_count));
         } else {
             validation.button = format!("Open \"{target}\"");
             validation.message = Some(Message::Hint(format!("\"{target}\" already exists")));
@@ -207,7 +208,7 @@ fn validate_set_location(draft: &str, previous: &[(String, Option<String>)]) -> 
     let unchanged = previous
         .iter()
         .all(|(_, old)| locations::normalize(old.as_deref()) == location);
-    if previous.is_empty() || unchanged {
+    if unchanged {
         return validation;
     }
     validation.action = Some(DialogAction::Submit(Organize::SetLocation {
@@ -238,13 +239,8 @@ fn validate_rename_location(draft: &str, from: &str, locations: &[LocationInfo])
     if let Some(existing) = locations.iter().find(|location| {
         locations::same_name(&location.name, &name) && !locations::same_name(&location.name, from)
     }) {
-        let count = existing.snapshot_count;
-        let unit = if count == 1 { "snapshot" } else { "snapshots" };
         validation.button = "Merge".into();
-        validation.message = Some(Message::Hint(format!(
-            "Merges into \"{}\" ({count} {unit})",
-            existing.name
-        )));
+        validation.message = Some(merge_hint(&existing.name, existing.snapshot_count));
     }
     validation.action = Some(DialogAction::Submit(Organize::RenameLocation {
         from: from.to_owned(),
@@ -727,34 +723,28 @@ impl SaveUiApp {
     /// Asks for the location of snapshots `ids` (a multi-selection sets them
     /// all), suggesting the game's locations.
     pub(super) fn open_set_location(&mut self, ids: Vec<String>) {
-        if ids.is_empty() {
-            return;
-        }
         let selected: Vec<&SnapshotSummary> = ids
             .iter()
-            .filter_map(|id| self.snapshots.iter().find(|snapshot| &snapshot.id == id))
+            .filter_map(|id| self.snapshots.by_id(id))
             .collect();
-        let previous = ids
+        if selected.is_empty() {
+            return;
+        }
+        let previous = selected
             .iter()
-            .map(|id| {
-                let location = selected
-                    .iter()
-                    .find(|snapshot| &snapshot.id == id)
-                    .and_then(|snapshot| snapshot.location.clone());
-                (id.clone(), location)
-            })
+            .map(|snapshot| (snapshot.id.clone(), snapshot.location.clone()))
             .collect();
         let retention_note = any_rotates_out(&selected);
         self.open_folder_dialog(Dialog::set_location(
             previous,
             retention_note,
-            locations::summarize(&self.snapshots),
+            self.snapshots.locations().to_vec(),
         ));
     }
 
     /// Asks for a new name for location `name`.
     pub(super) fn open_rename_location(&mut self, name: String) {
-        let locations = locations::summarize(&self.snapshots);
+        let locations = self.snapshots.locations().to_vec();
         self.open_folder_dialog(Dialog::rename_location(name, locations));
     }
 
@@ -821,11 +811,6 @@ impl SaveUiApp {
                     self.dialog = None;
                 }
                 let previous = self.toasts.take_pending_moves(&ids);
-                if let Some(details) = &mut self.details
-                    && ids.iter().any(|id| id == &details.snapshot.id)
-                {
-                    details.snapshot.folder = folder.clone();
-                }
                 self.toasts
                     .push_undo(build_move_toast(game, previous, folder.as_deref()));
                 message
@@ -835,12 +820,6 @@ impl SaveUiApp {
                 uniform_folder,
                 message,
             }) => {
-                if let Some(details) = &mut self.details
-                    && let Some((_, folder)) =
-                        moves.iter().find(|(id, _)| id == &details.snapshot.id)
-                {
-                    details.snapshot.folder = folder.clone();
-                }
                 let uniform = uniform_folder.as_ref().map(|folder| folder.as_deref());
                 self.toasts
                     .push_info(build_move_back_message(moves.len(), uniform));
@@ -853,7 +832,7 @@ impl SaveUiApp {
                 message,
             }) => {
                 if let Some(id) = &deleted_quick_slot {
-                    self.trash_state.mark_deleted_quick_slot(id);
+                    self.trash_state.quick_slots.insert(id.clone());
                 }
                 let today = Local::now().date_naive();
                 let spec = build_delete_toast(
@@ -875,47 +854,37 @@ impl SaveUiApp {
                 restore_quick_slot,
                 message,
             }) => {
-                self.trash_state
-                    .clear_ids(restored.iter().map(|snapshot| snapshot.id.as_str()));
                 let count = restored.len();
+                let restored_text = match count {
+                    1 => "Restored from Trash".to_owned(),
+                    n => format!("Restored {n} snapshots from Trash"),
+                };
                 if let Some(quick_id) = restore_quick_slot {
                     let today = Local::now().date_naive();
                     let restored_name = restored
                         .iter()
                         .find(|snapshot| snapshot.id == quick_id)
                         .map(|snapshot| short_snapshot_name(snapshot, today));
-                    let selection = QuickSelection::Snapshot(quick_id.clone());
-                    if self.quick_change.start(game, selection.clone()) {
+                    if self.select_quick(game, QuickSelection::Snapshot(quick_id.clone())) {
                         self.toasts.expect_quick_slot_restore(
                             game,
                             &quick_id,
                             count,
                             restored_name,
                         );
-                        self.jobs.spawn(Job::SelectQuick {
-                            game: game.to_owned(),
-                            selection,
-                        });
                     } else {
                         self.deps.hub.log(
                             LogLevel::Warning,
                             "Wait for the current quick slot change to finish",
                         );
-                        self.toasts.push_info(match count {
-                            1 => "Restored from Trash".to_owned(),
-                            n => format!("Restored {n} snapshots from Trash"),
-                        });
+                        self.toasts.push_info(restored_text);
                     }
                 } else {
-                    self.toasts.push_info(match count {
-                        1 => "Restored from Trash".to_owned(),
-                        n => format!("Restored {n} snapshots from Trash"),
-                    });
+                    self.toasts.push_info(restored_text);
                 }
                 message
             }
             Ok(Organized::LocationSet {
-                ids,
                 changes,
                 previous,
                 message,
@@ -931,19 +900,13 @@ impl SaveUiApp {
                 // Shown at once; the reload below confirms it.
                 if same_game {
                     for (id, location) in &changes {
-                        let location = locations::normalize(location.as_deref());
                         if let Some(snapshot) = self.snapshots.iter_mut().find(|s| &s.id == id) {
-                            snapshot.location = location.clone();
-                        }
-                        if let Some(details) = &mut self.details
-                            && &details.snapshot.id == id
-                        {
-                            details.snapshot.location = location;
+                            snapshot.location = locations::normalize(location.as_deref());
                         }
                     }
                 }
                 if previous.is_empty() {
-                    self.toasts.push_info(match ids.len() {
+                    self.toasts.push_info(match changes.len() {
                         1 => "Restored the location".to_owned(),
                         n => format!("Restored the locations of {n} snapshots"),
                     });
@@ -1034,6 +997,7 @@ impl SaveUiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{self, press};
 
     fn bosses() -> FolderInfo {
         FolderInfo {
@@ -1200,30 +1164,11 @@ mod tests {
         dialog: &mut Dialog,
         events: Vec<egui::Event>,
     ) -> Option<DialogResponse> {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(800.0, 600.0),
-            )),
-            events,
-            ..Default::default()
-        };
         let mut response = None;
-        let mut output = ctx.run_ui(input, |ui| {
+        test_support::frame(ctx, egui::vec2(800.0, 600.0), events, |ui| {
             response = dialog.show(ui.ctx(), &[]).or(response.take())
         });
-        output.textures_delta.clear();
         response
-    }
-
-    fn key(key: egui::Key) -> egui::Event {
-        egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }
     }
 
     #[test]
@@ -1236,7 +1181,7 @@ mod tests {
         let response = frame(
             &ctx,
             &mut dialog,
-            vec![egui::Event::Text("Co-op".into()), key(egui::Key::Enter)],
+            vec![egui::Event::Text("Co-op".into()), press(egui::Key::Enter)],
         );
         assert!(matches!(
             response,
@@ -1252,9 +1197,9 @@ mod tests {
         frame(&ctx, &mut dialog, vec![]);
         frame(&ctx, &mut dialog, vec![]);
         assert!(ctx.text_edit_focused());
-        assert!(frame(&ctx, &mut dialog, vec![key(egui::Key::Enter)]).is_none());
+        assert!(frame(&ctx, &mut dialog, vec![press(egui::Key::Enter)]).is_none());
         assert!(matches!(
-            frame(&ctx, &mut dialog, vec![key(egui::Key::Escape)]),
+            frame(&ctx, &mut dialog, vec![press(egui::Key::Escape)]),
             Some(DialogResponse::Cancel)
         ));
     }
@@ -1299,13 +1244,13 @@ mod tests {
         let mut dialog = Dialog::delete_forever("ds3/a".into(), "Quicksave · 12:00".into());
         frame(&ctx, &mut dialog, vec![]);
         // Enter never confirms, even if the checkbox is ticked.
-        assert!(frame(&ctx, &mut dialog, vec![key(egui::Key::Enter)]).is_none());
+        assert!(frame(&ctx, &mut dialog, vec![press(egui::Key::Enter)]).is_none());
         if let DialogKind::DeleteForever { confirmed, .. } = &mut dialog.kind {
             *confirmed = true;
         }
-        assert!(frame(&ctx, &mut dialog, vec![key(egui::Key::Enter)]).is_none());
+        assert!(frame(&ctx, &mut dialog, vec![press(egui::Key::Enter)]).is_none());
         assert!(matches!(
-            frame(&ctx, &mut dialog, vec![key(egui::Key::Escape)]),
+            frame(&ctx, &mut dialog, vec![press(egui::Key::Escape)]),
             Some(DialogResponse::Cancel)
         ));
     }
@@ -1325,13 +1270,13 @@ mod tests {
         let ctx = egui::Context::default();
         let mut dialog = Dialog::empty_trash(3);
         frame(&ctx, &mut dialog, vec![]);
-        assert!(frame(&ctx, &mut dialog, vec![key(egui::Key::Enter)]).is_none());
+        assert!(frame(&ctx, &mut dialog, vec![press(egui::Key::Enter)]).is_none());
         if let DialogKind::EmptyTrash { confirmed, .. } = &mut dialog.kind {
             *confirmed = true;
         }
-        assert!(frame(&ctx, &mut dialog, vec![key(egui::Key::Enter)]).is_none());
+        assert!(frame(&ctx, &mut dialog, vec![press(egui::Key::Enter)]).is_none());
         assert!(matches!(
-            frame(&ctx, &mut dialog, vec![key(egui::Key::Escape)]),
+            frame(&ctx, &mut dialog, vec![press(egui::Key::Escape)]),
             Some(DialogResponse::Cancel)
         ));
     }
@@ -1446,20 +1391,8 @@ mod tests {
     #[test]
     fn only_quick_auto_and_safety_snapshots_need_the_retention_note() {
         let with = |kind| SnapshotSummary {
-            id: "er/20000101T000000.000Z".into(),
-            dir: String::new(),
-            game_slug: "er".into(),
-            created_at: None,
             kind,
-            label: None,
-            folder: None,
-            location: None,
-            attempts: 0,
-            steam_id64: None,
-            file_count: None,
-            archive_size: None,
-            integrity: savecore::types::SnapshotIntegrity::Unchecked,
-            warnings: Vec::new(),
+            ..crate::test_support::snapshot("er/20000101T000000.000Z")
         };
         let manual = with(Some(SnapshotKind::Manual));
         let incomplete = with(None);
@@ -1572,17 +1505,9 @@ mod tests {
     }
 
     fn frame_text(ctx: &egui::Context, dialog: &mut Dialog) -> String {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(800.0, 600.0),
-            )),
-            ..Default::default()
-        };
-        let mut output = ctx.run_ui(input, |ui| {
+        let output = test_support::frame(ctx, egui::vec2(800.0, 600.0), vec![], |ui| {
             dialog.show(ui.ctx(), &[]);
         });
-        output.textures_delta.clear();
         drawn_text(&output)
     }
 
@@ -1602,7 +1527,10 @@ mod tests {
         let response = frame(
             &ctx,
             &mut dialog,
-            vec![egui::Event::Text("Limgrave".into()), key(egui::Key::Enter)],
+            vec![
+                egui::Event::Text("Limgrave".into()),
+                press(egui::Key::Enter),
+            ],
         );
         assert!(matches!(
             response,
@@ -1628,9 +1556,9 @@ mod tests {
         );
         assert!(!text.contains("retention"), "{text}");
         // Nothing typed and nothing set: Enter has nothing to do.
-        assert!(frame(&ctx, &mut dialog, vec![key(egui::Key::Enter)]).is_none());
+        assert!(frame(&ctx, &mut dialog, vec![press(egui::Key::Enter)]).is_none());
         assert!(matches!(
-            frame(&ctx, &mut dialog, vec![key(egui::Key::Escape)]),
+            frame(&ctx, &mut dialog, vec![press(egui::Key::Escape)]),
             Some(DialogResponse::Cancel)
         ));
     }
@@ -1656,7 +1584,7 @@ mod tests {
         let response = frame(
             &ctx,
             &mut dialog,
-            vec![key(egui::Key::Delete), key(egui::Key::Enter)],
+            vec![press(egui::Key::Delete), press(egui::Key::Enter)],
         );
         assert!(matches!(
             response,
@@ -1675,7 +1603,10 @@ mod tests {
         let response = frame(
             &ctx,
             &mut dialog,
-            vec![egui::Event::Text("Limgrave".into()), key(egui::Key::Enter)],
+            vec![
+                egui::Event::Text("Limgrave".into()),
+                press(egui::Key::Enter),
+            ],
         );
         assert!(matches!(
             response,

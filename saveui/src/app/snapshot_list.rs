@@ -1,14 +1,8 @@
 //! The selected game's snapshots as the window last listed them, and what the
 //! window works out from them once rather than every frame.
 //!
-//! [`SnapshotList`] can be read like a `Vec`, but changed only through its
-//! own methods, and each change gives it a new [`generation`]. What is worked
-//! out from the list is keyed on that generation (the snapshot table's rows,
-//! see [`super::snapshot_table::RowCache`]) or kept inside the list and
-//! dropped on every change (the location summary), so a change can't leave a
-//! stale copy behind.
-//!
-//! [`generation`]: SnapshotList::generation
+//! That is keyed on the list's [`SnapshotList::generation`] or dropped on
+//! every change, so a change can't leave a stale copy behind.
 
 use savecore::{
     locations,
@@ -62,20 +56,15 @@ impl Deref for SnapshotList {
     }
 }
 
-impl<'a> IntoIterator for &'a SnapshotList {
-    type Item = &'a SnapshotSummary;
-    type IntoIter = std::slice::Iter<'a, SnapshotSummary>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.snapshots.iter()
-    }
-}
-
 impl SnapshotList {
     /// Changes whenever the snapshots do. Two lists with the same generation
     /// hold the same snapshots.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    pub fn by_id(&self, id: &str) -> Option<&SnapshotSummary> {
+        self.snapshots.iter().find(|snapshot| snapshot.id == id)
     }
 
     /// Every snapshot, to change some of them. Counts as a change whether or
@@ -106,24 +95,13 @@ impl SnapshotList {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use savecore::{snapshot::SnapshotKind, types::SnapshotIntegrity};
+    use savecore::snapshot::SnapshotKind;
 
     fn summary(id: &str, location: Option<&str>) -> SnapshotSummary {
         SnapshotSummary {
-            id: format!("ds3/{id}"),
-            dir: String::new(),
-            game_slug: "ds3".into(),
-            created_at: None,
             kind: Some(SnapshotKind::Quick),
-            label: None,
-            folder: None,
             location: location.map(str::to_owned),
-            attempts: 0,
-            steam_id64: None,
-            file_count: None,
-            archive_size: None,
-            integrity: SnapshotIntegrity::Unchecked,
-            warnings: Vec::new(),
+            ..crate::test_support::snapshot(&format!("ds3/{id}"))
         }
     }
 

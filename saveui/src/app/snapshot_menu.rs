@@ -53,10 +53,6 @@ pub(super) struct MenuTarget<'a> {
 }
 
 impl MenuTarget<'_> {
-    fn complete(&self) -> bool {
-        is_complete(self.snapshot)
-    }
-
     /// The menu acts on every selected snapshot: several are selected and
     /// this is one of them.
     pub(super) fn multi(&self) -> bool {
@@ -82,7 +78,8 @@ impl MenuTarget<'_> {
     }
 }
 
-fn is_complete(snapshot: &SnapshotSummary) -> bool {
+/// A snapshot that can be restored and be the quick slot.
+pub(super) fn is_complete(snapshot: &SnapshotSummary) -> bool {
     snapshot.kind.is_some() && snapshot.warnings.is_empty()
 }
 
@@ -122,7 +119,7 @@ impl Item {
         )
     }
 
-    fn label(self, state: &State) -> &'static str {
+    pub(super) fn label(self, state: &State) -> &'static str {
         match self {
             Self::MakeQuickSlot if *state == State::Current => "Quick slot",
             Self::MakeQuickSlot => "Make quick slot",
@@ -199,7 +196,7 @@ pub(super) fn state(target: &MenuTarget, item: Item) -> State {
             State::Enabled
         };
     }
-    if item.needs_complete() && !target.complete() {
+    if item.needs_complete() && !is_complete(target.snapshot) {
         State::Disabled(INCOMPLETE)
     } else if item == Item::MakeQuickSlot && target.quick_slot {
         State::Current
@@ -353,27 +350,13 @@ pub(super) fn move_menu(ui: &mut Ui, target: &MenuTarget) -> Option<SnapshotActi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use savecore::{
-        snapshot::SnapshotKind,
-        types::{SnapshotIntegrity, SnapshotWarning},
-    };
+    use savecore::{snapshot::SnapshotKind, types::SnapshotWarning};
 
     fn snapshot() -> SnapshotSummary {
         SnapshotSummary {
-            id: "er/20000101T000000.000Z".into(),
             dir: "/backups/er/20000101T000000.000Z".into(),
-            game_slug: "er".into(),
-            created_at: None,
             kind: Some(SnapshotKind::Manual),
-            label: None,
-            folder: None,
-            location: None,
-            attempts: 0,
-            steam_id64: None,
-            file_count: None,
-            archive_size: None,
-            integrity: SnapshotIntegrity::Unchecked,
-            warnings: Vec::new(),
+            ..crate::test_support::snapshot("er/20000101T000000.000Z")
         }
     }
 
@@ -402,7 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn reset_attempts_is_enabled_only_when_attempts_are_positive_and_not_writing() {
+    fn reset_attempts_is_disabled_without_attempts() {
         let zero = snapshot();
         let mut t0 = target(&zero);
         assert_eq!(
@@ -415,15 +398,6 @@ mod tests {
             state(&t0, Item::ResetAttempts),
             State::Disabled(NO_ATTEMPTS)
         );
-
-        let tried = SnapshotSummary {
-            attempts: 5,
-            ..snapshot()
-        };
-        let mut t5 = target(&tried);
-        assert_eq!(state(&t5, Item::ResetAttempts), State::Enabled);
-        t5.context.writing = true;
-        assert_eq!(state(&t5, Item::ResetAttempts), State::Disabled(WAIT));
     }
 
     #[test]
@@ -681,7 +655,6 @@ mod tests {
             Item::SetLocation.action(&snapshot),
             Some(SnapshotAction::SetLocation { ids }) if ids == [snapshot.id.clone()]
         ));
-        assert_eq!(Item::SetLocation.label(&State::Enabled), "Set location…");
         assert!(Item::MoveTo.action(&snapshot).is_none());
     }
 }

@@ -2,8 +2,6 @@
 //! a missing notification server or sound player is not an error worth
 //! showing.
 
-use crate::APP_ID;
-
 pub fn show(summary: &str, body: &str) {
     let summary = summary.to_string();
     let body = body.to_string();
@@ -16,9 +14,7 @@ pub fn show(summary: &str, body: &str) {
             .body(&body)
             .timeout(notify_rust::Timeout::Milliseconds(4000));
         #[cfg(target_os = "linux")]
-        notification.hint(notify_rust::Hint::DesktopEntry(APP_ID.into()));
-        #[cfg(not(target_os = "linux"))]
-        let _ = APP_ID;
+        notification.hint(notify_rust::Hint::DesktopEntry(crate::APP_ID.into()));
         let _ = notification.show();
     });
 }

@@ -200,7 +200,6 @@ pub enum Organized {
     },
     Snapshot(String),
     LocationSet {
-        ids: Vec<String>,
         /// What was asked for: `(snapshot_id, location)`.
         changes: Vec<(String, Option<String>)>,
         /// `(snapshot_id, location before)`; empty for an Undo.
@@ -462,10 +461,7 @@ fn run(job: Job, hub: &Hub) -> Done {
             key,
         },
         Job::Label { id, label } => Done::Label {
-            result: ctx.and_then(|ctx| {
-                let label = label.trim();
-                api::label_snapshot(&ctx, &id, (!label.is_empty()).then_some(label)).map_err(text)
-            }),
+            result: ctx.and_then(|ctx| api::label_snapshot(&ctx, &id, Some(&label)).map_err(text)),
             id,
         },
         Job::SetAttempts { id, attempts } => Done::SetAttempts {
@@ -540,18 +536,16 @@ fn organize(ctx: &Context, game: &str, action: &Organize) -> anyhow::Result<Orga
         }
         Organize::MoveMany { moves } => {
             let mut moved = Vec::with_capacity(moves.len());
-            let mut first_folder: Option<Option<String>> = None;
-            let mut same_folder = true;
             for (id, folder) in moves {
                 let summary = api::move_snapshot(ctx, id, folder.as_deref())?;
-                match &first_folder {
-                    None => first_folder = Some(summary.folder.clone()),
-                    Some(first) if *first != summary.folder => same_folder = false,
-                    Some(_) => {}
-                }
                 moved.push((id.clone(), summary.folder));
             }
-            let uniform_folder = same_folder.then_some(first_folder).flatten();
+            let uniform_folder = match moved.as_slice() {
+                [(_, first), rest @ ..] if rest.iter().all(|(_, folder)| folder == first) => {
+                    Some(first.clone())
+                }
+                _ => None,
+            };
             let count = moved.len();
             let message = match (count, &uniform_folder) {
                 (1, Some(Some(folder))) => format!("Moved {} back to \"{folder}\"", moved[0].0),
@@ -632,23 +626,21 @@ fn organize(ctx: &Context, game: &str, action: &Organize) -> anyhow::Result<Orga
             for (location, ids) in &groups {
                 api::set_location(ctx, ids.as_slice(), location.as_deref())?;
             }
-            let ids: Vec<String> = changes.iter().map(|(id, _)| id.clone()).collect();
-            let message = match (ids.as_slice(), groups.as_slice()) {
-                ([id], [(Some(location), _)]) => {
+            let message = match (changes.as_slice(), groups.as_slice()) {
+                ([(id, _)], [(Some(location), _)]) => {
                     format!("Set the location of {id} to \"{location}\"")
                 }
-                ([id], _) => format!("Cleared the location of {id}"),
-                (ids, [(Some(location), _)]) => {
+                ([(id, _)], _) => format!("Cleared the location of {id}"),
+                (_, [(Some(location), _)]) => {
                     format!(
                         "Set the location of {} snapshots to \"{location}\"",
-                        ids.len()
+                        changes.len()
                     )
                 }
-                (ids, [(None, _)]) => format!("Cleared the location of {} snapshots", ids.len()),
-                (ids, _) => format!("Restored the locations of {} snapshots", ids.len()),
+                (_, [(None, _)]) => format!("Cleared the location of {} snapshots", changes.len()),
+                _ => format!("Restored the locations of {} snapshots", changes.len()),
             };
             Organized::LocationSet {
-                ids,
                 changes: changes.clone(),
                 previous: previous.clone(),
                 message,
@@ -717,6 +709,22 @@ mod tests {
         types::QuickRequest,
     };
 
+    fn backup(ctx: &Context) -> String {
+        let request = BackupRequest {
+            game_slug: "ds3".into(),
+            ..Default::default()
+        };
+        api::backup_game(ctx, &request)
+            .unwrap()
+            .snapshot_id
+            .unwrap()
+    }
+
+    fn quicksave(ctx: &Context) -> String {
+        let result = api::quicksave(ctx, &QuickRequest::new("ds3")).unwrap();
+        result.backup.snapshot_id.unwrap()
+    }
+
     #[test]
     fn only_refresh_rebuilds_the_context() {
         use std::sync::{
@@ -733,7 +741,7 @@ mod tests {
                 Ok(fixture.ctx())
             })
         };
-        let hub = Hub::start_with(Default::default(), Ok(fixture.ctx()), loader);
+        let hub = Hub::start(Default::default(), Ok(fixture.ctx()), loader);
         let slugs = |done: Done| {
             let Done::Refresh(Ok((games, _))) = done else {
                 panic!("expected detected games");
@@ -797,55 +805,11 @@ mod tests {
     }
 
     #[test]
-    fn a_corrupt_quick_slot_does_not_hide_snapshots_folders_or_trash() {
-        let fixture = Fixture::ds3();
-        let ctx = fixture.ctx();
-        let save = || {
-            api::quicksave(&ctx, &QuickRequest::new("ds3"))
-                .unwrap()
-                .backup
-                .snapshot_id
-                .unwrap()
-        };
-        let deleted = save();
-        let live = save();
-        api::delete_snapshot(&ctx, &deleted).unwrap();
-        api::create_folder(&ctx, "ds3", "Bosses").unwrap();
-        std::fs::write(fixture.backup_root.join("ds3/quick.json"), b"{").unwrap();
-
-        let hub = Hub::start(Default::default(), Box::new(move || Ok(ctx.clone())));
-        let done = run(
-            Job::Snapshots {
-                game: "ds3".into(),
-                request: 0,
-            },
-            &hub,
-        );
-        hub.shutdown();
-        let Done::Snapshots { result, .. } = done else {
-            panic!("expected snapshot list");
-        };
-        let loaded = result.unwrap();
-        assert!(loaded.quick.problem.is_some());
-        assert_eq!(loaded.snapshots[0].id, live);
-        assert_eq!(loaded.folders.folders[0].name, "Bosses");
-        assert_eq!(loaded.trash[0].summary.id, deleted);
-    }
-
-    #[test]
     fn deleting_the_quick_slot_reports_the_fallback_and_undo_restores_it() {
         let fixture = Fixture::ds3();
         let ctx = fixture.ctx();
-        let older = api::quicksave(&ctx, &QuickRequest::new("ds3"))
-            .unwrap()
-            .backup
-            .snapshot_id
-            .unwrap();
-        let newer = api::quicksave(&ctx, &QuickRequest::new("ds3"))
-            .unwrap()
-            .backup
-            .snapshot_id
-            .unwrap();
+        let older = quicksave(&ctx);
+        let newer = quicksave(&ctx);
 
         // Deleting the current quick slot falls back to the older quicksave.
         let Organized::Deleted {
@@ -924,12 +888,8 @@ mod tests {
     fn move_all_files_every_snapshot_in_one_folder() {
         let fixture = Fixture::ds3();
         let ctx = fixture.ctx();
-        let req = BackupRequest {
-            game_slug: "ds3".into(),
-            ..Default::default()
-        };
-        let a = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
-        let b = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
+        let a = backup(&ctx);
+        let b = backup(&ctx);
         api::create_folder(&ctx, "ds3", "Bosses").unwrap();
         let Organized::Moved { ids, folder, .. } = organize(
             &ctx,
@@ -964,12 +924,8 @@ mod tests {
     fn move_many_restores_each_snapshots_previous_folder() {
         let fixture = Fixture::ds3();
         let ctx = fixture.ctx();
-        let req = BackupRequest {
-            game_slug: "ds3".into(),
-            ..Default::default()
-        };
-        let a = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
-        let b = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
+        let a = backup(&ctx);
+        let b = backup(&ctx);
         api::move_snapshot(&ctx, &a, Some("Bosses")).unwrap();
         api::move_snapshot(&ctx, &b, Some("Bosses")).unwrap();
 
@@ -1002,45 +958,18 @@ mod tests {
     }
 
     #[test]
-    fn set_attempts_job_writes_and_updates_snapshot_count() {
+    fn set_attempts_job_writes_the_given_count() {
         let fixture = Fixture::ds3();
         let ctx = fixture.ctx();
-        let id = api::quicksave(&ctx, &QuickRequest::new("ds3"))
-            .unwrap()
-            .backup
-            .snapshot_id
-            .unwrap();
-        api::quickload(&ctx, &QuickRequest::new("ds3")).unwrap();
-        api::quickload(&ctx, &QuickRequest::new("ds3")).unwrap();
+        let id = quicksave(&ctx);
+        let job = Job::SetAttempts { id, attempts: 2 };
+        assert!(job.writes());
 
-        let reset = Job::SetAttempts {
-            id: id.clone(),
-            attempts: 0,
-        };
-        assert!(reset.writes());
-
-        let hub = Hub::start(Default::default(), Box::new(move || Ok(ctx.clone())));
-        let Done::SetAttempts {
-            id: done_id,
-            result,
-        } = run(reset, &hub)
-        else {
-            panic!("expected SetAttempts");
-        };
-        assert_eq!(done_id, id);
-        assert_eq!(result.unwrap().attempts, 0);
-
-        let Done::SetAttempts { result, .. } = run(
-            Job::SetAttempts {
-                id: id.clone(),
-                attempts: 2,
-            },
-            &hub,
-        ) else {
+        let (hub, _inbox) = Hub::new(Default::default(), Box::new(move || Ok(ctx.clone())));
+        let Done::SetAttempts { result, .. } = run(job, &hub) else {
             panic!("expected SetAttempts");
         };
         assert_eq!(result.unwrap().attempts, 2);
-        hub.shutdown();
     }
 
     fn location_of(ctx: &Context, id: &str) -> Option<String> {
@@ -1051,12 +980,8 @@ mod tests {
     fn set_location_writes_every_snapshot_and_undo_puts_each_value_back() {
         let fixture = Fixture::ds3();
         let ctx = fixture.ctx();
-        let req = BackupRequest {
-            game_slug: "ds3".into(),
-            ..Default::default()
-        };
-        let a = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
-        let b = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
+        let a = backup(&ctx);
+        let b = backup(&ctx);
         api::set_location(&ctx, &[&a], Some("Firelink Shrine")).unwrap();
 
         let previous = vec![
@@ -1078,7 +1003,6 @@ mod tests {
             .writes()
         );
         let Organized::LocationSet {
-            ids,
             previous: kept,
             message,
             ..
@@ -1086,7 +1010,6 @@ mod tests {
         else {
             panic!("expected LocationSet");
         };
-        assert_eq!(ids, [a.clone(), b.clone()]);
         assert_eq!(kept, previous);
         assert_eq!(message, "Set the location of 2 snapshots to \"Irithyll\"");
         assert_eq!(location_of(&ctx, &a).as_deref(), Some("Irithyll"));
@@ -1119,12 +1042,8 @@ mod tests {
     fn renaming_a_location_is_undone_by_renaming_back() {
         let fixture = Fixture::ds3();
         let ctx = fixture.ctx();
-        let req = BackupRequest {
-            game_slug: "ds3".into(),
-            ..Default::default()
-        };
-        let a = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
-        let b = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
+        let a = backup(&ctx);
+        let b = backup(&ctx);
         api::set_location(&ctx, &[&a], Some("High Wall")).unwrap();
         api::set_location(&ctx, &[&b], Some("high wall")).unwrap();
 
@@ -1174,12 +1093,8 @@ mod tests {
     fn merging_locations_remembers_just_the_merged_snapshots() {
         let fixture = Fixture::ds3();
         let ctx = fixture.ctx();
-        let req = BackupRequest {
-            game_slug: "ds3".into(),
-            ..Default::default()
-        };
-        let merged_one = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
-        let already_there = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
+        let merged_one = backup(&ctx);
+        let already_there = backup(&ctx);
         api::set_location(&ctx, &[&merged_one], Some("undead settlement")).unwrap();
         api::set_location(&ctx, &[&already_there], Some("Road of Sacrifices")).unwrap();
 

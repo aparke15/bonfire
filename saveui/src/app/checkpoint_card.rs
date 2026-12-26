@@ -5,16 +5,16 @@
 //! function of app state; [`show`] renders it and returns any [`CardAction`]
 //! triggered this frame.
 
-use super::format::{kind_name, short_id};
+use super::format::{kind_and_time, kind_name, short_id, short_time, trimmed};
 use crate::{
     icons::{self, Icon, Tone},
     theme::{self, Tokens},
 };
-use chrono::{DateTime, Local, NaiveDate};
+use chrono::NaiveDate;
 use eframe::egui::{
-    self, Align, Atom, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Mesh,
-    Pos2, Rect, Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, Vec2,
-    WidgetInfo, pos2, vec2,
+    self, Align, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Mesh, Rect,
+    Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, Vec2, WidgetInfo,
+    pos2, vec2,
 };
 use savecore::{
     snapshot::SnapshotKind,
@@ -56,16 +56,8 @@ pub struct CardInput<'a> {
     pub today: NaiveDate,
 }
 
-/// Configured hotkey labels shown as keycaps on the Quicksave and Quickload
-/// buttons when global hotkeys currently route to this game.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Keycaps {
-    pub quicksave: String,
-    pub quickload: String,
-}
-
 /// State of the `‹ Older · n of N · Newer › · ⤒ Newest` stepper.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Stepper {
     /// 1-based `(n, N)` in chronological (oldest → newest) time order of
     /// quicksaves when the confirmed quick slot is a quicksave.
@@ -81,7 +73,6 @@ pub struct Stepper {
 pub struct ReadySlot {
     pub snapshot_id: String,
     pub headline: String,
-    pub headline_is_fallback: bool,
     pub meta: String,
     /// True when the snapshot is present in the loaded snapshot list so
     /// clicking the headline can select and scroll to it.
@@ -92,33 +83,25 @@ pub struct ReadySlot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CardState {
     Ready(ReadySlot),
-    Problem {
-        summary: String,
-        guidance: String,
-        detail: String,
-    },
-    Empty {
-        headline: String,
-        detail: String,
-    },
+    Problem { guidance: String, detail: String },
+    Empty { detail: String },
 }
 
 /// Everything the checkpoint card renders, computed purely from app state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointCardModel {
     pub marker: Icon,
-    pub eyebrow: &'static str,
     pub state: CardState,
     pub stepper: Stepper,
     pub can_quicksave: bool,
     pub can_quickload: bool,
-    pub keycaps: Option<Keycaps>,
+    /// Global hotkeys route to this game, so the buttons show their keys.
+    pub show_keycaps: bool,
     pub quicksave_key: String,
     pub quickload_key: String,
     pub running: bool,
     pub show_hint: bool,
     /// Confirmed quickload attempt count for the quick slot, when shown and > 0.
-    /// `None` and `Some(0)` stay hidden.
     pub attempts: Option<u32>,
 }
 
@@ -161,7 +144,7 @@ pub fn flash_intensity(elapsed: Duration) -> f32 {
         return 0.0;
     }
     let progress = elapsed.as_secs_f32() / FLASH_DURATION.as_secs_f32();
-    let remaining = (1.0 - progress).clamp(0.0, 1.0);
+    let remaining = 1.0 - progress;
     remaining * remaining
 }
 
@@ -183,16 +166,13 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
         };
         (
             CardState::Problem {
-                summary: "Quick slot unreadable".to_string(),
                 guidance,
                 detail: problem.to_string(),
             },
             Stepper {
-                position: None,
-                can_older: false,
-                can_newer: false,
                 can_newest: has_quicksaves,
                 busy: pending,
+                ..Default::default()
             },
             None,
         )
@@ -206,19 +186,11 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
         };
         let slot = match summary {
             Some(snapshot) => {
-                let label = snapshot
-                    .label
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|label| !label.is_empty());
-                let (headline, headline_is_fallback) = match label {
-                    Some(label) => (label.to_string(), false),
-                    None => (fallback_headline(snapshot, input.today), true),
-                };
+                let headline = trimmed(snapshot.label.as_deref())
+                    .map_or_else(|| kind_and_time(snapshot, input.today), str::to_string);
                 ReadySlot {
                     snapshot_id: current_id.to_string(),
                     headline,
-                    headline_is_fallback,
                     meta: format_meta(snapshot, input.today),
                     clickable: in_list.is_some(),
                 }
@@ -226,7 +198,6 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
             None => ReadySlot {
                 snapshot_id: current_id.to_string(),
                 headline: short_id(current_id).to_string(),
-                headline_is_fallback: true,
                 meta: current_id.to_string(),
                 clickable: false,
             },
@@ -241,36 +212,25 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
             "Click Quicksave to make one.".to_string()
         };
         (
-            CardState::Empty {
-                headline: "No quicksave yet".to_string(),
-                detail,
-            },
+            CardState::Empty { detail },
             Stepper {
-                position: None,
-                can_older: false,
-                can_newer: false,
                 can_newest: !quicksaves.is_empty(),
                 busy: pending,
+                ..Default::default()
             },
             None,
         )
     };
 
-    let keycaps = input.hotkeys_route_to_game.then(|| Keycaps {
-        quicksave: input.quicksave_key.trim().to_string(),
-        quickload: input.quickload_key.trim().to_string(),
-    });
-
     let can_quickload = !input.hub_busy && matches!(state, CardState::Ready(_));
 
     CheckpointCardModel {
         marker: marker_for_game(input.game_slug),
-        eyebrow: "QUICKLOAD RESTORES",
         state,
         stepper,
         can_quicksave: !input.hub_busy,
         can_quickload,
-        keycaps,
+        show_keycaps: input.hotkeys_route_to_game,
         quicksave_key: input.quicksave_key.trim().to_string(),
         quickload_key: input.quickload_key.trim().to_string(),
         running: input.running,
@@ -279,7 +239,11 @@ pub fn build_model(input: &CardInput<'_>) -> CheckpointCardModel {
     }
 }
 
-fn build_stepper(current_id: &str, quicksaves: &[SnapshotSummary], busy: bool) -> Stepper {
+pub(super) fn build_stepper(
+    current_id: &str,
+    quicksaves: &[SnapshotSummary],
+    busy: bool,
+) -> Stepper {
     let older_count = quicksaves
         .iter()
         .filter(|q| q.id.as_str() < current_id)
@@ -300,62 +264,15 @@ fn build_stepper(current_id: &str, quicksaves: &[SnapshotSummary], busy: bool) -
     }
 }
 
-fn fallback_headline(snapshot: &SnapshotSummary, today: NaiveDate) -> String {
-    let kind = super::format::kind_title(snapshot);
-    let time = format_short_time(snapshot, today);
-    format!("{kind} · {time}")
-}
-
 fn format_meta(snapshot: &SnapshotSummary, today: NaiveDate) -> String {
     let mut parts = vec![
         kind_name(snapshot).to_string(),
-        format_meta_time(snapshot, today),
+        short_time(snapshot, today, "today "),
     ];
-    if let Some(folder) = snapshot
-        .folder
-        .as_deref()
-        .map(str::trim)
-        .filter(|folder| !folder.is_empty())
-    {
+    if let Some(folder) = trimmed(snapshot.folder.as_deref()) {
         parts.push(folder.to_string());
     }
     parts.join(" · ")
-}
-
-fn parsed_local_time(snapshot: &SnapshotSummary) -> Option<DateTime<Local>> {
-    snapshot
-        .created_at
-        .as_deref()
-        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
-        .map(|at| at.with_timezone(&Local))
-}
-
-fn format_short_time(snapshot: &SnapshotSummary, today: NaiveDate) -> String {
-    let Some(at) = parsed_local_time(snapshot) else {
-        return short_id(&snapshot.id).to_string();
-    };
-    let date = at.date_naive();
-    if date == today {
-        at.format("%H:%M").to_string()
-    } else if Some(date) == today.pred_opt() {
-        format!("yesterday {}", at.format("%H:%M"))
-    } else {
-        at.format("%Y-%m-%d %H:%M").to_string()
-    }
-}
-
-fn format_meta_time(snapshot: &SnapshotSummary, today: NaiveDate) -> String {
-    let Some(at) = parsed_local_time(snapshot) else {
-        return short_id(&snapshot.id).to_string();
-    };
-    let date = at.date_naive();
-    if date == today {
-        format!("today {}", at.format("%H:%M"))
-    } else if Some(date) == today.pred_opt() {
-        format!("yesterday {}", at.format("%H:%M"))
-    } else {
-        at.format("%Y-%m-%d %H:%M").to_string()
-    }
 }
 
 /// Draws the checkpoint card and returns any action the user triggered.
@@ -374,7 +291,7 @@ pub fn show(
     let is_problem = matches!(model.state, CardState::Problem { .. });
     let corner_radius = CornerRadius::same(8);
     let card_fill = if !is_problem && flash > 0.0 {
-        mix(tokens.surfaces.panel, tokens.accent, 0.12 * flash)
+        theme::mix(tokens.surfaces.panel, tokens.accent, 0.12 * flash)
     } else {
         tokens.surfaces.panel
     };
@@ -414,33 +331,25 @@ pub fn show(
         let ui = &mut prepared.content_ui;
         ui.set_width(ui.available_width());
 
-        let buttons_width = measure_buttons_width(ui, model.keycaps.as_ref());
+        let buttons_width = measure_buttons_width(ui, model);
         let narrow = ui.available_width() < WRAP_WIDTH.max(buttons_width + MIN_INFO_WIDTH);
 
         if narrow {
             draw_eyebrow(ui, model, &tokens);
             ui.add_space(4.0);
-            if let Some(a) = draw_headline(ui, model, &tokens) {
-                action = Some(a);
-            }
+            draw_headline(ui, model, &tokens, &mut action);
             ui.add_space(2.0);
             draw_meta(ui, model, &tokens);
             ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-                if let Some(a) = draw_quicksave_button(ui, model, buttons_width, &tokens) {
-                    action = Some(a);
-                }
-                if let Some(a) = draw_quickload_button(ui, model, buttons_width, &tokens) {
-                    action = Some(a);
-                }
+                draw_quicksave_button(ui, model, buttons_width, &tokens, &mut action);
+                draw_quickload_button(ui, model, buttons_width, &tokens, &mut action);
             });
             ui.add_space(8.0);
-            if let Some(a) = draw_stepper(ui, &model.stepper, &tokens) {
-                action = Some(a);
-            }
+            draw_stepper(ui, &model.stepper, &tokens, &mut action);
         } else {
-            let info_width = (ui.available_width() - buttons_width - COLUMN_GAP).max(160.0);
+            let info_width = ui.available_width() - buttons_width - COLUMN_GAP;
             text_right = Some(ui.min_rect().left() + info_width);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = COLUMN_GAP;
@@ -451,15 +360,11 @@ pub fn show(
                         ui.set_width(info_width);
                         draw_eyebrow(ui, model, &tokens);
                         ui.add_space(4.0);
-                        if let Some(a) = draw_headline(ui, model, &tokens) {
-                            action = Some(a);
-                        }
+                        draw_headline(ui, model, &tokens, &mut action);
                         ui.add_space(2.0);
                         draw_meta(ui, model, &tokens);
                         ui.add_space(10.0);
-                        if let Some(a) = draw_stepper(ui, &model.stepper, &tokens) {
-                            action = Some(a);
-                        }
+                        draw_stepper(ui, &model.stepper, &tokens, &mut action);
                     },
                 );
                 ui.allocate_ui_with_layout(
@@ -467,13 +372,9 @@ pub fn show(
                     Layout::top_down(Align::LEFT),
                     |ui| {
                         ui.add_space(6.0);
-                        if let Some(a) = draw_quicksave_button(ui, model, buttons_width, &tokens) {
-                            action = Some(a);
-                        }
+                        draw_quicksave_button(ui, model, buttons_width, &tokens, &mut action);
                         ui.add_space(6.0);
-                        if let Some(a) = draw_quickload_button(ui, model, buttons_width, &tokens) {
-                            action = Some(a);
-                        }
+                        draw_quickload_button(ui, model, buttons_width, &tokens, &mut action);
                     },
                 );
             });
@@ -517,7 +418,7 @@ pub fn show(
     if let Some(backdrop) = backdrop {
         let inset = 0.5;
         let inner_rect = card_rect.shrink(inset);
-        let inner_radius = (f32::from(corner_radius.ne) - inset).max(0.0);
+        let inner_radius = f32::from(corner_radius.ne) - inset;
         let shape = build_backdrop_shape(
             inner_rect,
             inner_radius,
@@ -573,8 +474,9 @@ pub fn text_scrim_alpha(tokens: &Tokens, card_fill: Color32) -> u8 {
     let text_colors = [tokens.ink, tokens.body, tokens.dim, tokens.warn];
     // Start high enough that the scrim always feels cohesive over busy art.
     for alpha in 185u8..=255 {
-        let over_black = blend_over_srgb(card_fill, alpha, Color32::BLACK);
-        let over_white = blend_over_srgb(card_fill, alpha, Color32::WHITE);
+        let opacity = f32::from(alpha) / 255.0;
+        let over_black = theme::mix(Color32::BLACK, card_fill, opacity);
+        let over_white = theme::mix(Color32::WHITE, card_fill, opacity);
         let readable = text_colors.iter().all(|&fg| {
             theme::contrast(fg, over_black) >= theme::MIN_TEXT_CONTRAST
                 && theme::contrast(fg, over_white) >= theme::MIN_TEXT_CONTRAST
@@ -586,19 +488,9 @@ pub fn text_scrim_alpha(tokens: &Tokens, card_fill: Color32) -> u8 {
     255
 }
 
-fn blend_over_srgb(fg: Color32, alpha: u8, bg: Color32) -> Color32 {
-    let a = f32::from(alpha) / 255.0;
-    let inv = 1.0 - a;
-    let ch = |f: u8, b: u8| (f32::from(f) * a + f32::from(b) * inv).round() as u8;
-    Color32::from_rgb(ch(fg.r(), bg.r()), ch(fg.g(), bg.g()), ch(fg.b(), bg.b()))
-}
-
 /// Aspect-preserving `cover` UV rectangle so `image_size` fills `target_size`
 /// without stretching.
 fn cover_uv(target_size: Vec2, image_size: Vec2) -> Rect {
-    if target_size.x <= 0.0 || target_size.y <= 0.0 || image_size.x <= 0.0 || image_size.y <= 0.0 {
-        return Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    }
     let target_aspect = target_size.x / target_size.y;
     let image_aspect = image_size.x / image_size.y;
     if image_aspect > target_aspect {
@@ -617,7 +509,7 @@ fn cover_uv(target_size: Vec2, image_size: Vec2) -> Rect {
 /// right corners so text stays readable in every theme and buttons pop cleanly.
 fn build_backdrop_shape(
     inner_rect: Rect,
-    corner_radius: f32,
+    radius: f32,
     card_fill: Color32,
     tokens: &Tokens,
     backdrop: CardBackdrop,
@@ -630,9 +522,6 @@ fn build_backdrop_shape(
 
     let art_left = inner_rect.left() + inner_rect.width() * 0.30;
     let art_rect = Rect::from_min_max(pos2(art_left, inner_rect.top()), inner_rect.right_bottom());
-    let radius = corner_radius
-        .min(art_rect.width() * 0.5)
-        .min(art_rect.height() * 0.5);
     let uv = cover_uv(art_rect.size(), backdrop.size);
 
     let text_alpha = text_scrim_alpha(tokens, card_fill);
@@ -649,25 +538,18 @@ fn build_backdrop_shape(
 
     // Build sorted x-stops covering the gradient breakpoints and rounded right
     // corners so each vertical strip has exact corner curvature and alpha.
-    let arc_start = (art_rect.right() - radius).max(art_rect.left());
+    let arc_start = art_rect.right() - radius;
     let mut xs = vec![art_rect.left(), text_stop_x, arc_start];
-    if radius > 0.5 {
-        const ARC_STEPS: usize = 10;
-        for step in 1..=ARC_STEPS {
-            let angle = (step as f32 / ARC_STEPS as f32) * std::f32::consts::FRAC_PI_2;
-            xs.push(arc_start + radius * angle.sin());
-        }
-    } else {
-        xs.push(art_rect.right());
+    const ARC_STEPS: usize = 10;
+    for step in 1..=ARC_STEPS {
+        let angle = (step as f32 / ARC_STEPS as f32) * std::f32::consts::FRAC_PI_2;
+        xs.push(arc_start + radius * angle.sin());
     }
     xs.sort_by(f32::total_cmp);
     xs.dedup_by(|a, b| (*a - *b).abs() < 0.25);
-    if xs.len() < 2 {
-        return Shape::Noop;
-    }
 
     let corner_inset_y = |x: f32| -> f32 {
-        if radius <= 0.5 || x <= arc_start {
+        if x <= arc_start {
             0.0
         } else {
             let dx = (x - arc_start).min(radius);
@@ -808,7 +690,7 @@ fn draw_eyebrow(ui: &mut Ui, model: &CheckpointCardModel, tokens: &Tokens) {
         icons::paint_toned(ui, rect, icon, tone);
         let text_color = if is_problem { tokens.warn } else { tokens.dim };
         ui.label(
-            RichText::new(model.eyebrow)
+            RichText::new("QUICKLOAD RESTORES")
                 .small()
                 .strong()
                 .color(text_color),
@@ -816,14 +698,19 @@ fn draw_eyebrow(ui: &mut Ui, model: &CheckpointCardModel, tokens: &Tokens) {
     });
 }
 
-fn draw_headline(ui: &mut Ui, model: &CheckpointCardModel, tokens: &Tokens) -> Option<CardAction> {
+fn draw_headline(
+    ui: &mut Ui,
+    model: &CheckpointCardModel,
+    tokens: &Tokens,
+    action: &mut Option<CardAction>,
+) {
     match &model.state {
         CardState::Ready(slot) => {
+            let mut text = RichText::new(&slot.headline)
+                .size(17.0)
+                .strong()
+                .color(tokens.ink);
             if slot.clickable {
-                let mut text = RichText::new(&slot.headline)
-                    .size(17.0)
-                    .strong()
-                    .color(tokens.ink);
                 let id = ui.make_persistent_id(("checkpoint_headline", &slot.snapshot_id));
                 let hovered = ui
                     .ctx()
@@ -845,27 +732,16 @@ fn draw_headline(ui: &mut Ui, model: &CheckpointCardModel, tokens: &Tokens) -> O
                     WidgetInfo::labeled(Role::Button, true, format!("Jump to {}", slot.headline))
                 });
                 if response.clicked() {
-                    return Some(CardAction::RevealSnapshot(slot.snapshot_id.clone()));
+                    *action = Some(CardAction::RevealSnapshot(slot.snapshot_id.clone()));
                 }
             } else {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&slot.headline)
-                            .size(17.0)
-                            .strong()
-                            .color(tokens.ink),
-                    )
-                    .truncate(),
-                );
+                ui.add(egui::Label::new(text).truncate());
             }
-            None
         }
-        CardState::Problem {
-            summary, detail, ..
-        } => {
+        CardState::Problem { detail, .. } => {
             ui.add(
                 egui::Label::new(
-                    RichText::new(summary)
+                    RichText::new("Quick slot unreadable")
                         .size(16.0)
                         .strong()
                         .color(tokens.warn),
@@ -873,19 +749,17 @@ fn draw_headline(ui: &mut Ui, model: &CheckpointCardModel, tokens: &Tokens) -> O
                 .wrap(),
             )
             .on_hover_text(detail);
-            None
         }
-        CardState::Empty { headline, .. } => {
+        CardState::Empty { .. } => {
             ui.add(
                 egui::Label::new(
-                    RichText::new(headline)
+                    RichText::new("No quicksave yet")
                         .size(16.0)
                         .strong()
                         .color(tokens.body),
                 )
                 .wrap(),
             );
-            None
         }
     }
 }
@@ -896,27 +770,31 @@ fn draw_meta(ui: &mut Ui, model: &CheckpointCardModel, tokens: &Tokens) {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.add(egui::Label::new(RichText::new(&slot.meta).color(tokens.dim)).wrap());
-                if let Some(attempts) = model.attempts.filter(|&count| count > 0) {
+                if let Some(attempts) = model.attempts {
                     ui.label(RichText::new(format!("· attempt {attempts}")).color(tokens.dim));
                 }
             });
         }
-        CardState::Problem {
-            guidance, detail, ..
-        } => {
+        CardState::Problem { guidance, detail } => {
             ui.add(egui::Label::new(RichText::new(guidance).color(tokens.dim)).wrap())
                 .on_hover_text(detail);
         }
-        CardState::Empty { detail, .. } => {
+        CardState::Empty { detail } => {
             ui.add(egui::Label::new(RichText::new(detail).color(tokens.dim)).wrap());
         }
     }
 }
 
-fn draw_stepper(ui: &mut Ui, stepper: &Stepper, tokens: &Tokens) -> Option<CardAction> {
-    let mut action = None;
+fn draw_stepper(ui: &mut Ui, stepper: &Stepper, tokens: &Tokens, action: &mut Option<CardAction>) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+        let disabled_hover = |reason| {
+            if stepper.busy {
+                "Updating quick slot…"
+            } else {
+                reason
+            }
+        };
 
         let older_enabled = stepper.can_older && !stepper.busy;
         let older = ui
@@ -925,13 +803,9 @@ fn draw_stepper(ui: &mut Ui, stepper: &Stepper, tokens: &Tokens) -> Option<CardA
                 egui::Button::new((icons::atom(Icon::ChevronLeft), "Older")).small(),
             )
             .on_hover_text("Step to the older quicksave")
-            .on_disabled_hover_text(if stepper.busy {
-                "Updating quick slot…"
-            } else {
-                "No older quicksave"
-            });
+            .on_disabled_hover_text(disabled_hover("No older quicksave"));
         if older.clicked() {
-            action = Some(CardAction::Step(QuickSelection::Older));
+            *action = Some(CardAction::Step(QuickSelection::Older));
         }
 
         if let Some((n, total)) = stepper.position {
@@ -949,29 +823,21 @@ fn draw_stepper(ui: &mut Ui, stepper: &Stepper, tokens: &Tokens) -> Option<CardA
                 egui::Button::new(("Newer", icons::atom(Icon::ChevronRight))).small(),
             )
             .on_hover_text("Step to the newer quicksave")
-            .on_disabled_hover_text(if stepper.busy {
-                "Updating quick slot…"
-            } else {
-                "No newer quicksave"
-            });
+            .on_disabled_hover_text(disabled_hover("No newer quicksave"));
         if newer.clicked() {
-            action = Some(CardAction::Step(QuickSelection::Newer));
+            *action = Some(CardAction::Step(QuickSelection::Newer));
         }
 
         let newest_enabled = stepper.can_newest && !stepper.busy;
         let newest = ui
             .add_enabled(
                 newest_enabled,
-                egui::Button::new((newest_atom(), "Newest")).small(),
+                egui::Button::new((icons::atom(Icon::Newest), "Newest")).small(),
             )
             .on_hover_text("Jump to the newest quicksave")
-            .on_disabled_hover_text(if stepper.busy {
-                "Updating quick slot…"
-            } else {
-                "Already at the newest quicksave"
-            });
+            .on_disabled_hover_text(disabled_hover("Already at the newest quicksave"));
         if newest.clicked() {
-            action = Some(CardAction::Step(QuickSelection::Newest));
+            *action = Some(CardAction::Step(QuickSelection::Newest));
         }
 
         if stepper.busy {
@@ -979,7 +845,6 @@ fn draw_stepper(ui: &mut Ui, stepper: &Stepper, tokens: &Tokens) -> Option<CardA
                 .on_hover_text("Updating quick slot…");
         }
     });
-    action
 }
 
 fn draw_quicksave_button(
@@ -987,8 +852,9 @@ fn draw_quicksave_button(
     model: &CheckpointCardModel,
     width: f32,
     tokens: &Tokens,
-) -> Option<CardAction> {
-    let keycap = model.keycaps.as_ref().map(|k| k.quicksave.as_str());
+    action: &mut Option<CardAction>,
+) {
+    let keycap = model.show_keycaps.then_some(model.quicksave_key.as_str());
     let hover = if model.quicksave_key.is_empty() {
         "Take a quicksave now".to_string()
     } else {
@@ -1004,8 +870,10 @@ fn draw_quicksave_button(
         tokens,
     )
     .on_hover_text(hover)
-    .on_disabled_hover_text("Wait for the current operation to finish.");
-    response.clicked().then_some(CardAction::Quicksave)
+    .on_disabled_hover_text(super::snapshot_menu::WAIT);
+    if response.clicked() {
+        *action = Some(CardAction::Quicksave);
+    }
 }
 
 fn draw_quickload_button(
@@ -1013,8 +881,9 @@ fn draw_quickload_button(
     model: &CheckpointCardModel,
     width: f32,
     tokens: &Tokens,
-) -> Option<CardAction> {
-    let keycap = model.keycaps.as_ref().map(|k| k.quickload.as_str());
+    action: &mut Option<CardAction>,
+) {
+    let keycap = model.show_keycaps.then_some(model.quickload_key.as_str());
     let hover = if model.quickload_key.is_empty() {
         "Restore the quick slot. Quit to the title screen first, then Continue.".to_string()
     } else {
@@ -1026,7 +895,7 @@ fn draw_quickload_button(
     let disabled_hover = if !matches!(model.state, CardState::Ready(_)) {
         "No quick slot to restore yet."
     } else {
-        "Wait for the current operation to finish."
+        super::snapshot_menu::WAIT
     };
     let response = action_button(
         ui,
@@ -1039,20 +908,22 @@ fn draw_quickload_button(
     )
     .on_hover_text(hover)
     .on_disabled_hover_text(disabled_hover);
-    response.clicked().then_some(CardAction::Quickload)
+    if response.clicked() {
+        *action = Some(CardAction::Quickload);
+    }
 }
 
-fn measure_buttons_width(ui: &Ui, keycaps: Option<&Keycaps>) -> f32 {
+fn measure_buttons_width(ui: &Ui, model: &CheckpointCardModel) -> f32 {
     let label_font = TextStyle::Button.resolve(ui.style());
     let keycap_font = TextStyle::Small.resolve(ui.style());
-    let measure = |label: &str, keycap: Option<&str>| -> f32 {
+    let measure = |label: &str, key: &str| -> f32 {
         let label_w = ui.fonts_mut(|fonts| {
             fonts
                 .layout_no_wrap(label.to_string(), label_font.clone(), Color32::WHITE)
                 .size()
                 .x
         });
-        let keycap_w = keycap.map_or(0.0, |key| {
+        let keycap_w = if model.show_keycaps {
             let text_w = ui.fonts_mut(|fonts| {
                 fonts
                     .layout_no_wrap(key.to_string(), keycap_font.clone(), Color32::WHITE)
@@ -1061,11 +932,13 @@ fn measure_buttons_width(ui: &Ui, keycaps: Option<&Keycaps>) -> f32 {
             });
             // Gap + keycap horizontal padding + border.
             10.0 + text_w + 12.0
-        });
+        } else {
+            0.0
+        };
         24.0 + label_w + keycap_w
     };
-    let qs = measure("Quicksave", keycaps.map(|k| k.quicksave.as_str()));
-    let ql = measure("Quickload", keycaps.map(|k| k.quickload.as_str()));
+    let qs = measure("Quicksave", &model.quicksave_key);
+    let ql = measure("Quickload", &model.quickload_key);
     MIN_BUTTON_WIDTH.max(qs).max(ql).ceil()
 }
 
@@ -1073,19 +946,18 @@ fn measure_buttons_width(ui: &Ui, keycaps: Option<&Keycaps>) -> f32 {
 /// purely from theme tokens so text stays ≥ 4.5:1 across every theme.
 fn primary_button_palette(tokens: &Tokens) -> (Color32, Color32, Color32, Color32, Color32) {
     let fill = tokens.accent;
-    let text = best_contrast_on(fill);
+    let text = theme::black_or_white_on(fill);
     let away_from_text = if text == Color32::WHITE {
         Color32::BLACK
     } else {
         Color32::WHITE
     };
-    let hover_fill = mix(fill, away_from_text, 0.12);
-    let active_fill = mix(fill, away_from_text, 0.22);
-    let keycap_fill = mix(fill, away_from_text, 0.16);
+    let hover_fill = theme::mix(fill, away_from_text, 0.12);
+    let active_fill = theme::mix(fill, away_from_text, 0.22);
+    let keycap_fill = theme::mix(fill, away_from_text, 0.16);
     (fill, hover_fill, active_fill, text, keycap_fill)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn action_button(
     ui: &mut Ui,
     label: &str,
@@ -1232,53 +1104,6 @@ fn action_button(
     response
 }
 
-/// Painted upward-arrow-to-bar glyph (`⤒`) for the Newest button, snapped to
-/// the physical pixel grid like [`crate::icons`].
-fn newest_atom<'a>() -> Atom<'a> {
-    Atom::paint(Vec2::splat(icons::SIZE), |ui, args| {
-        let painter = ui.painter();
-        let ppp = painter.pixels_per_point();
-        let side = args.rect.width().min(args.rect.height());
-        let unit = side / 16.0;
-        let to_pixel = |v: f32| (v * ppp).round() / ppp;
-        let corner = args.rect.center() - Vec2::splat(side * 0.5);
-        let origin = pos2(to_pixel(corner.x), to_pixel(corner.y));
-        let pixels = (1.5 * unit * ppp + 1e-3).round().max(1.0);
-        let stroke = Stroke::new(pixels / ppp, args.fallback_text_color);
-        let snap_offset = if pixels as u32 % 2 == 1 { 0.5 } else { 0.0 };
-        let snap = |(x, y): (f32, f32)| -> Pos2 {
-            let p = origin + vec2(x, y) * unit;
-            let s = |v: f32| ((v * ppp - snap_offset).round() + snap_offset) / ppp;
-            pos2(s(p.x), s(p.y))
-        };
-        // Top bar.
-        painter.line_segment([snap((3.0, 2.75)), snap((13.0, 2.75))], stroke);
-        // Upward shaft + arrowhead.
-        painter.line_segment([snap((8.0, 13.5)), snap((8.0, 5.25))], stroke);
-        painter.add(Shape::line(
-            vec![snap((4.5, 8.5)), snap((8.0, 5.0)), snap((11.5, 8.5))],
-            stroke,
-        ));
-    })
-}
-
-fn best_contrast_on(background: Color32) -> Color32 {
-    if theme::contrast(Color32::BLACK, background) >= theme::contrast(Color32::WHITE, background) {
-        Color32::BLACK
-    } else {
-        Color32::WHITE
-    }
-}
-
-fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
-    let channel = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
-    Color32::from_rgb(
-        channel(a.r(), b.r()),
-        channel(a.g(), b.g()),
-        channel(a.b(), b.b()),
-    )
-}
-
 /// Visual preview of the checkpoint card across themes and widths, used by
 /// `cargo run -p saveui --example checkpoint_card`.
 pub fn preview_models(today: NaiveDate) -> Vec<(&'static str, CheckpointCardModel, f32)> {
@@ -1422,8 +1247,8 @@ pub fn preview_models(today: NaiveDate) -> Vec<(&'static str, CheckpointCardMode
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
-    use savecore::types::SnapshotIntegrity;
+    use crate::test_support;
+    use chrono::{Local, TimeZone};
 
     fn today() -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 12, 12).unwrap()
@@ -1465,20 +1290,29 @@ mod tests {
         created_at: Option<String>,
     ) -> SnapshotSummary {
         SnapshotSummary {
-            id: id.into(),
-            dir: String::new(),
-            game_slug: "elden-ring".into(),
             created_at,
             kind,
             label: label.map(str::to_string),
             folder: folder.map(str::to_string),
-            location: None,
-            attempts: 0,
-            steam_id64: None,
             file_count: Some(1),
             archive_size: Some(2048),
-            integrity: SnapshotIntegrity::Unchecked,
-            warnings: Vec::new(),
+            ..crate::test_support::snapshot(id)
+        }
+    }
+
+    fn quicksave(id: &str) -> SnapshotSummary {
+        snap(id, Some(SnapshotKind::Quick), None, None, None)
+    }
+
+    fn quick_slots(
+        current: Option<&SnapshotSummary>,
+        quicksaves: &[&SnapshotSummary],
+    ) -> QuickSlotsResult {
+        QuickSlotsResult {
+            game_slug: "elden-ring".into(),
+            current: current.map(|snapshot| snapshot.id.clone()),
+            problem: None,
+            quicksaves: quicksaves.iter().copied().cloned().collect(),
         }
     }
 
@@ -1545,56 +1379,33 @@ mod tests {
             unlabelled_manual_yesterday.clone(),
             unlabelled_auto_older.clone(),
         ];
-        let quick = QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: Some(labelled.id.clone()),
-            problem: None,
-            quicksaves: vec![labelled.clone()],
-        };
+        let quick = quick_slots(Some(&labelled), &[&labelled]);
         let model = build_model(&base_input(Some(&quick), &snapshots));
         let CardState::Ready(slot) = model.state else {
             panic!("expected ready state");
         };
         assert_eq!(slot.headline, "Margit, fog gate");
-        assert!(!slot.headline_is_fallback);
         assert_eq!(slot.meta, "quick · today 14:21 · Bosses");
         assert!(slot.clickable);
         assert_eq!(model.attempts, None);
 
-        let quick_unlabelled = QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: Some(unlabelled_today.id.clone()),
-            problem: None,
-            quicksaves: vec![unlabelled_today.clone()],
-        };
+        let quick_unlabelled = quick_slots(Some(&unlabelled_today), &[&unlabelled_today]);
         let model = build_model(&base_input(Some(&quick_unlabelled), &[unlabelled_today]));
         let CardState::Ready(slot) = model.state else {
             panic!("expected ready state");
         };
         assert_eq!(slot.headline, "Quicksave · 14:21");
-        assert!(slot.headline_is_fallback);
         assert_eq!(slot.meta, "quick · today 14:21");
 
-        let quick_yesterday = QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: Some(unlabelled_manual_yesterday.id.clone()),
-            problem: None,
-            quicksaves: Vec::new(),
-        };
+        let quick_yesterday = quick_slots(Some(&unlabelled_manual_yesterday), &[]);
         let model = build_model(&base_input(Some(&quick_yesterday), &snapshots));
         let CardState::Ready(slot) = model.state else {
             panic!("expected ready state");
         };
         assert_eq!(slot.headline, "Manual snapshot · yesterday 23:05");
-        assert!(slot.headline_is_fallback);
         assert_eq!(slot.meta, "manual · yesterday 23:05 · Any%");
 
-        let quick_older = QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: Some(unlabelled_auto_older.id.clone()),
-            problem: None,
-            quicksaves: Vec::new(),
-        };
+        let quick_older = quick_slots(Some(&unlabelled_auto_older), &[]);
         let model = build_model(&base_input(Some(&quick_older), &snapshots));
         let CardState::Ready(slot) = model.state else {
             panic!("expected ready state");
@@ -1605,27 +1416,9 @@ mod tests {
 
     #[test]
     fn stepper_position_and_directions_follow_time_order_of_quicksaves() {
-        let q1 = snap(
-            "elden-ring/20261212T100000.000Z",
-            Some(SnapshotKind::Quick),
-            None,
-            None,
-            None,
-        );
-        let q2 = snap(
-            "elden-ring/20261212T110000.000Z",
-            Some(SnapshotKind::Quick),
-            None,
-            None,
-            None,
-        );
-        let q3 = snap(
-            "elden-ring/20261212T120000.000Z",
-            Some(SnapshotKind::Quick),
-            None,
-            None,
-            None,
-        );
+        let q1 = quicksave("elden-ring/20261212T100000.000Z");
+        let q2 = quicksave("elden-ring/20261212T110000.000Z");
+        let q3 = quicksave("elden-ring/20261212T120000.000Z");
         let manual_mid = snap(
             "elden-ring/20261212T113000.000Z",
             Some(SnapshotKind::Manual),
@@ -1633,17 +1426,11 @@ mod tests {
             None,
             None,
         );
-        // Core returns quicksaves newest-first.
-        let quicksaves = vec![q3.clone(), q2.clone(), q1.clone()];
         let all = vec![q3.clone(), manual_mid.clone(), q2.clone(), q1.clone()];
 
         // Oldest: 1 of 3 -> cannot go older, can go newer and newest.
-        let quick = QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: Some(q1.id.clone()),
-            problem: None,
-            quicksaves: quicksaves.clone(),
-        };
+        // Core returns quicksaves newest-first.
+        let quick = quick_slots(Some(&q1), &[&q3, &q2, &q1]);
         let s = build_model(&base_input(Some(&quick), &all)).stepper;
         assert_eq!(s.position, Some((1, 3)));
         assert!(!s.can_older);
@@ -1687,19 +1474,8 @@ mod tests {
 
     #[test]
     fn keycaps_show_only_when_hotkeys_route_to_this_game() {
-        let q1 = snap(
-            "elden-ring/20261212T100000.000Z",
-            Some(SnapshotKind::Quick),
-            None,
-            None,
-            None,
-        );
-        let quick = QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: Some(q1.id.clone()),
-            problem: None,
-            quicksaves: vec![q1.clone()],
-        };
+        let q1 = quicksave("elden-ring/20261212T100000.000Z");
+        let quick = quick_slots(Some(&q1), &[&q1]);
         let snapshots = [q1];
 
         let mut input = base_input(Some(&quick), &snapshots);
@@ -1707,17 +1483,11 @@ mod tests {
         input.quickload_key = "Ctrl+F9";
         input.hotkeys_route_to_game = true;
         let routed = build_model(&input);
-        assert_eq!(
-            routed.keycaps,
-            Some(Keycaps {
-                quicksave: "F6".into(),
-                quickload: "Ctrl+F9".into(),
-            })
-        );
+        assert!(routed.show_keycaps);
 
         input.hotkeys_route_to_game = false;
         let not_routed = build_model(&input);
-        assert_eq!(not_routed.keycaps, None);
+        assert!(!not_routed.show_keycaps);
         // Configured keys are still preserved for tooltips.
         assert_eq!(not_routed.quicksave_key, "F6");
         assert_eq!(not_routed.quickload_key, "Ctrl+F9");
@@ -1725,18 +1495,12 @@ mod tests {
 
     #[test]
     fn empty_state_disables_quickload_and_shows_configured_hotkey() {
-        let empty = QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: None,
-            problem: None,
-            quicksaves: Vec::new(),
-        };
+        let empty = quick_slots(None, &[]);
         let mut input = base_input(Some(&empty), &[]);
         let model = build_model(&input);
         assert_eq!(
             model.state,
             CardState::Empty {
-                headline: "No quicksave yet".into(),
                 detail: "Press F5 in game to make one.".into(),
             }
         );
@@ -1752,7 +1516,6 @@ mod tests {
         assert_eq!(
             model_no_keys.state,
             CardState::Empty {
-                headline: "No quicksave yet".into(),
                 detail: "Click Quicksave to make one.".into(),
             }
         );
@@ -1760,24 +1523,15 @@ mod tests {
 
     #[test]
     fn problem_state_disables_quickload_and_allows_newest_repair() {
-        let q1 = snap(
-            "elden-ring/20261212T100000.000Z",
-            Some(SnapshotKind::Quick),
-            None,
-            None,
-            None,
-        );
+        let q1 = quicksave("elden-ring/20261212T100000.000Z");
         let quick = QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: None,
             problem: Some("quick.json is corrupt".into()),
-            quicksaves: vec![q1.clone()],
+            ..quick_slots(None, &[&q1])
         };
         let model = build_model(&base_input(Some(&quick), &[q1]));
         assert!(matches!(
             model.state,
-            CardState::Problem { ref summary, ref detail, .. }
-                if summary == "Quick slot unreadable" && detail == "quick.json is corrupt"
+            CardState::Problem { ref detail, .. } if detail == "quick.json is corrupt"
         ));
         assert!(model.can_quicksave);
         assert!(!model.can_quickload);
@@ -1802,12 +1556,7 @@ mod tests {
             None,
             None,
         );
-        let quick = QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: Some(confirmed.id.clone()),
-            problem: None,
-            quicksaves: vec![pending_target.clone(), confirmed.clone()],
-        };
+        let quick = quick_slots(Some(&confirmed), &[&pending_target, &confirmed]);
         let snapshots = vec![pending_target.clone(), confirmed.clone()];
         let mut input = base_input(Some(&quick), &snapshots);
         input.quick_change_busy = true;
@@ -1824,12 +1573,7 @@ mod tests {
 
     #[test]
     fn running_hint_respects_running_state_and_dismissal() {
-        let empty = QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: None,
-            problem: None,
-            quicksaves: Vec::new(),
-        };
+        let empty = quick_slots(None, &[]);
         let mut input = base_input(Some(&empty), &[]);
         assert!(!build_model(&input).show_hint);
 
@@ -1849,12 +1593,7 @@ mod tests {
             None,
             None,
         );
-        let make_quick = |snapshot: &SnapshotSummary| QuickSlotsResult {
-            game_slug: "elden-ring".into(),
-            current: Some(snapshot.id.clone()),
-            problem: None,
-            quicksaves: vec![snapshot.clone()],
-        };
+        let make_quick = |snapshot: &SnapshotSummary| quick_slots(Some(snapshot), &[snapshot]);
 
         // Hidden at 0 even when the setting is on.
         let quick0 = make_quick(&s);
@@ -1925,43 +1664,6 @@ mod tests {
     }
 
     #[test]
-    fn card_renders_cleanly_at_wide_and_narrow_widths_in_light_and_dark_themes() {
-        let models = preview_models(today());
-        for theme_id in ["ember", "paper"] {
-            let colors = theme::built_in(theme_id).unwrap().colors;
-            for scale in [1.0_f32, 1.5] {
-                for width in [440.0_f32, 760.0] {
-                    let ctx = egui::Context::default();
-                    theme::apply(&ctx, Some(&colors));
-                    ctx.set_pixels_per_point(scale);
-                    let input = egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 900.0))),
-                        ..Default::default()
-                    };
-                    let mut heights = Vec::new();
-                    for _ in 0..2 {
-                        heights.clear();
-                        let mut frame = ctx.run_ui(input.clone(), |ui| {
-                            egui::CentralPanel::default().show(ui, |ui| {
-                                for (_, model, flash) in &models {
-                                    let before = ui.cursor().top();
-                                    let _ = show(ui, model, *flash, None);
-                                    heights.push(ui.cursor().top() - before);
-                                }
-                            });
-                        });
-                        frame.textures_delta.clear();
-                    }
-                    assert!(
-                        heights.iter().all(|h| *h > 40.0 && *h < 260.0),
-                        "{theme_id} @ {scale}x width {width}: unexpected card heights {heights:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
     fn backdrop_scrim_preserves_text_contrast_in_every_built_in_theme() {
         for built_in in theme::BUILT_IN {
             let tokens = Tokens::derive(&built_in.colors);
@@ -1973,7 +1675,7 @@ mod tests {
                 built_in.id
             );
             for (art_name, art_pixel) in [("black", Color32::BLACK), ("white", Color32::WHITE)] {
-                let blended = blend_over_srgb(panel, alpha, art_pixel);
+                let blended = theme::mix(art_pixel, panel, f32::from(alpha) / 255.0);
                 for (token_name, fg) in [
                     ("ink", tokens.ink),
                     ("body", tokens.body),
@@ -2010,41 +1712,44 @@ mod tests {
     }
 
     #[test]
-    fn card_renders_cleanly_with_backdrop_in_light_and_dark_themes() {
+    fn card_renders_cleanly_at_every_width_scale_and_theme_with_and_without_backdrop() {
         let models = preview_models(today());
         let image = egui::ColorImage::filled([96, 31], Color32::from_rgb(180, 120, 60));
         for theme_id in ["ember", "paper", "cocoa", "wheat"] {
             let colors = theme::built_in(theme_id).unwrap().colors;
-            for width in [440.0_f32, 760.0] {
+            for (scale, width, art) in [
+                (1.0, 440.0, false),
+                (1.0, 760.0, false),
+                (1.5, 440.0, false),
+                (1.5, 760.0, false),
+                (1.0, 440.0, true),
+                (1.0, 760.0, true),
+            ] {
                 let ctx = egui::Context::default();
                 theme::apply(&ctx, Some(&colors));
+                ctx.set_pixels_per_point(scale);
                 let handle =
                     ctx.load_texture("test-hero", image.clone(), egui::TextureOptions::LINEAR);
-                let backdrop = CardBackdrop {
+                let backdrop = art.then(|| CardBackdrop {
                     texture_id: handle.id(),
                     size: handle.size_vec2(),
-                };
-                let input = egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 900.0))),
-                    ..Default::default()
-                };
+                });
                 let mut heights = Vec::new();
                 for _ in 0..2 {
                     heights.clear();
-                    let mut frame = ctx.run_ui(input.clone(), |ui| {
+                    test_support::frame(&ctx, vec2(width, 900.0), vec![], |ui| {
                         egui::CentralPanel::default().show(ui, |ui| {
                             for (_, model, flash) in &models {
                                 let before = ui.cursor().top();
-                                let _ = show(ui, model, *flash, Some(backdrop));
+                                let _ = show(ui, model, *flash, backdrop);
                                 heights.push(ui.cursor().top() - before);
                             }
                         });
                     });
-                    frame.textures_delta.clear();
                 }
                 assert!(
                     heights.iter().all(|h| *h > 40.0 && *h < 260.0),
-                    "{theme_id} width {width}: unexpected card heights {heights:?}"
+                    "{theme_id} @ {scale}x width {width}, art {art}: unexpected card heights {heights:?}"
                 );
             }
         }
@@ -2056,19 +1761,18 @@ mod tests {
         let run_at = |width: f32| {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 600.0))),
-                ..Default::default()
-            };
             let mut output = None;
             for _ in 0..2 {
-                let mut frame = ctx.run_ui(input.clone(), |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        let _ = show(ui, &model, 0.0, None);
-                    });
-                });
-                frame.textures_delta.clear();
-                output = Some(frame);
+                output = Some(test_support::frame(
+                    &ctx,
+                    vec2(width, 600.0),
+                    vec![],
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            let _ = show(ui, &model, 0.0, None);
+                        });
+                    },
+                ));
             }
             let update = output.unwrap().platform_output.accesskit_update.unwrap();
             let find_bounds = |needle: &str| {

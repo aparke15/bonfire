@@ -42,20 +42,7 @@ mod platform {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod platform {
-    use super::*;
-
-    pub fn show_item(path: &Path) -> io::Result<()> {
-        status(Command::new("open").arg("-R").arg(path))
-    }
-
-    pub fn open_folder(path: &Path) -> io::Result<()> {
-        status(Command::new("open").arg(path))
-    }
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(unix)]
 mod platform {
     use super::*;
     use std::os::unix::ffi::OsStrExt;
@@ -86,22 +73,6 @@ mod platform {
     }
 }
 
-#[cfg(not(any(windows, unix)))]
-mod platform {
-    use super::*;
-
-    pub fn show_item(_path: &Path) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "no file manager on this platform",
-        ))
-    }
-
-    pub fn open_folder(path: &Path) -> io::Result<()> {
-        show_item(path)
-    }
-}
-
 /// Runs `command` quietly and fails unless it exits successfully.
 #[cfg(unix)]
 fn status(command: &mut Command) -> io::Result<()> {
@@ -124,7 +95,7 @@ fn status(command: &mut Command) -> io::Result<()> {
 /// A `file://` URI for an absolute path. Everything but unreserved
 /// characters and `/` is percent-encoded, commas too, since `dbus-send`
 /// splits arrays on them.
-#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+#[cfg_attr(not(unix), allow(dead_code))]
 fn file_uri(path: &[u8]) -> String {
     let mut uri = String::from("file://");
     for &byte in path {

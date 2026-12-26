@@ -136,7 +136,6 @@ impl SaveUiApp {
     /// Opens Characters with snapshot `id` as the source.
     pub(super) fn copy_character_from(&mut self, id: String) {
         self.tab = GameTab::Characters;
-        self.characters.from = None;
         if self.characters.source.as_deref() != Some(&id) {
             self.characters.source = Some(id);
             self.characters.source_file = None;
@@ -153,22 +152,14 @@ impl SaveUiApp {
             )
             .weak(),
         );
-        let running = self
-            .deps
-            .hub
-            .state
-            .lock()
-            .unwrap()
-            .running
-            .contains(&game.slug);
+        let running = self.deps.hub.is_running(&game.slug);
         let mut source = self.characters.source.clone();
         let mut source_file = self.characters.source_file.clone();
         let selected_source = match &source {
             None => LIVE_SOURCE.to_string(),
             Some(id) => self
                 .snapshots
-                .iter()
-                .find(|snapshot| &snapshot.id == id)
+                .by_id(id)
                 .map_or_else(|| id.clone(), snapshot_name),
         };
         let mut from = self.characters.from;
@@ -181,7 +172,7 @@ impl SaveUiApp {
                 .selected_text(selected_source)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut source, None, LIVE_SOURCE);
-                    for snapshot in &self.snapshots {
+                    for snapshot in self.snapshots.iter() {
                         let id = Some(snapshot.id.clone());
                         ui.selectable_value(&mut source, id, snapshot_name(snapshot));
                     }
@@ -242,16 +233,11 @@ impl SaveUiApp {
                     ui.label(RichText::new(&result.file).weak());
                     for slot in &result.slots {
                         let text = if slot.active {
-                            format!("{}. {}", slot.slot, slot.label())
+                            RichText::new(format!("{}. {}", slot.slot, slot.label()))
                         } else {
-                            format!("{}. empty", slot.slot)
+                            RichText::new(format!("{}. empty", slot.slot)).weak()
                         };
-                        let rich = if slot.active {
-                            RichText::new(text)
-                        } else {
-                            RichText::new(text).weak()
-                        };
-                        if ui.selectable_label(to == Some(slot.slot), rich).clicked() {
+                        if ui.selectable_label(to == Some(slot.slot), text).clicked() {
                             to = Some(slot.slot);
                         }
                     }

@@ -34,7 +34,6 @@ pub struct Hotkeys {
     status: String,
     #[cfg(target_os = "linux")]
     portal: Option<portal::Portal>,
-    #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
     hub: Sender<HubCommand>,
 }
 

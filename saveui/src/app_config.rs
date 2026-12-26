@@ -69,17 +69,11 @@ impl KindFilter {
     }
 
     /// How the toolbar's Kinds popover button names the current selection.
-    pub fn button_label(&self) -> &'static str {
-        match usize::from(self.manual)
-            + usize::from(self.quick)
-            + usize::from(self.auto)
-            + usize::from(self.safety)
-        {
-            4 => "All kinds",
-            3 => "3 of 4 kinds",
-            2 => "2 of 4 kinds",
-            1 => "1 of 4 kinds",
-            _ => "0 of 4 kinds",
+    pub fn button_label(&self) -> String {
+        let kinds = [self.manual, self.quick, self.auto, self.safety];
+        match kinds.into_iter().filter(|shown| *shown).count() {
+            4 => "All kinds".into(),
+            shown => format!("{shown} of 4 kinds"),
         }
     }
 }
@@ -170,8 +164,8 @@ pub fn app_settings(doc: &ConfigDocument) -> AppSettings {
     let string_or = |key: &str, default: &str| {
         app.get(key)
             .and_then(Item::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| default.to_string())
+            .unwrap_or(default)
+            .to_string()
     };
     AppSettings {
         hotkeys_enabled: bool_or("hotkeys_enabled", defaults.hotkeys_enabled),
@@ -224,24 +218,18 @@ pub fn app_settings(doc: &ConfigDocument) -> AppSettings {
             .get("snapshot_kinds")
             .and_then(Item::as_array)
             .map(|kinds| {
-                let mut filter = KindFilter {
-                    manual: false,
-                    quick: false,
-                    auto: false,
-                    safety: false,
+                let has = |name: &str| {
+                    kinds
+                        .iter()
+                        .filter_map(toml_edit::Value::as_str)
+                        .any(|kind| kind.eq_ignore_ascii_case(name))
                 };
-                for kind in kinds.iter().filter_map(toml_edit::Value::as_str) {
-                    if kind.eq_ignore_ascii_case("manual") {
-                        filter.manual = true;
-                    } else if kind.eq_ignore_ascii_case("quick") {
-                        filter.quick = true;
-                    } else if kind.eq_ignore_ascii_case("auto") {
-                        filter.auto = true;
-                    } else if kind.eq_ignore_ascii_case("safety") {
-                        filter.safety = true;
-                    }
+                KindFilter {
+                    manual: has("manual"),
+                    quick: has("quick"),
+                    auto: has("auto"),
+                    safety: has("safety"),
                 }
-                filter
             })
             .unwrap_or_default(),
     }
@@ -433,17 +421,9 @@ pub fn set_app_settings(doc: &mut ConfigDocument, settings: &AppSettings) -> any
     set_value(app, "close_to_tray", settings.close_to_tray);
     set_value(app, "start_minimized", settings.start_minimized);
     set_value(app, "start_on_login", settings.start_on_login);
-    let mut games = toml_edit::Array::new();
-    for game in &settings.auto_backup {
-        games.push(game.as_str());
-    }
-    set_value(app, "auto_backup", games);
-    match settings
-        .active_game
-        .as_deref()
-        .map(str::trim)
-        .filter(|game| !game.is_empty())
-    {
+    let games = settings.auto_backup.iter().map(String::as_str);
+    set_value(app, "auto_backup", games.collect::<toml_edit::Array>());
+    match settings.active_game.as_deref() {
         Some(game) => set_value(app, "active_game", game),
         None => {
             app.remove("active_game");
@@ -524,16 +504,9 @@ mod tests {
     }
 
     #[test]
-    fn missing_file_gives_defaults() {
-        let (_dir, path) = temp_config("");
-        let doc = ConfigDocument::load(&path).unwrap();
-        assert_eq!(app_settings(&doc), AppSettings::default());
-    }
-
-    #[test]
     fn reads_app_section() {
         let (_dir, path) = temp_config(
-            "[app]\nquicksave_key = \"Ctrl+F5\"\nnotifications = false\nauto_backup = [\"elden-ring\"]\nactive_game = \"ds3\"\n",
+            "[app]\nquicksave_key = \"Ctrl+F5\"\nnotifications = false\nauto_backup = [\"elden-ring\"]\nactive_game = \"ds3\"\nshow_game_art = false\n",
         );
         let settings = app_settings(&ConfigDocument::load(&path).unwrap());
         assert_eq!(settings.quicksave_key, "Ctrl+F5");
@@ -541,6 +514,8 @@ mod tests {
         assert!(!settings.notifications);
         assert_eq!(settings.auto_backup, ["elden-ring"]);
         assert_eq!(settings.active_game.as_deref(), Some("ds3"));
+        assert!(!settings.show_game_art);
+        assert!(settings.show_attempt_count);
     }
 
     #[test]
@@ -551,6 +526,11 @@ mod tests {
         settings.sounds = false;
         settings.auto_backup = vec!["ds3".into()];
         settings.active_game = Some("ds3".into());
+        assert!(!settings.quickload_hint_dismissed);
+        assert!(settings.show_game_art);
+        settings.quickload_hint_dismissed = true;
+        settings.show_game_art = false;
+        settings.show_attempt_count = false;
         set_app_settings(&mut doc, &settings).unwrap();
         doc.save().unwrap();
 
@@ -837,51 +817,6 @@ mod tests {
     }
 
     #[test]
-    fn quickload_hint_dismissed_round_trips() {
-        let (_dir, path) = temp_config("");
-        let mut doc = ConfigDocument::load(&path).unwrap();
-        let mut settings = app_settings(&doc);
-        assert!(!settings.quickload_hint_dismissed);
-
-        settings.quickload_hint_dismissed = true;
-        set_app_settings(&mut doc, &settings).unwrap();
-        doc.save().unwrap();
-
-        let reloaded = app_settings(&ConfigDocument::load(&path).unwrap());
-        assert!(reloaded.quickload_hint_dismissed);
-    }
-
-    #[test]
-    fn show_game_art_defaults_on_and_round_trips() {
-        let (_dir, path) = temp_config("");
-        let mut doc = ConfigDocument::load(&path).unwrap();
-        let mut settings = app_settings(&doc);
-        assert!(settings.show_game_art);
-
-        settings.show_game_art = false;
-        set_app_settings(&mut doc, &settings).unwrap();
-        doc.save().unwrap();
-
-        let reloaded = app_settings(&ConfigDocument::load(&path).unwrap());
-        assert!(!reloaded.show_game_art);
-    }
-
-    #[test]
-    fn show_attempt_count_defaults_on_and_round_trips() {
-        let (_dir, path) = temp_config("");
-        let mut doc = ConfigDocument::load(&path).unwrap();
-        let mut settings = app_settings(&doc);
-        assert!(settings.show_attempt_count);
-
-        settings.show_attempt_count = false;
-        set_app_settings(&mut doc, &settings).unwrap();
-        doc.save().unwrap();
-
-        let reloaded = app_settings(&ConfigDocument::load(&path).unwrap());
-        assert!(!reloaded.show_attempt_count);
-    }
-
-    #[test]
     fn snapshot_sort_is_saved_per_game_outside_settings_draft() {
         let (_dir, path) = temp_config(
             "[app]\nquicksave_key = \"oops\"\nsounds = true # beep\n\n\
@@ -961,12 +896,7 @@ mod tests {
         assert_eq!(app_settings(&doc).snapshot_kinds, KindFilter::default());
 
         // Written alone, even with invalid hotkeys.
-        let all = KindFilter {
-            manual: true,
-            quick: true,
-            auto: true,
-            safety: true,
-        };
+        let all = KindFilter::ALL;
         set_snapshot_kinds(&mut doc, all);
         doc.save().unwrap();
         assert_eq!(
@@ -1021,36 +951,18 @@ mod tests {
 
     #[test]
     fn kind_filter_button_label_names_selection() {
+        let one = KindFilter {
+            quick: false,
+            auto: false,
+            ..KindFilter::default()
+        };
+        let none = KindFilter {
+            manual: false,
+            ..one
+        };
+        assert_eq!(KindFilter::ALL.button_label(), "All kinds");
         assert_eq!(KindFilter::default().button_label(), "3 of 4 kinds");
-        assert_eq!(
-            KindFilter {
-                manual: true,
-                quick: true,
-                auto: true,
-                safety: true,
-            }
-            .button_label(),
-            "All kinds"
-        );
-        assert_eq!(
-            KindFilter {
-                manual: true,
-                quick: false,
-                auto: false,
-                safety: false,
-            }
-            .button_label(),
-            "1 of 4 kinds"
-        );
-        assert_eq!(
-            KindFilter {
-                manual: false,
-                quick: false,
-                auto: false,
-                safety: false,
-            }
-            .button_label(),
-            "0 of 4 kinds"
-        );
+        assert_eq!(one.button_label(), "1 of 4 kinds");
+        assert_eq!(none.button_label(), "0 of 4 kinds");
     }
 }

@@ -2207,6 +2207,14 @@ mod tests {
         assert_eq!(all.snapshots.len(), 3);
         assert_eq!(all.folders.unfiled_count, 2);
         assert_eq!(all.trash[0].summary.id, trashed);
+
+        // An unreadable quick slot hides none of the others.
+        fs::write(fixture.backup_root.join("ds3/quick.json"), b"{").unwrap();
+        let corrupt = game_snapshots(&ctx, "ds3").unwrap();
+        assert!(corrupt.quick.problem.is_some());
+        assert_eq!(json(&corrupt.snapshots), json(&all.snapshots));
+        assert_eq!(json(&corrupt.folders), json(&all.folders));
+        assert_eq!(json(&corrupt.trash), json(&all.trash));
     }
 
     #[test]

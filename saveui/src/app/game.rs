@@ -10,7 +10,7 @@ use crate::{
     app_config::AppSettings,
     file_manager,
     hub::{HubCommand, LogLevel, QuickAction},
-    icons::{self, Icon, Tone},
+    icons::{self, Icon, IconButton, Tone},
     jobs::Job,
     theme,
 };
@@ -29,7 +29,7 @@ impl SaveUiApp {
             return;
         };
         let settings = self.settings();
-        let chosen = self.steam_id_for(&game.slug);
+        let chosen = self.deps.hub.configured_steam_id64(&game.slug);
         let save_dir = game
             .save_candidates
             .iter()
@@ -111,14 +111,7 @@ impl SaveUiApp {
             .filter(|candidate| candidate.exists)
             .filter_map(|candidate| candidate.steam_id64.as_deref())
             .collect::<Vec<_>>();
-        let running = self
-            .deps
-            .hub
-            .state
-            .lock()
-            .unwrap()
-            .running
-            .contains(&game.slug);
+        let running = self.deps.hub.is_running(&game.slug);
         let mut pick = chosen;
         ui.horizontal_wrapped(|ui| {
             ui.heading(&game.name);
@@ -148,7 +141,7 @@ impl SaveUiApp {
             ) {
                 self.update_app_settings(|app| app.active_game = (!target).then(|| game.slug.clone()));
             }
-            let more = icons::icon_button(ui, Icon::More, "Game menu");
+            let more = ui.add(IconButton::new(Icon::More, "Game menu"));
             egui::Popup::menu(&more).show(|ui| {
                 self.game_menu(ui, &game.slug, save_dir, &accounts, &mut pick);
             });
@@ -312,12 +305,7 @@ impl SaveUiApp {
                     });
                 }
                 CardAction::Step(selection) => {
-                    if self.quick_change.start(&game.slug, selection.clone()) {
-                        self.jobs.spawn(Job::SelectQuick {
-                            game: game.slug.clone(),
-                            selection,
-                        });
-                    }
+                    self.select_quick(&game.slug, selection);
                 }
                 CardAction::RevealSnapshot(id) => self.reveal_snapshot(id),
                 CardAction::DismissHint => {

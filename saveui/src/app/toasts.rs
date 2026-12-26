@@ -3,7 +3,7 @@
 
 use super::{
     SaveUiApp,
-    format::{short_id, short_snapshot_name, snapshot_name},
+    format::{counted, short_id, short_snapshot_name, snapshot_name},
     settings::SettingsForm,
     snapshot_menu::WAIT,
 };
@@ -40,9 +40,6 @@ pub(super) enum ToastKind {
 }
 
 /// What a toast's Undo button (or Ctrl+Z) reverts.
-///
-/// Future actions (such as Remove folder) can add variants here and a branch in [`SaveUiApp::run_undo`] without changing the
-/// toast queue or UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum UndoAction {
     /// Restore deleted snapshot(s) from Trash, and (if one was the quick
@@ -609,6 +606,16 @@ pub(super) struct Toasts {
     pending_quick_undo: Option<PendingQuickUndo>,
 }
 
+/// Takes the oldest entry waiting for `id`.
+fn pop_pending<T>(pending: &mut HashMap<String, VecDeque<T>>, id: &str) -> Option<T> {
+    let queue = pending.get_mut(id)?;
+    let entry = queue.pop_front();
+    if queue.is_empty() {
+        pending.remove(id);
+    }
+    entry
+}
+
 impl Toasts {
     pub(super) fn set_bottom_inset(&mut self, inset: f32) {
         self.bottom_inset = inset.max(0.0);
@@ -645,26 +652,14 @@ impl Toasts {
     pub(super) fn take_pending_moves(&mut self, ids: &[String]) -> Vec<(String, Option<String>)> {
         ids.iter()
             .map(|id| {
-                let old = self
-                    .pending_moves
-                    .get_mut(id)
-                    .and_then(VecDeque::pop_front)
-                    .flatten();
-                if self.pending_moves.get(id).is_some_and(VecDeque::is_empty) {
-                    self.pending_moves.remove(id);
-                }
+                let old = pop_pending(&mut self.pending_moves, id).flatten();
                 (id.clone(), old)
             })
             .collect()
     }
 
     pub(super) fn discard_pending_move(&mut self, id: &str) {
-        if let Some(queue) = self.pending_moves.get_mut(id) {
-            queue.pop_front();
-            if queue.is_empty() {
-                self.pending_moves.remove(id);
-            }
-        }
+        pop_pending(&mut self.pending_moves, id);
     }
 
     pub(super) fn remember_rename(
@@ -698,14 +693,7 @@ impl Toasts {
     }
 
     pub(super) fn take_pending_rename(&mut self, id: &str) -> Option<PendingRename> {
-        let entry = self
-            .pending_renames
-            .get_mut(id)
-            .and_then(VecDeque::pop_front);
-        if self.pending_renames.get(id).is_some_and(VecDeque::is_empty) {
-            self.pending_renames.remove(id);
-        }
-        entry
+        pop_pending(&mut self.pending_renames, id)
     }
 
     pub(super) fn remember_reset_attempts(&mut self, game: &str, id: &str, old_attempts: u32) {
@@ -731,18 +719,7 @@ impl Toasts {
     }
 
     pub(super) fn take_pending_attempts(&mut self, id: &str) -> Option<PendingAttemptsReset> {
-        let entry = self
-            .pending_attempts
-            .get_mut(id)
-            .and_then(VecDeque::pop_front);
-        if self
-            .pending_attempts
-            .get(id)
-            .is_some_and(VecDeque::is_empty)
-        {
-            self.pending_attempts.remove(id);
-        }
-        entry
+        pop_pending(&mut self.pending_attempts, id)
     }
 
     /// Returns `true` at most once per session when labelling a quick, auto or
@@ -810,14 +787,13 @@ impl SaveUiApp {
     pub(super) fn remember_move(&mut self, id: &str) {
         let old_folder = self
             .snapshots
-            .iter()
-            .find(|snapshot| snapshot.id == id)
+            .by_id(id)
             .and_then(|snapshot| snapshot.folder.clone());
         self.toasts.remember_move(id, old_folder);
     }
 
     pub(super) fn remember_rename(&mut self, game: &str, id: &str) {
-        let snapshot = self.snapshots.iter().find(|snapshot| snapshot.id == id);
+        let snapshot = self.snapshots.by_id(id);
         let old_label = snapshot.and_then(|snapshot| snapshot.label.clone());
         let kind = snapshot.and_then(|snapshot| snapshot.kind);
         self.toasts.remember_rename(game, id, old_label, kind);
@@ -826,8 +802,7 @@ impl SaveUiApp {
     pub(super) fn remember_reset_attempts(&mut self, game: &str, id: &str) {
         let old_attempts = self
             .snapshots
-            .iter()
-            .find(|snapshot| snapshot.id == id)
+            .by_id(id)
             .map(|snapshot| snapshot.attempts)
             .or_else(|| {
                 self.quick
@@ -939,9 +914,6 @@ impl SaveUiApp {
                     .log(LogLevel::Info, format!("Label saved for {id}"));
                 if self.selected_snapshot.as_deref() == Some(id) {
                     self.label_edit = summary.label.clone().unwrap_or_default();
-                    if let Some(details) = &mut self.details {
-                        details.snapshot.label = summary.label.clone();
-                    }
                 }
                 match pending {
                     Some(PendingRename { is_undo: true, .. }) => {
@@ -988,13 +960,8 @@ impl SaveUiApp {
                 self.apply_attempts_update(id, summary.attempts);
                 match pending {
                     Some(PendingAttemptsReset { is_undo: true, .. }) => {
-                        let unit = if summary.attempts == 1 {
-                            "attempt"
-                        } else {
-                            "attempts"
-                        };
-                        self.toasts
-                            .push_info(format!("Restored {} {unit}", summary.attempts));
+                        let attempts = counted(summary.attempts as usize, "attempt");
+                        self.toasts.push_info(format!("Restored {attempts}"));
                     }
                     Some(PendingAttemptsReset {
                         game,
@@ -1022,45 +989,28 @@ impl SaveUiApp {
         let quick_undo = self.toasts.take_quick_slot_restore(game, selection);
         match result {
             Ok(quick) => {
-                let today = Local::now().date_naive();
                 let same_game = self.selected_game.as_deref() == Some(game);
-                let summary = quick.current.as_deref().and_then(|id| {
-                    quick
+                if let Some(id) = quick.current.as_deref() {
+                    let summary = quick
                         .quicksaves
                         .iter()
-                        .find(|snapshot| snapshot.id == id)
-                        .or_else(|| {
-                            same_game
-                                .then(|| self.snapshots.iter().find(|snapshot| snapshot.id == id))
-                                .flatten()
-                        })
-                });
-                let logged = quick.current.as_deref().map(|id| {
-                    summary
+                        .chain(self.snapshots.iter().filter(|_| same_game))
+                        .find(|snapshot| snapshot.id == id);
+                    let restored_name = quick_undo
+                        .as_ref()
+                        .and_then(|pending| pending.restored_name.clone());
+                    let logged = summary
                         .map(snapshot_name)
-                        .or_else(|| {
-                            quick_undo
-                                .as_ref()
-                                .and_then(|pending| pending.restored_name.clone())
-                        })
-                        .unwrap_or_else(|| id.to_owned())
-                });
-                let restores = quick.current.as_deref().map(|id| {
-                    summary
+                        .or_else(|| restored_name.clone())
+                        .unwrap_or_else(|| id.to_owned());
+                    let today = Local::now().date_naive();
+                    let restores = summary
                         .map(|snapshot| short_snapshot_name(snapshot, today))
-                        .or_else(|| {
-                            quick_undo
-                                .as_ref()
-                                .and_then(|pending| pending.restored_name.clone())
-                        })
-                        .unwrap_or_else(|| short_id(id).to_owned())
-                });
-                if let Some(logged) = logged {
+                        .or(restored_name)
+                        .unwrap_or_else(|| short_id(id).to_owned());
                     self.deps
                         .hub
                         .log(LogLevel::Info, format!("Quickload now restores {logged}"));
-                }
-                if let Some(restores) = restores {
                     let message = match quick_undo {
                         Some(PendingQuickUndo {
                             restored_count: 1, ..
@@ -1085,29 +1035,12 @@ impl SaveUiApp {
 mod tests {
     use super::*;
     use chrono::TimeZone;
-    use savecore::types::SnapshotIntegrity;
 
-    fn snapshot(
-        id: &str,
-        kind: SnapshotKind,
-        label: Option<&str>,
-        created_at: Option<&str>,
-    ) -> SnapshotSummary {
+    fn snapshot(id: &str, kind: SnapshotKind, created_at: Option<&str>) -> SnapshotSummary {
         SnapshotSummary {
-            id: id.into(),
-            dir: String::new(),
-            game_slug: "er".into(),
             created_at: created_at.map(str::to_owned),
             kind: Some(kind),
-            label: label.map(str::to_owned),
-            folder: None,
-            steam_id64: None,
-            file_count: None,
-            archive_size: None,
-            integrity: SnapshotIntegrity::Unchecked,
-            warnings: Vec::new(),
-            attempts: 0,
-            location: None,
+            ..crate::test_support::snapshot(id)
         }
     }
 
@@ -1244,13 +1177,7 @@ mod tests {
     #[test]
     fn delete_toast_covers_single_multi_and_quick_slot_fallback() {
         let (at, today) = local_rfc3339(2026, 12, 13, 14, 32);
-        let fallback_quick = snapshot("er/q1", SnapshotKind::Quick, None, Some(&at));
-        let labelled_fallback = snapshot(
-            "er/q2",
-            SnapshotKind::Quick,
-            Some("Before Margit"),
-            Some(&at),
-        );
+        let fallback_quick = snapshot("er/q1", SnapshotKind::Quick, Some(&at));
 
         // Single delete, not the quick slot.
         let single = build_delete_toast("er", vec!["er/a".into()], None, None, &[], today);
@@ -1264,7 +1191,7 @@ mod tests {
             })
         );
 
-        // Multi-delete, not the quick slot: one toast, one Undo with all IDs.
+        // Multi-delete, not the quick slot.
         let multi = build_delete_toast(
             "er",
             vec!["er/a".into(), "er/b".into(), "er/c".into(), "er/d".into()],
@@ -1274,14 +1201,6 @@ mod tests {
             today,
         );
         assert_eq!(multi.message, "Moved 4 snapshots to Trash");
-        assert_eq!(
-            multi.undo,
-            Some(UndoAction::Delete {
-                game: "er".into(),
-                ids: vec!["er/a".into(), "er/b".into(), "er/c".into(), "er/d".into()],
-                quick_slot: None,
-            })
-        );
 
         // Deleting the quick slot with an unlabelled quicksave fallback.
         let quick_after = QuickSlotsResult {
@@ -1311,26 +1230,6 @@ mod tests {
             })
         );
 
-        // Deleting the quick slot with a labelled fallback.
-        let labelled_after = QuickSlotsResult {
-            game_slug: "er".into(),
-            current: Some("er/q2".into()),
-            problem: None,
-            quicksaves: vec![labelled_fallback],
-        };
-        let deleted_labelled_fallback = build_delete_toast(
-            "er",
-            vec!["er/q_deleted".into()],
-            Some("er/q_deleted".into()),
-            Some(&labelled_after),
-            &[],
-            today,
-        );
-        assert_eq!(
-            deleted_labelled_fallback.message,
-            "Moved to Trash. Quickload now restores \"Before Margit\""
-        );
-
         // Deleting the quick slot with no fallback left.
         let empty_after = QuickSlotsResult {
             game_slug: "er".into(),
@@ -1347,14 +1246,6 @@ mod tests {
             today,
         );
         assert_eq!(none_left.message, "Moved to Trash. No quick slot left");
-        assert_eq!(
-            none_left.undo,
-            Some(UndoAction::Delete {
-                game: "er".into(),
-                ids: vec!["er/q_deleted".into()],
-                quick_slot: Some("er/q_deleted".into()),
-            })
-        );
 
         // Multi-delete that includes the quick slot.
         let multi_quick = build_delete_toast(

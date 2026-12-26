@@ -7,6 +7,7 @@ use super::{
     checkpoint_card::marker_for_game,
     format::{kind_title, when},
     snapshot_menu::{Item, MenuContext, MenuTarget, State, item_action, snapshot_menu, state},
+    snapshot_table::{QUICK_SLOT_TOOLTIP, size_label},
     snapshots::SnapshotAction,
 };
 use crate::{
@@ -97,8 +98,7 @@ impl SaveUiApp {
     fn selected_summary(&self) -> Option<SnapshotSummary> {
         let id = self.selected_snapshot.as_deref()?;
         self.snapshots
-            .iter()
-            .find(|snapshot| snapshot.id == id)
+            .by_id(id)
             .or_else(|| {
                 self.details
                     .as_ref()
@@ -209,10 +209,7 @@ impl SaveUiApp {
         {
             self.jobs.spawn(job);
         }
-        let quick_slot = self
-            .quick
-            .as_ref()
-            .is_some_and(|quick| quick.current.as_deref() == Some(summary.id.as_str()));
+        let quick_slot = self.is_quick_slot(&summary.id);
         let writing = self.jobs.writing() || self.deps.hub.state.lock().unwrap().busy;
         let folders = self
             .folders
@@ -240,7 +237,7 @@ impl SaveUiApp {
                 let (rect, _) =
                     ui.allocate_exact_size(egui::Vec2::splat(14.0), egui::Sense::hover());
                 icons::paint_toned(ui, rect, marker_for_game(&game.slug), Tone::Accent);
-                ui.label("Quick slot: Quickload restores this");
+                ui.label(QUICK_SLOT_TOOLTIP);
             });
         }
         ui.add_space(4.0);
@@ -261,10 +258,8 @@ impl SaveUiApp {
                     let set = state(&target, Item::SetLocation);
                     let response =
                         ui.add_enabled(set == State::Enabled, egui::Button::new("Set…").small());
-                    if response.clicked()
-                        && let Some(action) = item_action(&target, Item::SetLocation)
-                    {
-                        actions.push(action);
+                    if response.clicked() {
+                        actions.extend(item_action(&target, Item::SetLocation));
                     }
                     explain(response, &set, "Set location (L)");
                 });
@@ -274,12 +269,7 @@ impl SaveUiApp {
                     ui.label(summary.attempts.to_string());
                     ui.end_row();
                 }
-                let account = details
-                    .as_ref()
-                    .and_then(|details| details.metadata.as_ref())
-                    .and_then(|metadata| metadata.steam_id64.clone())
-                    .or_else(|| summary.steam_id64.clone());
-                if let Some(account) = account {
+                if let Some(account) = &summary.steam_id64 {
                     ui.label(RichText::new("Steam account").color(colors.dim));
                     ui.label(account);
                     ui.end_row();
@@ -308,9 +298,9 @@ impl SaveUiApp {
                     for file in &metadata.files {
                         ui.label(
                             RichText::new(format!(
-                                "{}  ({} KB)",
+                                "{}  ({})",
                                 file.path,
-                                file.size.div_ceil(1024)
+                                size_label(Some(file.size))
                             ))
                             .color(colors.dim),
                         );
@@ -324,16 +314,10 @@ impl SaveUiApp {
             let pending = self.quick_change.pending(&game.slug) == Some(summary.id.as_str());
             let response = ui.add_enabled(
                 quick == State::Enabled && !pending,
-                egui::Button::new(if quick == State::Current {
-                    "Quick slot"
-                } else {
-                    "Make quick slot"
-                }),
+                egui::Button::new(Item::MakeQuickSlot.label(&quick)),
             );
             if response.clicked() {
-                actions.push(SnapshotAction::MakeQuickSlot {
-                    id: summary.id.clone(),
-                });
+                actions.extend(item_action(&target, Item::MakeQuickSlot));
             }
             explain(response, &quick, "Quickload will restore this snapshot");
             if pending {
@@ -341,11 +325,12 @@ impl SaveUiApp {
             }
 
             let restore = state(&target, Item::Restore);
-            let response = ui.add_enabled(restore == State::Enabled, egui::Button::new("Restore…"));
+            let response = ui.add_enabled(
+                restore == State::Enabled,
+                egui::Button::new(Item::Restore.label(&restore)),
+            );
             if response.clicked() {
-                actions.push(SnapshotAction::OpenRestore {
-                    id: summary.id.clone(),
-                });
+                actions.extend(item_action(&target, Item::Restore));
             }
             explain(response, &restore, "Put this snapshot back over your save");
 
@@ -387,10 +372,7 @@ impl SaveUiApp {
             })
             .inner;
         let response = edit.response.response.clone();
-        let response = match &rename {
-            State::Disabled(reason) => response.on_disabled_hover_text(*reason),
-            _ => response.on_hover_text("Click to rename"),
-        };
+        explain(response.clone(), &rename, "Click to rename");
         // Rename from the snapshot menu: the label, selected.
         if std::mem::take(&mut self.focus_label) && rename == State::Enabled {
             response.request_focus();
@@ -455,7 +437,7 @@ fn explain(response: egui::Response, state: &State, what: &str) {
             response.on_disabled_hover_text(*reason);
         }
         State::Current => {
-            response.on_disabled_hover_text(super::snapshot_table::QUICK_SLOT_TOOLTIP);
+            response.on_disabled_hover_text(QUICK_SLOT_TOOLTIP);
         }
         State::Enabled => {
             response.on_hover_text(what);

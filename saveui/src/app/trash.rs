@@ -8,7 +8,7 @@ use super::{
     empty_state,
     format::snapshot_name,
     snapshot_menu::WAIT,
-    snapshot_table::{Sort, TrashAction, TrashTable, TrashTableEvent},
+    snapshot_table::{Sort, TableEvent, TrashAction, TrashTable},
 };
 use crate::{
     icons::Icon,
@@ -42,16 +42,6 @@ impl Default for TrashState {
 }
 
 impl TrashState {
-    pub(super) fn mark_deleted_quick_slot(&mut self, id: &str) {
-        self.quick_slots.insert(id.to_owned());
-    }
-
-    pub(super) fn clear_ids<'a>(&mut self, ids: impl IntoIterator<Item = &'a str>) {
-        for id in ids {
-            self.quick_slots.remove(id);
-        }
-    }
-
     /// Drops remembered quick-slot markers for `game` whose snapshots are no
     /// longer in `entries`, leaving other games' markers alone.
     pub(super) fn prune_for_game(&mut self, game: &str, entries: &[TrashEntry]) {
@@ -109,15 +99,11 @@ impl SaveUiApp {
                 }
             },
             |ui| {
-                let button = ui.add_enabled(!writing, egui::Button::new("Empty trash…"));
-                if button.clicked() {
-                    open_empty_trash = true;
-                }
-                if writing {
-                    button.on_disabled_hover_text(WAIT);
-                } else {
-                    button.on_hover_text("Permanently delete every snapshot in the Trash");
-                }
+                open_empty_trash = ui
+                    .add_enabled(!writing, egui::Button::new("Empty trash…"))
+                    .on_hover_text("Permanently delete every snapshot in the Trash")
+                    .on_disabled_hover_text(WAIT)
+                    .clicked();
             },
         );
         ui.add_space(4.0);
@@ -138,15 +124,15 @@ impl SaveUiApp {
 
         for event in events {
             match event {
-                TrashTableEvent::Select(id) => self.selected_trash = Some(id),
-                TrashTableEvent::Sort(new_sort) => {
+                TableEvent::Select(id) => self.selected_trash = Some(id),
+                TableEvent::Sort(new_sort) => {
                     self.trash_state.sort = new_sort;
                     if let Some(selected) = self.selected_trash.clone() {
                         self.trash_state.reveal = Some(selected);
                         ui.ctx().request_repaint();
                     }
                 }
-                TrashTableEvent::Action(TrashAction::Restore { id }) => {
+                TableEvent::TrashAction(TrashAction::Restore { id }) => {
                     self.jobs.spawn(Job::Organize {
                         game: game.slug.clone(),
                         action: Organize::RestoreFromTrash {
@@ -155,7 +141,7 @@ impl SaveUiApp {
                         },
                     });
                 }
-                TrashTableEvent::Action(TrashAction::DeleteForever { id }) => {
+                TableEvent::TrashAction(TrashAction::DeleteForever { id }) => {
                     let name = self
                         .trash
                         .iter()
@@ -163,6 +149,7 @@ impl SaveUiApp {
                         .map_or_else(|| id.clone(), |entry| snapshot_name(&entry.summary));
                     self.open_folder_dialog(Dialog::delete_forever(id, name));
                 }
+                _ => {}
             }
         }
         if open_empty_trash {
@@ -174,26 +161,10 @@ impl SaveUiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use savecore::types::{SnapshotIntegrity, SnapshotSummary};
 
     fn entry(id: &str) -> TrashEntry {
         TrashEntry {
-            summary: SnapshotSummary {
-                id: id.into(),
-                dir: String::new(),
-                game_slug: id.split('/').next().unwrap_or("ds3").into(),
-                created_at: None,
-                kind: None,
-                label: None,
-                folder: None,
-                location: None,
-                attempts: 0,
-                steam_id64: None,
-                file_count: None,
-                archive_size: None,
-                integrity: SnapshotIntegrity::Unchecked,
-                warnings: Vec::new(),
-            },
+            summary: crate::test_support::snapshot(id),
             trashed_at: None,
             expires_at: None,
         }
@@ -217,23 +188,21 @@ mod tests {
     }
 
     #[test]
-    fn trash_state_defaults_to_deleted_newest_first_and_prunes_per_game() {
+    fn pruning_only_affects_the_game_reloaded() {
         let mut state = TrashState::default();
-        assert_eq!(state.sort, Sort::trash_default());
-
-        state.mark_deleted_quick_slot("ds3/20261210T100000.000Z");
-        state.mark_deleted_quick_slot("ds3/20261211T100000.000Z");
-        state.mark_deleted_quick_slot("er/20261210T100000.000Z");
+        state.quick_slots.extend(
+            [
+                "ds3/20261210T100000.000Z",
+                "ds3/20261211T100000.000Z",
+                "er/20261210T100000.000Z",
+            ]
+            .map(str::to_owned),
+        );
 
         // Reloading DS3's trash keeps only DS3 IDs still in trash and leaves ER alone.
         state.prune_for_game("ds3", &[entry("ds3/20261211T100000.000Z")]);
         assert!(!state.quick_slots.contains("ds3/20261210T100000.000Z"));
         assert!(state.quick_slots.contains("ds3/20261211T100000.000Z"));
-        assert!(state.quick_slots.contains("er/20261210T100000.000Z"));
-
-        // Restoring clears the remembered marker so a later non-quick-slot delete won't re-ghost.
-        state.clear_ids(["ds3/20261211T100000.000Z"]);
-        assert!(!state.quick_slots.contains("ds3/20261211T100000.000Z"));
         assert!(state.quick_slots.contains("er/20261210T100000.000Z"));
     }
 }

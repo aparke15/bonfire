@@ -86,7 +86,7 @@ impl RestoreDialog {
         true
     }
 
-    /// `busy`: some job is running, so Restore waits, as it always has.
+    /// `busy`: some job is running, so Restore waits.
     fn show(&mut self, ctx: &egui::Context, busy: bool) -> Option<RestoreResponse> {
         let colors = theme::tokens(ctx);
         let modal = egui::Modal::new(egui::Id::unique("restore_dialog")).show(ctx, |ui| {
@@ -237,8 +237,7 @@ impl SaveUiApp {
         self.select_snapshot(Some(id.clone()));
         let name = self
             .snapshots
-            .iter()
-            .find(|snapshot| snapshot.id == id)
+            .by_id(&id)
             .map_or_else(|| id.clone(), snapshot_name);
         let key = PlanKey {
             game: game.to_owned(),
@@ -340,7 +339,7 @@ impl SaveUiApp {
             Err(error) => {
                 let error = format!("restore failed: {error}");
                 if mine && let Some(dialog) = &mut self.restore {
-                    // As before, the plan is gone: it may no longer hold.
+                    // The plan may no longer hold: reopen to plan again.
                     dialog.restoring = false;
                     dialog.plan = None;
                     dialog.confirmed = false;
@@ -355,6 +354,7 @@ impl SaveUiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{self, press};
     use savecore::types::{RestoreAction, RestoreFile, SnapshotIntegrity, SnapshotSummary};
 
     const ID: &str = "ds3/20000101T000000.000Z";
@@ -376,20 +376,8 @@ mod tests {
         RestorePlanResult {
             target_game_slug: "ds3".into(),
             snapshot: SnapshotSummary {
-                id: ID.into(),
-                dir: String::new(),
-                game_slug: "ds3".into(),
-                created_at: None,
-                kind: None,
-                label: None,
-                folder: None,
-                steam_id64: None,
-                file_count: None,
-                archive_size: None,
                 integrity: SnapshotIntegrity::Verified,
-                warnings: Vec::new(),
-                attempts: 0,
-                location: None,
+                ..crate::test_support::snapshot(ID)
             },
             restore_destination_path: Some("/saves".into()),
             target_exists: true,
@@ -412,30 +400,11 @@ mod tests {
         dialog: &mut RestoreDialog,
         events: Vec<egui::Event>,
     ) -> Option<RestoreResponse> {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(800.0, 600.0),
-            )),
-            events,
-            ..Default::default()
-        };
         let mut response = None;
-        let mut output = ctx.run_ui(input, |ui| {
+        test_support::frame(ctx, egui::vec2(800.0, 600.0), events, |ui| {
             response = dialog.show(ui.ctx(), false).or(response.take())
         });
-        output.textures_delta.clear();
         response
-    }
-
-    fn key_press(key: egui::Key) -> egui::Event {
-        egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }
     }
 
     #[test]
@@ -469,13 +438,13 @@ mod tests {
                 frame(
                     &ctx,
                     &mut dialog,
-                    vec![key_press(egui::Key::Tab), key_press(egui::Key::Enter)]
+                    vec![press(egui::Key::Tab), press(egui::Key::Enter)]
                 ),
                 None
             );
         }
         assert_eq!(
-            frame(&ctx, &mut dialog, vec![key_press(egui::Key::Escape)]),
+            frame(&ctx, &mut dialog, vec![press(egui::Key::Escape)]),
             Some(RestoreResponse::Close)
         );
     }
@@ -488,7 +457,7 @@ mod tests {
         dialog.restoring = true;
         frame(&ctx, &mut dialog, vec![]);
         assert_eq!(
-            frame(&ctx, &mut dialog, vec![key_press(egui::Key::Escape)]),
+            frame(&ctx, &mut dialog, vec![press(egui::Key::Escape)]),
             None
         );
     }

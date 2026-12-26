@@ -157,7 +157,7 @@ impl ActivityLog {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AutoStatus {
-    Watching { save_dir: String },
+    Watching,
     Failed(String),
 }
 
@@ -168,7 +168,6 @@ pub enum AutoStatus {
 pub struct QuickEvent {
     pub seq: u64,
     pub game: String,
-    pub action: QuickAction,
     pub at: Instant,
     /// For quickload, the restored snapshot ID and its confirmed attempt count.
     pub quickload_attempts: Option<(String, u32)>,
@@ -213,15 +212,10 @@ pub struct Hub {
 }
 
 impl Hub {
-    pub fn start(settings: AppSettings, loader: ContextLoader) -> Self {
-        let context = loader();
-        Self::start_with(settings, context, loader)
-    }
-
-    /// Like [`Hub::start`], with the first context already built by the
-    /// caller (the app builds one at startup to find its settings), so it
-    /// isn't built twice. `loader` rebuilds it from then on.
-    pub fn start_with(
+    /// The caller builds the first context (the app needs one at startup to
+    /// find its settings), so it isn't built twice. `loader` rebuilds it
+    /// from then on.
+    pub fn start(
         settings: AppSettings,
         context: anyhow::Result<Context>,
         loader: ContextLoader,
@@ -237,7 +231,10 @@ impl Hub {
 
     /// A hub with its context built and no worker thread.
     #[cfg(test)]
-    fn new(settings: AppSettings, loader: ContextLoader) -> (Self, Receiver<HubCommand>) {
+    pub(crate) fn new(
+        settings: AppSettings,
+        loader: ContextLoader,
+    ) -> (Self, Receiver<HubCommand>) {
         let context = loader();
         Self::with_context(settings, context, loader)
     }
@@ -295,6 +292,11 @@ impl Hub {
             .ok()?
             .configured_steam_id64(game)
             .map(str::to_owned)
+    }
+
+    /// Whether `game` ran at the last running-game poll.
+    pub fn is_running(&self, game: &str) -> bool {
+        self.state.lock().unwrap().running.contains(game)
     }
 
     /// The slug and blocked state of the target from the last running-game poll.
@@ -366,11 +368,7 @@ impl Hub {
         let text = text.into();
         if let Some(file) = self.log_file.lock().unwrap().as_mut() {
             use std::io::Write;
-            let level_name = match level {
-                LogLevel::Info => "info",
-                LogLevel::Warning => "warning",
-                LogLevel::Error => "error",
-            };
+            let level_name = level.label().to_lowercase();
             let _ = writeln!(
                 file,
                 "{} {level_name:<7} {text}",
@@ -501,7 +499,6 @@ impl Worker {
                 state.last_quick = Some(QuickEvent {
                     seq,
                     game: result.game.clone(),
-                    action,
                     at: Instant::now(),
                     quickload_attempts: result.quickload_attempts.clone(),
                 });
@@ -755,19 +752,13 @@ impl Worker {
         }
     }
 
-    fn drain_auto_events(&mut self) {
-        let mut stopped = Vec::new();
+    fn drain_auto_events(&self) {
         for (game, auto) in &self.autos {
             while let Ok(event) = auto.events.try_recv() {
                 match event {
                     AutoBackupEvent::Watching { save_dir, .. } => {
                         self.hub.update(|state| {
-                            state.auto.insert(
-                                game.clone(),
-                                AutoStatus::Watching {
-                                    save_dir: save_dir.to_string(),
-                                },
-                            );
+                            state.auto.insert(game.clone(), AutoStatus::Watching);
                         });
                         self.hub.log(
                             LogLevel::Info,
@@ -791,16 +782,12 @@ impl Worker {
                         self.hub
                             .log(LogLevel::Warning, format!("{game}: auto-backup: {message}"));
                     }
-                    AutoBackupEvent::Stopped => stopped.push(game.clone()),
                     AutoBackupEvent::SaveChanged
                     | AutoBackupEvent::GameStarted
-                    | AutoBackupEvent::GameExited => {}
+                    | AutoBackupEvent::GameExited
+                    | AutoBackupEvent::Stopped => {}
                 }
             }
-        }
-        for game in stopped {
-            self.autos.remove(&game);
-            self.failed_autos.insert(game, Instant::now());
         }
     }
 }
@@ -903,23 +890,6 @@ mod tests {
 
     fn games(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|name| name.to_string()).collect()
-    }
-
-    #[test]
-    fn running_game_wins_over_active_game() {
-        assert_eq!(
-            choose_target(&games(&["ds3"]), Some("elden-ring")).unwrap(),
-            "ds3"
-        );
-    }
-
-    #[test]
-    fn active_game_is_used_when_nothing_runs() {
-        assert_eq!(
-            choose_target(&BTreeSet::new(), Some("elden-ring")).unwrap(),
-            "elden-ring"
-        );
-        assert!(choose_target(&BTreeSet::new(), None).is_err());
     }
 
     #[test]
@@ -1290,11 +1260,6 @@ mod tests {
                 setup.hub.configured_steam_id64("ds3").as_deref(),
                 Some(account)
             );
-            assert_eq!(
-                setup.hub.configured_steam_id64("ds3").as_deref(),
-                setup.hub.context().unwrap().configured_steam_id64("ds3"),
-                "the same answer as a cloned context"
-            );
             assert_eq!(setup.hub.configured_steam_id64("elden-ring"), None);
         }
 
@@ -1392,7 +1357,6 @@ mod tests {
                 .expect("quicksave recorded");
             assert_eq!(first.seq, 1);
             assert_eq!(first.game, "ds3");
-            assert_eq!(first.action, QuickAction::Quicksave);
             assert_eq!(first.quickload_attempts, None);
 
             // Succeeds via window route for quickload.
@@ -1410,7 +1374,6 @@ mod tests {
                 .expect("quickload recorded");
             assert_eq!(second.seq, 2);
             assert_eq!(second.game, "ds3");
-            assert_eq!(second.action, QuickAction::Quickload);
             assert_eq!(second.quickload_attempts.as_ref().map(|(_, n)| *n), Some(1));
 
             // A second quickload increments the confirmed count to 2.

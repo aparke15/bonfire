@@ -1,6 +1,8 @@
 //! The game and folder navigator.
 
-use super::{FolderView, GameTab, SaveUiApp, View, dialogs::Dialog, settings::CloseTarget};
+use super::{
+    FolderView, GameTab, SaveUiApp, View, dialogs::Dialog, format::counted, settings::CloseTarget,
+};
 use crate::{
     hub::{AutoStatus, KEYS_HIDDEN_HELP},
     icons::{self, Icon, IconButton, Tone},
@@ -8,7 +10,7 @@ use crate::{
     theme,
 };
 use eframe::egui::{self, AtomExt as _, RichText};
-use savecore::types::{ListFoldersResult, LocationInfo};
+use savecore::types::ListFoldersResult;
 
 impl SaveUiApp {
     pub(super) fn navigator(&mut self, ui: &mut egui::Ui) {
@@ -77,7 +79,7 @@ impl SaveUiApp {
             let is_running = running.contains(&game.slug);
             let is_hotkey_target = settings.active_game.as_deref() == Some(&game.slug);
             let auto_status = auto.get(&game.slug);
-            let is_watching = matches!(auto_status, Some(AutoStatus::Watching { .. }));
+            let is_watching = matches!(auto_status, Some(AutoStatus::Watching));
             let keys_blocked = settings.hotkeys_enabled && keys_hidden.contains(&game.slug);
             let mut problems = Vec::new();
             if keys_blocked {
@@ -177,15 +179,9 @@ impl SaveUiApp {
                 }
             });
         });
-        let mut rows = folder_rows(
-            self.folders.as_ref(),
-            self.snapshots.len(),
-            self.trash.len(),
-        );
-        // Trash comes last, after the locations.
-        let trash = rows.pop();
+        let rows = folder_rows(self.folders.as_ref(), self.snapshots.len());
         // Summarized once for each change of the snapshots, not every frame.
-        let locations = location_rows(self.snapshots.locations());
+        let locations = self.snapshots.locations().to_vec();
         egui::ScrollArea::vertical()
             .id_salt(("folder_list", self.selected_game.as_deref()))
             .show(ui, |ui| {
@@ -195,14 +191,16 @@ impl SaveUiApp {
                 if !locations.is_empty() {
                     ui.add_space(4.0);
                     ui.strong("Locations");
-                    for (view, count) in locations {
-                        self.folder_row(ui, view, count);
+                    for location in locations {
+                        self.folder_row(
+                            ui,
+                            FolderView::Location(location.name),
+                            location.snapshot_count,
+                        );
                     }
                     ui.add_space(4.0);
                 }
-                if let Some((view, count)) = trash {
-                    self.folder_row(ui, view, count);
-                }
+                self.folder_row(ui, FolderView::Trash, self.trash.len());
             });
     }
 
@@ -245,9 +243,9 @@ impl SaveUiApp {
                 response.context_menu(|ui| self.folder_menu(ui, name));
             }
             FolderView::Location(name) => {
-                let unit = if count == 1 { "snapshot" } else { "snapshots" };
+                let count = counted(count, "snapshot");
                 let response = response
-                    .accessible_name(format!("Location {name}, {count} {unit}"))
+                    .accessible_name(format!("Location {name}, {count}"))
                     .on_hover_text(name);
                 response.context_menu(|ui| {
                     if ui.button("Rename…").clicked() {
@@ -265,9 +263,7 @@ impl SaveUiApp {
 
     pub(super) fn select_folder_view(&mut self, view: FolderView) {
         self.tab = GameTab::Snapshots;
-        if self.folder_view != view {
-            self.folder_view = view;
-        }
+        self.folder_view = view;
     }
 
     fn folder_menu(&mut self, ui: &mut egui::Ui, name: &str) {
@@ -282,25 +278,7 @@ impl SaveUiApp {
     }
 }
 
-/// The navigator's Locations section: each location in use with its count,
-/// in the core's order (first used first).
-fn location_rows(locations: &[LocationInfo]) -> Vec<(FolderView, usize)> {
-    locations
-        .iter()
-        .map(|location| {
-            (
-                FolderView::Location(location.name.clone()),
-                location.snapshot_count,
-            )
-        })
-        .collect()
-}
-
-fn folder_rows(
-    folders: Option<&ListFoldersResult>,
-    all: usize,
-    trash: usize,
-) -> Vec<(FolderView, usize)> {
+fn folder_rows(folders: Option<&ListFoldersResult>, all: usize) -> Vec<(FolderView, usize)> {
     let mut rows = vec![
         (FolderView::All, all),
         (
@@ -316,7 +294,6 @@ fn folder_rows(
             )
         }));
     }
-    rows.push((FolderView::Trash, trash));
     rows
 }
 
@@ -342,35 +319,12 @@ mod tests {
             unfiled_count: 5,
         };
         assert_eq!(
-            folder_rows(Some(&folders), 7, 3),
+            folder_rows(Some(&folders), 7),
             [
                 (FolderView::All, 7),
                 (FolderView::Unfiled, 5),
                 (FolderView::Folder("Trash".into()), 2),
                 (FolderView::Folder("Bosses".into()), 0),
-                (FolderView::Trash, 3),
-            ]
-        );
-    }
-
-    #[test]
-    fn location_rows_name_each_location_in_use_with_its_count() {
-        assert!(location_rows(&[]).is_empty(), "hidden when none is in use");
-        let rows = location_rows(&[
-            LocationInfo {
-                name: "Stormhill".into(),
-                snapshot_count: 5,
-            },
-            LocationInfo {
-                name: "Altus Plateau".into(),
-                snapshot_count: 2,
-            },
-        ]);
-        assert_eq!(
-            rows,
-            [
-                (FolderView::Location("Stormhill".into()), 5),
-                (FolderView::Location("Altus Plateau".into()), 2),
             ]
         );
     }
@@ -378,12 +332,8 @@ mod tests {
     #[test]
     fn built_in_views_are_visible_before_folders_load() {
         assert_eq!(
-            folder_rows(None, 0, 0),
-            [
-                (FolderView::All, 0),
-                (FolderView::Unfiled, 0),
-                (FolderView::Trash, 0),
-            ]
+            folder_rows(None, 0),
+            [(FolderView::All, 0), (FolderView::Unfiled, 0)]
         );
     }
 }

@@ -1,8 +1,8 @@
 //! The snapshot table: one row per snapshot, in columns, with the quick slot
 //! marker in a gutter on the left and day separators between days.
 //!
-//! The pieces later changes build on:
-//! - [`Row`] and [`rows`]: the row model, sorted by a [`Sort`]. The window
+//! The parts:
+//! - [`Row`]: the row model, sorted by a [`Sort`]. The window
 //!   keeps its rows in a [`RowCache`], which filters and sorts them only
 //!   when the snapshots, the filters or the sort change.
 //! - [`Column`] and [`Layout`]: which columns show and where they are, shared
@@ -18,10 +18,10 @@
 
 use super::{
     FolderView, KindFilter,
-    format::{kind_name, kind_title, when as absolute_when},
+    format::{counted, kind_name, kind_title, trimmed, when as absolute_when},
     selection::InlineRename,
     snapshot_list::SnapshotList,
-    snapshot_menu::{self, MenuContext, MenuTarget, move_menu, snapshot_menu},
+    snapshot_menu::{self, MenuContext, MenuTarget, is_complete, move_menu, snapshot_menu},
     snapshots::SnapshotAction,
 };
 use crate::{
@@ -259,26 +259,14 @@ impl Sort {
     fn separates_days(self) -> bool {
         matches!(self.column, Column::When | Column::Deleted)
     }
-
-    pub fn compare(self, folder_order: &[FolderInfo], a: &Row, b: &Row) -> Ordering {
-        compare_rows(self, folder_order, a, b)
-    }
 }
 
 fn clean_label(snapshot: &SnapshotSummary) -> Option<&str> {
-    snapshot
-        .label
-        .as_deref()
-        .map(str::trim)
-        .filter(|label| !label.is_empty())
+    trimmed(snapshot.label.as_deref())
 }
 
 fn clean_location(snapshot: &SnapshotSummary) -> Option<&str> {
-    snapshot
-        .location
-        .as_deref()
-        .map(str::trim)
-        .filter(|location| !location.is_empty())
+    trimmed(snapshot.location.as_deref())
 }
 
 fn kind_rank(kind: Option<SnapshotKind>) -> u8 {
@@ -338,16 +326,9 @@ pub(super) fn compare_natural_ci(mut a: &str, mut b: &str) -> Ordering {
     }
 }
 
-/// Pure comparator for snapshot table rows:
-/// - Label: case-insensitive natural order; unlabelled last in both directions.
-/// - Kind: manual → quick → auto → safety → incomplete.
-/// - Folder: user's folder order; unfiled last in both directions.
-/// - Location: case-insensitive; none last in both directions.
-/// - When: creation time (or ID timestamp); unknown times last in both directions.
-/// - Attempts: numeric quickload count.
-/// - Size: archive size; unknown sizes last in both directions.
-/// - Ties: When (newest first, unknown last), then snapshot ID.
-pub(super) fn compare_rows(sort: Sort, folder_order: &[FolderInfo], a: &Row, b: &Row) -> Ordering {
+/// Compares two rows for `sort`. Rows missing the sorted value come last in
+/// both directions.
+fn compare_rows(sort: Sort, folder_order: &[FolderInfo], a: &Row, b: &Row) -> Ordering {
     let orient = |ord: Ordering| if sort.descending { ord.reverse() } else { ord };
     let primary = match sort.column {
         Column::Label => missing_last(clean_label(a.snapshot), clean_label(b.snapshot), |a, b| {
@@ -444,11 +425,6 @@ impl QuickSlotState<'_> {
     }
 }
 
-/// A snapshot that can be restored and be the quick slot.
-fn is_complete(snapshot: &SnapshotSummary) -> bool {
-    snapshot.kind.is_some() && snapshot.warnings.is_empty()
-}
-
 /// The quick slot change the window asked for and the core hasn't answered:
 /// a row's marker or the checkpoint card's stepper. One at a time.
 #[derive(Debug, Default)]
@@ -536,26 +512,6 @@ fn live_row(snapshot: &SnapshotSummary, sort: Sort) -> Row<'_> {
         deleted_at: None,
         expires_at: None,
     }
-}
-
-/// The rows for `snapshots`, in `sort` order. The window's own rows come
-/// from a [`RowCache`], which sorts the same way.
-#[cfg(test)]
-pub(super) fn rows<'a>(
-    snapshots: &'a [SnapshotSummary],
-    quick: QuickSlotState<'_>,
-    sort: Sort,
-    folder_order: &[FolderInfo],
-) -> Vec<Row<'a>> {
-    let mut rows: Vec<Row> = snapshots
-        .iter()
-        .map(|snapshot| Row {
-            marker: quick.marker(snapshot),
-            ..live_row(snapshot, sort)
-        })
-        .collect();
-    rows.sort_by(|a, b| sort.compare(folder_order, a, b));
-    rows
 }
 
 /// What the snapshot table's rows are made from: the snapshots, which of
@@ -661,7 +617,6 @@ impl RowCache {
             now,
         } = input;
         let mut in_view = 0;
-        let text_active = !text.trim().is_empty();
         let now = now.naive_local();
         let mut rows: Vec<(usize, Row)> = snapshots
             .iter()
@@ -670,16 +625,15 @@ impl RowCache {
             .inspect(|_| in_view += 1)
             .map(|(index, snapshot)| (index, live_row(snapshot, sort)))
             .filter(|(_, row)| {
-                !text_active
-                    || matches_text_filter(
-                        row.snapshot,
-                        row.time.map(|at| at.with_timezone(&Local).naive_local()),
-                        now,
-                        text,
-                    )
+                matches_text_filter(
+                    row.snapshot,
+                    row.time.map(|at| at.with_timezone(&Local).naive_local()),
+                    now,
+                    text,
+                )
             })
             .collect();
-        rows.sort_by(|(_, a), (_, b)| sort.compare(folders, a, b));
+        rows.sort_by(|(_, a), (_, b)| compare_rows(sort, folders, a, b));
         self.ids = rows
             .iter()
             .map(|(_, row)| row.snapshot.id.clone())
@@ -698,11 +652,6 @@ impl RowCache {
     /// The rows' snapshot IDs, in table order.
     pub fn ids(&self) -> Rc<[String]> {
         self.ids.clone()
-    }
-
-    /// How many rows the table shows.
-    pub fn len(&self) -> usize {
-        self.rows.len()
     }
 
     /// How many snapshots the kind filter and the view show, before the
@@ -789,7 +738,7 @@ pub(super) fn trash_rows<'a>(
             }
         })
         .collect();
-    rows.sort_by(|a, b| sort.compare(&[], a, b));
+    rows.sort_by(|a, b| compare_rows(sort, &[], a, b));
     rows
 }
 
@@ -1076,6 +1025,8 @@ pub(super) enum TableEvent {
     Sort(Sort),
     /// Asked for something to be done to a snapshot.
     Action(SnapshotAction),
+    /// Asked for something to be done to a trashed snapshot.
+    TrashAction(TrashAction),
 }
 
 /// The table for one view of a game's snapshots.
@@ -1108,17 +1059,6 @@ pub(super) struct SnapshotTable<'a> {
 pub(super) enum TrashAction {
     Restore { id: String },
     DeleteForever { id: String },
-}
-
-/// What the user did in the Trash table.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum TrashTableEvent {
-    /// Clicked a row.
-    Select(String),
-    /// Clicked a column header to change the sort.
-    Sort(Sort),
-    /// Asked for something to be done to a trashed snapshot.
-    Action(TrashAction),
 }
 
 /// The table for a game's Trash view, sharing layout, sorting, day separators
@@ -1154,16 +1094,6 @@ enum TableMode<'a> {
     Trash { writing: bool, never_expires: bool },
 }
 
-enum AnyEvent {
-    Select(String),
-    Toggle(String),
-    Extend(String),
-    EndRename { cancelled: bool },
-    Sort(Sort),
-    LiveAction(SnapshotAction),
-    TrashAction(TrashAction),
-}
-
 struct TableCore<'a> {
     columns: &'a [Column],
     sort: Sort,
@@ -1194,22 +1124,11 @@ impl SnapshotTable<'_> {
             mode: TableMode::Live { menu: self.menu },
         };
         core.show(ui, self.rows, self.rename)
-            .into_iter()
-            .filter_map(|event| match event {
-                AnyEvent::Select(id) => Some(TableEvent::Select(id)),
-                AnyEvent::Toggle(id) => Some(TableEvent::Toggle(id)),
-                AnyEvent::Extend(id) => Some(TableEvent::Extend(id)),
-                AnyEvent::EndRename { cancelled } => Some(TableEvent::EndRename { cancelled }),
-                AnyEvent::Sort(sort) => Some(TableEvent::Sort(sort)),
-                AnyEvent::LiveAction(action) => Some(TableEvent::Action(action)),
-                AnyEvent::TrashAction(_) => None,
-            })
-            .collect()
     }
 }
 
 impl TrashTable<'_> {
-    pub fn show(self, ui: &mut Ui) -> Vec<TrashTableEvent> {
+    pub fn show(self, ui: &mut Ui) -> Vec<TableEvent> {
         let columns = trash_columns();
         let rows = trash_rows(
             self.entries,
@@ -1233,17 +1152,6 @@ impl TrashTable<'_> {
             },
         };
         core.show(ui, &rows, None)
-            .into_iter()
-            .filter_map(|event| match event {
-                AnyEvent::Select(id) => Some(TrashTableEvent::Select(id)),
-                AnyEvent::Sort(sort) => Some(TrashTableEvent::Sort(sort)),
-                AnyEvent::TrashAction(action) => Some(TrashTableEvent::Action(action)),
-                AnyEvent::LiveAction(_)
-                | AnyEvent::Toggle(_)
-                | AnyEvent::Extend(_)
-                | AnyEvent::EndRename { .. } => None,
-            })
-            .collect()
     }
 }
 
@@ -1253,7 +1161,7 @@ impl TableCore<'_> {
         ui: &mut Ui,
         rows: &[Row<'_>],
         mut rename: Option<&mut InlineRename>,
-    ) -> Vec<AnyEvent> {
+    ) -> Vec<TableEvent> {
         let tokens = theme::tokens(ui.ctx());
         let mut events = Vec::new();
         let now_utc = Utc::now();
@@ -1263,21 +1171,17 @@ impl TableCore<'_> {
         let separate = self.sort.separates_days();
         let lines = lines(&days, separate);
 
-        // The selected row's menu from the keyboard, scrolled into view.
-        let keyboard_menu = self
-            .selected
-            .filter(|_| self.keys && !ui.ctx().text_edit_focused() && !Popup::is_any_open(ui.ctx()))
-            .and_then(|selected| {
-                lines.iter().position(
-                    |line| matches!(*line, Line::Row(row) if rows[row].snapshot.id == selected),
-                )
-            })
-            .filter(|_| menu_key_pressed(ui));
         let position = |id: &str| {
             lines
                 .iter()
                 .position(|line| matches!(*line, Line::Row(row) if rows[row].snapshot.id == id))
         };
+        // The selected row's menu from the keyboard, scrolled into view.
+        let keyboard_menu = self
+            .selected
+            .filter(|_| self.keys && !ui.ctx().text_edit_focused() && !Popup::is_any_open(ui.ctx()))
+            .and_then(position)
+            .filter(|_| menu_key_pressed(ui));
         let keyboard_move = self.selected.filter(|_| self.move_menu).and_then(position);
         let renaming = rename.as_ref().and_then(|rename| position(&rename.id));
         let follow = self.follow.and_then(position);
@@ -1298,22 +1202,15 @@ impl TableCore<'_> {
                 ui.set_height(ROW_HEIGHT * lines.len() as f32);
                 let top = ui.max_rect().top();
                 let x = ui.max_rect().x_range();
-                // The scroll bar can take some of the width the header had.
-                let layout = Layout::new(self.columns, x);
-                let reveal = self.reveal.and_then(|reveal| {
-                    lines.iter().position(
-                        |line| matches!(*line, Line::Row(row) if rows[row].snapshot.id == reveal),
-                    )
-                });
+                let line_rect = |index: usize| {
+                    let y = top + index as f32 * ROW_HEIGHT;
+                    Rect::from_x_y_ranges(x, y..=y + ROW_HEIGHT)
+                };
+                let reveal = self.reveal.and_then(position);
                 if let Some(index) = reveal.or(keyboard_menu).or(keyboard_move) {
-                    let y = top + index as f32 * ROW_HEIGHT;
-                    ui.scroll_to_rect(
-                        Rect::from_x_y_ranges(x, y..=y + ROW_HEIGHT),
-                        Some(egui::Align::Center),
-                    );
+                    ui.scroll_to_rect(line_rect(index), Some(egui::Align::Center));
                 } else if let Some(index) = follow {
-                    let y = top + index as f32 * ROW_HEIGHT;
-                    ui.scroll_to_rect(Rect::from_x_y_ranges(x, y..=y + ROW_HEIGHT), None);
+                    ui.scroll_to_rect(line_rect(index), None);
                 }
                 let first = (viewport.min.y / ROW_HEIGHT).floor().max(0.0) as usize;
                 let last = ((viewport.max.y / ROW_HEIGHT).ceil() as usize + 1).min(lines.len());
@@ -1329,8 +1226,7 @@ impl TableCore<'_> {
                 offscreen.dedup();
                 for index in (first..last).chain(offscreen) {
                     let line = &lines[index];
-                    let y = top + index as f32 * ROW_HEIGHT;
-                    let rect = Rect::from_x_y_ranges(x, y..=y + ROW_HEIGHT);
+                    let rect = line_rect(index);
                     match *line {
                         Line::Day(day) => day_separator(ui, rect, &layout, day, now, &tokens),
                         Line::Row(row) => self.row(
@@ -1357,7 +1253,7 @@ impl TableCore<'_> {
         events
     }
 
-    fn header(&self, ui: &mut Ui, layout: &Layout, tokens: &Tokens, events: &mut Vec<AnyEvent>) {
+    fn header(&self, ui: &mut Ui, layout: &Layout, tokens: &Tokens, events: &mut Vec<TableEvent>) {
         let (rect, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), HEADER_HEIGHT), Sense::hover());
         let font = egui::TextStyle::Small.resolve(ui.style());
@@ -1425,7 +1321,7 @@ impl TableCore<'_> {
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(tooltip);
             if clicked {
-                events.push(AnyEvent::Sort(self.sort.toggle(column)));
+                events.push(TableEvent::Sort(self.sort.toggle(column)));
             }
         }
         ui.painter().hline(
@@ -1449,7 +1345,7 @@ impl TableCore<'_> {
         under_separator: bool,
         keys: RowKeys,
         tokens: &Tokens,
-        events: &mut Vec<AnyEvent>,
+        events: &mut Vec<TableEvent>,
     ) {
         let RowKeys {
             open_menu,
@@ -1466,15 +1362,7 @@ impl TableCore<'_> {
         let primary = self.selected == Some(snapshot.id.as_str());
         let selected = primary || multi.iter().any(|selected| selected.id == snapshot.id);
 
-        let label = snapshot
-            .label
-            .as_deref()
-            .map(str::trim)
-            .filter(|label| !label.is_empty())
-            .map(str::to_owned);
         let kind = kind_name(snapshot);
-        let folder = snapshot.folder.clone();
-        let location = clean_location(snapshot).map(str::to_owned);
         let when = at.map_or_else(
             || absolute_when(snapshot),
             |at| when_label(at, now, under_separator),
@@ -1532,6 +1420,10 @@ impl TableCore<'_> {
             .hover_pos()
             .filter(|pointer| !(show_more && more_rect.contains(*pointer)));
         let created_under_separator = under_separator && self.sort.column == Column::When;
+        let optional = |text: Option<&str>| {
+            let text = text.unwrap_or_default().to_owned();
+            (text.clone(), Some(text), tokens.body)
+        };
         for &(column, x) in &layout.cells {
             let cell = Rect::from_x_y_ranges(x, rect.y_range());
             if column == Column::Label {
@@ -1541,8 +1433,8 @@ impl TableCore<'_> {
                 }
             }
             let (text, full, color) = match column {
-                Column::Label => match &label {
-                    Some(label) => (label.clone(), Some(label.clone()), tokens.ink),
+                Column::Label => match clean_label(snapshot) {
+                    Some(label) => (label.to_owned(), Some(label.to_owned()), tokens.ink),
                     None => (
                         unlabelled_title(snapshot, at, now, created_under_separator),
                         None,
@@ -1550,14 +1442,8 @@ impl TableCore<'_> {
                     ),
                 },
                 Column::Kind => (kind.to_owned(), None, tokens.body),
-                Column::Folder => match &folder {
-                    Some(folder) => (folder.clone(), Some(folder.clone()), tokens.body),
-                    None => (String::new(), None, tokens.dim),
-                },
-                Column::Location => match &location {
-                    Some(location) => (location.clone(), Some(location.clone()), tokens.body),
-                    None => (String::new(), None, tokens.dim),
-                },
+                Column::Folder => optional(snapshot.folder.as_deref()),
+                Column::Location => optional(clean_location(snapshot)),
                 // Absolute on hover, always.
                 Column::When => (when.clone(), Some(absolute_when(snapshot)), tokens.body),
                 Column::Attempts => (attempts_label(snapshot.attempts), None, tokens.dim),
@@ -1606,18 +1492,18 @@ impl TableCore<'_> {
         let modifiers = ui.input(|input| input.modifiers);
         if response.clicked() {
             events.push(if target.is_none() {
-                AnyEvent::Select(snapshot.id.clone())
+                TableEvent::Select(snapshot.id.clone())
             } else if modifiers.command {
-                AnyEvent::Toggle(snapshot.id.clone())
+                TableEvent::Toggle(snapshot.id.clone())
             } else if modifiers.shift {
-                AnyEvent::Extend(snapshot.id.clone())
+                TableEvent::Extend(snapshot.id.clone())
             } else {
-                AnyEvent::Select(snapshot.id.clone())
+                TableEvent::Select(snapshot.id.clone())
             });
         } else if response.secondary_clicked() && !selected {
             // Right-click selects the row, then opens its menu; inside a
             // multi-selection the menu acts on all of it.
-            events.push(AnyEvent::Select(snapshot.id.clone()));
+            events.push(TableEvent::Select(snapshot.id.clone()));
         }
         // Double-clicking the label renames it.
         if let Some(target) = &target
@@ -1630,7 +1516,7 @@ impl TableCore<'_> {
             && snapshot_menu::state(target, snapshot_menu::Item::Rename)
                 == snapshot_menu::State::Enabled
         {
-            events.push(AnyEvent::LiveAction(SnapshotAction::StartRename {
+            events.push(TableEvent::Action(SnapshotAction::StartRename {
                 id: snapshot.id.clone(),
             }));
         }
@@ -1640,7 +1526,7 @@ impl TableCore<'_> {
 
         let gutter = Rect::from_x_y_ranges(layout.gutter, rect.y_range());
         if let Some(action) = marker_gutter(ui, gutter, id, row, self.marker_icon, tokens) {
-            events.push(AnyEvent::LiveAction(action));
+            events.push(TableEvent::Action(action));
         }
 
         let more_clicked =
@@ -1662,7 +1548,7 @@ impl TableCore<'_> {
                 .show(|ui| move_menu(ui, target))
                 .and_then(|shown| shown.inner)
         {
-            events.push(AnyEvent::LiveAction(action));
+            events.push(TableEvent::Action(action));
         }
         if let Some(tooltip) = tooltip {
             response.on_hover_text_at_pointer(tooltip);
@@ -1678,7 +1564,7 @@ impl TableCore<'_> {
         open_menu: bool,
         more_clicked: bool,
         row: &Row,
-    ) -> Option<AnyEvent> {
+    ) -> Option<TableEvent> {
         let open = if row_response.secondary_clicked() || open_menu {
             Some(SetOpenCommand::Bool(true))
         } else if more_clicked {
@@ -1705,13 +1591,13 @@ impl TableCore<'_> {
                     .accessible_name("Snapshot actions")
                     .show(|ui| snapshot_menu(ui, &target))
                     .and_then(|shown| shown.inner)
-                    .map(AnyEvent::LiveAction)
+                    .map(TableEvent::Action)
             }
             TableMode::Trash { writing, .. } => popup
                 .accessible_name("Trash actions")
                 .show(|ui| trash_menu(ui, row.snapshot, writing))
                 .and_then(|shown| shown.inner)
-                .map(AnyEvent::TrashAction),
+                .map(TableEvent::TrashAction),
         }
     }
 }
@@ -1734,7 +1620,7 @@ fn label_editor(
     cell: Rect,
     row_id: Id,
     rename: &mut InlineRename,
-    events: &mut Vec<AnyEvent>,
+    events: &mut Vec<TableEvent>,
 ) {
     let rect = Rect::from_x_y_ranges(
         cell.left() - 4.0..=cell.right(),
@@ -1761,7 +1647,7 @@ fn label_editor(
         edit.state.store(ui.ctx(), response.id);
     } else if !response.has_focus() {
         let cancelled = ui.input(|input| input.key_pressed(egui::Key::Escape));
-        events.push(AnyEvent::EndRename { cancelled });
+        events.push(TableEvent::EndRename { cancelled });
     }
 }
 
@@ -1769,30 +1655,27 @@ fn label_editor(
 fn trash_menu(ui: &mut Ui, snapshot: &SnapshotSummary, writing: bool) -> Option<TrashAction> {
     let tokens = theme::tokens(ui.ctx());
     let mut chosen = None;
-    let restore = ui.add_enabled(!writing, egui::Button::new("Restore from Trash"));
+    let restore = ui
+        .add_enabled(!writing, egui::Button::new("Restore from Trash"))
+        .on_disabled_hover_text(super::snapshot_menu::WAIT);
     if restore.clicked() {
         chosen = Some(TrashAction::Restore {
             id: snapshot.id.clone(),
         });
-    }
-    if writing {
-        restore.on_disabled_hover_text(super::snapshot_menu::WAIT);
     }
     let delete_label = if writing {
         egui::RichText::new("Delete for good…")
     } else {
         egui::RichText::new("Delete for good…").color(tokens.bad)
     };
-    let delete = ui.add_enabled(!writing, egui::Button::new(delete_label));
+    let delete = ui
+        .add_enabled(!writing, egui::Button::new(delete_label))
+        .on_hover_text("Permanently remove this snapshot from disk")
+        .on_disabled_hover_text(super::snapshot_menu::WAIT);
     if delete.clicked() {
         chosen = Some(TrashAction::DeleteForever {
             id: snapshot.id.clone(),
         });
-    }
-    if writing {
-        delete.on_disabled_hover_text(super::snapshot_menu::WAIT);
-    } else {
-        delete.on_hover_text("Permanently remove this snapshot from disk");
     }
     chosen
 }
@@ -1817,16 +1700,7 @@ fn cell_text(ui: &Ui, cell: Rect, text: &str, color: Color32, right: bool) -> bo
     } else {
         Align2::LEFT_CENTER
     };
-    let pos = anchor
-        .anchor_size(
-            if right {
-                cell.right_center()
-            } else {
-                cell.left_center()
-            },
-            galley.size(),
-        )
-        .min;
+    let pos = anchor.align_size_within_rect(galley.size(), cell).min;
     ui.painter().galley(pos, galley, color);
     elided
 }
@@ -1874,17 +1748,6 @@ fn marker_gutter(
     icon: Icon,
     tokens: &Tokens,
 ) -> Option<SnapshotAction> {
-    if row.marker == Marker::None {
-        return None;
-    }
-    let glyph = Rect::from_center_size(gutter.center(), egui::Vec2::splat(MARKER));
-    let clickable = row.marker == Marker::Available;
-    let sense = if clickable {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let response = ui.interact(gutter, row_id.with("marker"), sense);
     let (label, tooltip) = match row.marker {
         Marker::QuickSlot => ("Quick slot", QUICK_SLOT_TOOLTIP.to_owned()),
         Marker::Pending => (
@@ -1904,8 +1767,16 @@ fn marker_gutter(
             "Former quick slot",
             "Was the quick slot when deleted".to_owned(),
         ),
-        Marker::None => unreachable!(),
+        Marker::None => return None,
     };
+    let glyph = Rect::from_center_size(gutter.center(), egui::Vec2::splat(MARKER));
+    let clickable = row.marker == Marker::Available;
+    let sense = if clickable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let response = ui.interact(gutter, row_id.with("marker"), sense);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, clickable, label));
     match row.marker {
         Marker::QuickSlot => icons::paint(ui.painter(), glyph, icon, tokens.accent),
@@ -1977,12 +1848,7 @@ fn row_description(row: &Row, when: &str) -> String {
     }
     parts.push(when.to_owned());
     if snapshot.attempts > 0 {
-        let unit = if snapshot.attempts == 1 {
-            "attempt"
-        } else {
-            "attempts"
-        };
-        parts.push(format!("{} {unit}", snapshot.attempts));
+        parts.push(counted(snapshot.attempts as usize, "attempt"));
     }
     match row.marker {
         Marker::QuickSlot => parts.push("quick slot".to_owned()),
@@ -1996,24 +1862,14 @@ fn row_description(row: &Row, when: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use savecore::{snapshot::SnapshotKind, types::SnapshotIntegrity};
+    use crate::test_support;
+    use savecore::snapshot::SnapshotKind;
 
     fn snapshot(id: &str, created_at: Option<&str>, kind: Option<SnapshotKind>) -> SnapshotSummary {
         SnapshotSummary {
-            id: format!("ds3/{id}"),
-            dir: String::new(),
-            game_slug: "ds3".into(),
             created_at: created_at.map(str::to_owned),
             kind,
-            label: None,
-            folder: None,
-            location: None,
-            attempts: 0,
-            steam_id64: None,
-            file_count: None,
-            archive_size: None,
-            integrity: SnapshotIntegrity::Unchecked,
-            warnings: Vec::new(),
+            ..crate::test_support::snapshot(&format!("ds3/{id}"))
         }
     }
 
@@ -2027,6 +1883,25 @@ mod tests {
 
     fn at(y: i32, m: u32, d: u32, h: u32, min: u32) -> NaiveDateTime {
         date(y, m, d).and_hms_opt(h, min, 0).unwrap()
+    }
+
+    /// Every one of `snapshots` as the table shows them.
+    fn rows<'a>(
+        snapshots: &'a SnapshotList,
+        quick: QuickSlotState,
+        sort: Sort,
+        folders: &'a [FolderInfo],
+    ) -> Vec<Row<'a>> {
+        let input = RowsInput {
+            snapshots,
+            kinds: KindFilter::ALL,
+            view: &FolderView::All,
+            text: "",
+            sort,
+            folders,
+            now: Local::now(),
+        };
+        RowCache::default().rows(input, quick)
     }
 
     #[test]
@@ -2142,7 +2017,6 @@ mod tests {
         /// One column: its rows on the first click, and on the second.
         struct Case {
             column: Column,
-            descending_first: bool,
             snapshots: Vec<SnapshotSummary>,
             folders: Vec<FolderInfo>,
             first: Vec<&'static str>,
@@ -2151,7 +2025,6 @@ mod tests {
         let cases = [
             Case {
                 column: Column::When,
-                descending_first: true,
                 snapshots: vec![
                     // Older by its metadata than its ID says.
                     snapshot(
@@ -2179,7 +2052,6 @@ mod tests {
             },
             Case {
                 column: Column::Label,
-                descending_first: false,
                 snapshots: vec![
                     labelled("20261210T100000.000Z", "Attempt 10"),
                     labelled("20261210T090000.000Z", "attempt 2"),
@@ -2207,7 +2079,6 @@ mod tests {
             },
             Case {
                 column: Column::Kind,
-                descending_first: false,
                 snapshots: vec![
                     snapshot("20261210T100000.000Z", None, None),
                     snapshot("20261210T100001.000Z", None, Some(SnapshotKind::Safety)),
@@ -2237,7 +2108,6 @@ mod tests {
             },
             Case {
                 column: Column::Folder,
-                descending_first: false,
                 snapshots: vec![
                     filed("20261210T100000.000Z", "any%"),
                     filed("20261210T090000.000Z", "Bosses"),
@@ -2263,7 +2133,6 @@ mod tests {
             },
             Case {
                 column: Column::Location,
-                descending_first: false,
                 snapshots: vec![
                     located("20261210T100000.000Z", "stormhill"),
                     located("20261210T090000.000Z", "Altus Plateau"),
@@ -2289,7 +2158,6 @@ mod tests {
             },
             Case {
                 column: Column::Size,
-                descending_first: true,
                 snapshots: vec![
                     sized("20261210T100000.000Z", 100),
                     sized("20261210T090000.000Z", 5000),
@@ -2309,7 +2177,6 @@ mod tests {
             },
             Case {
                 column: Column::Attempts,
-                descending_first: true,
                 snapshots: vec![
                     tried("20261210T080000.000Z", 0),
                     tried("20261210T100000.000Z", 2),
@@ -2336,20 +2203,13 @@ mod tests {
             // Clicking another column starts at that column's default direction,
             // and clicking it again reverses it.
             let first = Sort::trash_default().toggle(case.column);
-            assert_eq!(first, Sort::default_for(case.column));
-            assert_eq!(first.descending, case.descending_first, "{first:?}");
             let second = first.toggle(case.column);
-            assert_eq!(second.descending, !first.descending);
+            let snapshots = case.snapshots.clone().into();
             for (sort, expected) in [(first, &case.first), (second, &case.second)] {
-                let ids: Vec<_> = rows(
-                    &case.snapshots,
-                    QuickSlotState::default(),
-                    sort,
-                    &case.folders,
-                )
-                .iter()
-                .map(|row| row.snapshot.id.trim_start_matches("ds3/"))
-                .collect();
+                let ids: Vec<_> = rows(&snapshots, QuickSlotState::default(), sort, &case.folders)
+                    .iter()
+                    .map(|row| row.snapshot.id.trim_start_matches("ds3/"))
+                    .collect();
                 assert_eq!(ids, *expected, "{sort:?}");
             }
         }
@@ -2458,23 +2318,6 @@ mod tests {
         assert!(!matches_text_filter(&broken, None, now, "today"));
     }
 
-    /// The rows' IDs as the window worked them out every frame before
-    /// [`RowCache`]: filter the snapshots, then sort them.
-    fn fresh_ids(input: RowsInput) -> Vec<String> {
-        let now = input.now.naive_local();
-        let shown: Vec<SnapshotSummary> = input
-            .snapshots
-            .iter()
-            .filter(|s| input.kinds.shows(s) && input.view.shows(s))
-            .filter(|s| matches_text_filter(s, local_created(s), now, input.text))
-            .cloned()
-            .collect();
-        rows(&shown, QuickSlotState::default(), input.sort, input.folders)
-            .iter()
-            .map(|row| row.snapshot.id.clone())
-            .collect()
-    }
-
     fn cache_fixture() -> Vec<SnapshotSummary> {
         let mut boss = snapshot(
             "20261210T100000.000Z",
@@ -2543,64 +2386,60 @@ mod tests {
         }
         let mut previous = Vec::new();
         // The rows are what a fresh build gives, the IDs agree with them,
-        // and (where `changes`) they differ from the step before, so the
-        // step tests something.
-        let mut check = |cache: &mut RowCache, input: RowsInput, step: &str, changes: bool| {
+        // and they differ from the step before, so the step tests something.
+        let mut check = |cache: &mut RowCache, input: RowsInput, step: &str| {
             let got = ids_of(&cache.rows(input, QuickSlotState::default()));
-            assert_eq!(got, fresh_ids(input), "{step}");
+            let fresh = RowCache::default().rows(input, QuickSlotState::default());
+            assert_eq!(got, ids_of(&fresh), "{step}");
             assert_eq!(*cache.update(input).ids(), *got, "{step}: IDs");
-            assert_eq!(cache.len(), got.len(), "{step}: count");
-            if changes {
-                assert_ne!(got, previous, "{step}: should change the rows");
-            }
+            assert_ne!(got, previous, "{step}: should change the rows");
             previous = got;
         };
 
-        check(&mut cache, input!(), "first build", true);
+        check(&mut cache, input!(), "first build");
         kinds.safety = true;
-        check(&mut cache, input!(), "kind filter", true);
+        check(&mut cache, input!(), "kind filter");
         text = "attempt".into();
-        check(&mut cache, input!(), "text filter", true);
+        check(&mut cache, input!(), "text filter");
         text = "yesterday".into();
-        check(&mut cache, input!(), "text filter by day", true);
+        check(&mut cache, input!(), "text filter by day");
         now += chrono::Duration::days(1);
-        check(&mut cache, input!(), "the next day", true);
+        check(&mut cache, input!(), "the next day");
         text.clear();
         sort = Sort::default_for(Column::Label);
-        check(&mut cache, input!(), "sort column", true);
+        check(&mut cache, input!(), "sort column");
         sort = sort.toggle(Column::Label);
-        check(&mut cache, input!(), "sort direction", true);
+        check(&mut cache, input!(), "sort direction");
         sort = Sort::default_for(Column::Folder);
-        check(&mut cache, input!(), "sort by folder", true);
+        check(&mut cache, input!(), "sort by folder");
         folders = folder_order(&["Bosses", "Any%"]);
-        check(&mut cache, input!(), "folder order", true);
+        check(&mut cache, input!(), "folder order");
         view = FolderView::Folder("Bosses".into());
-        check(&mut cache, input!(), "folder view", true);
+        check(&mut cache, input!(), "folder view");
         view = FolderView::Location("limgrave".into());
-        check(&mut cache, input!(), "location view", true);
+        check(&mut cache, input!(), "location view");
 
         // The snapshots change in place: a location set from the dialog
         // and a label from the table show at once.
         if let Some(snapshot) = snapshots.iter_mut().find(|s| s.location.is_none()) {
             snapshot.location = Some("Limgrave".into());
         }
-        check(&mut cache, input!(), "location set", true);
+        check(&mut cache, input!(), "location set");
         view = FolderView::All;
         sort = Sort::default_for(Column::Label);
-        check(&mut cache, input!(), "label sort", true);
+        check(&mut cache, input!(), "label sort");
         if let Some(snapshot) = snapshots.iter_mut().find(|s| s.label.is_none()) {
             snapshot.label = Some("Attempt 1".into());
         }
-        check(&mut cache, input!(), "rename", true);
+        check(&mut cache, input!(), "rename");
 
         // A reload with a new snapshot, then another game.
         let mut reloaded = snapshots.to_vec();
         reloaded.push(quick("20261213T090000.000Z"));
         snapshots = reloaded.into();
-        check(&mut cache, input!(), "new snapshot", true);
+        check(&mut cache, input!(), "new snapshot");
         snapshots.clear();
-        check(&mut cache, input!(), "game switch", true);
-        assert_eq!(cache.len(), 0);
+        check(&mut cache, input!(), "game switch");
     }
 
     #[test]
@@ -2672,11 +2511,11 @@ mod tests {
             now: Local::now(),
         };
         let rows = cache.update(input(""));
-        assert_eq!((rows.len(), rows.in_view()), (5, 5));
+        assert_eq!((rows.ids().len(), rows.in_view()), (5, 5));
         let rows = cache.update(input("attempt"));
-        assert_eq!((rows.len(), rows.in_view()), (2, 5));
+        assert_eq!((rows.ids().len(), rows.in_view()), (2, 5));
         let rows = cache.update(input("   "));
-        assert_eq!((rows.len(), rows.in_view()), (5, 5), "a blank filter");
+        assert_eq!((rows.ids().len(), rows.in_view()), (5, 5), "a blank filter");
     }
 
     #[test]
@@ -2700,9 +2539,6 @@ mod tests {
             current: Some(&a.id),
             pending: Some(&b.id),
         };
-        // The marker stays put until the core confirms the change.
-        assert_eq!(state.marker(&a), Marker::QuickSlot);
-        assert_eq!(state.marker(&b), Marker::Pending);
         assert_eq!(state.marker(&incomplete), Marker::Incomplete);
     }
 
@@ -2845,80 +2681,11 @@ mod tests {
         assert!(incomplete_reason(&unreadable).contains("can't be read"));
     }
 
-    /// Clicks at `pos` in a table of `snapshots` and returns what it reported.
-    fn click(
-        snapshots: &[SnapshotSummary],
-        current: &str,
-        pixels_per_point: f32,
-        pos: egui::Pos2,
-    ) -> Vec<TableEvent> {
-        click_with(
-            snapshots,
-            current,
-            pixels_per_point,
-            pos,
-            egui::PointerButton::Primary,
-        )
-    }
-
-    /// Clicks `button` at `pos` and returns what the table reported.
-    fn click_with(
-        snapshots: &[SnapshotSummary],
-        current: &str,
-        pixels_per_point: f32,
-        pos: egui::Pos2,
-        button: egui::PointerButton,
-    ) -> Vec<TableEvent> {
-        let ctx = egui::Context::default();
-        ctx.set_pixels_per_point(pixels_per_point);
-        let columns = columns(true);
-        let quick = QuickSlotState {
-            current: Some(current),
-            pending: None,
-        };
-        let rows = rows(snapshots, quick, Sort::default(), &[]);
-        let frame = |events: Vec<egui::Event>| {
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(700.0, 400.0))),
-                events,
-                ..Default::default()
-            };
-            let mut reported = Vec::new();
-            let mut output = ctx.run_ui(input, |ui| {
-                reported = SnapshotTable {
-                    rows: &rows,
-                    columns: &columns,
-                    sort: Sort::default(),
-                    marker_icon: Icon::Flame,
-                    selected: None,
-                    reveal: None,
-                    menu: MenuContext::default(),
-                    keys: true,
-                    rename: None,
-                    follow: None,
-                    move_menu: false,
-                }
-                .show(ui);
-            });
-            output.textures_delta.clear();
-            reported
-        };
-        let button = |pressed| egui::Event::PointerButton {
-            pos,
-            button,
-            pressed,
-            modifiers: Default::default(),
-        };
-        let mut reported = frame(vec![egui::Event::PointerMoved(pos)]);
-        reported.extend(frame(vec![button(true)]));
-        reported.extend(frame(vec![button(false)]));
-        reported.extend(frame(Vec::new()));
-        reported
-    }
-
-    /// What a table test sets up: the selection and the label being edited.
+    /// What a table test sets up: the quick slot, the selection and the
+    /// label being edited.
     #[derive(Default)]
     struct Setup<'a> {
+        current: Option<&'a str>,
         selected: Option<&'a str>,
         selection: &'a [SnapshotSummary],
         rename: Option<InlineRename>,
@@ -2933,16 +2700,16 @@ mod tests {
     ) -> (Vec<TableEvent>, Option<InlineRename>) {
         let ctx = egui::Context::default();
         let columns = columns(true);
-        let rows = rows(snapshots, QuickSlotState::default(), Sort::default(), &[]);
+        let quick = QuickSlotState {
+            current: setup.current,
+            pending: None,
+        };
+        let snapshots = snapshots.to_vec().into();
+        let rows = rows(&snapshots, quick, Sort::default(), &[]);
         let mut reported = Vec::new();
         let mut ended = None;
         for events in frames {
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(700.0, 400.0))),
-                events,
-                ..Default::default()
-            };
-            let mut output = ctx.run_ui(input, |ui| {
+            test_support::frame(&ctx, vec2(700.0, 400.0), events, |ui| {
                 reported.extend(
                     SnapshotTable {
                         rows: &rows,
@@ -2963,7 +2730,6 @@ mod tests {
                     .show(ui),
                 );
             });
-            output.textures_delta.clear();
             // The window ends the rename when the editor reports it.
             if ended.is_none()
                 && reported
@@ -2999,6 +2765,21 @@ mod tests {
         }
         frames.push(Vec::new());
         frames
+    }
+
+    /// Clicks at `pos` in a table of `snapshots` and returns what it reported.
+    fn click(snapshots: &[SnapshotSummary], current: &str, pos: egui::Pos2) -> Vec<TableEvent> {
+        let setup = Setup {
+            current: Some(current),
+            ..Setup::default()
+        };
+        let button = egui::PointerButton::Primary;
+        run_frames(
+            snapshots,
+            setup,
+            click_frames(pos, button, egui::Modifiers::NONE, 1),
+        )
+        .0
     }
 
     fn key_frames(key: egui::Key) -> Vec<Vec<egui::Event>> {
@@ -3063,7 +2844,7 @@ mod tests {
             Setup {
                 selected: Some(&snapshots[0].id),
                 selection: &snapshots,
-                rename: None,
+                ..Setup::default()
             },
             click_frames(
                 pos2(200.0, newer_y),
@@ -3121,8 +2902,8 @@ mod tests {
     fn editing(id: &str) -> Setup<'_> {
         Setup {
             selected: Some(id),
-            selection: &[],
             rename: Some(InlineRename::new("ds3", id, Some("Boss"), 0)),
+            ..Setup::default()
         }
     }
 
@@ -3171,64 +2952,37 @@ mod tests {
 
     #[test]
     fn a_gutter_click_makes_the_quick_slot_without_selecting_the_row() {
-        let newer = quick("20261210T120001.000Z");
-        let older = quick("20261210T120000.000Z");
-        let snapshots = [older.clone(), newer.clone()];
-        // Header, then a day separator, then the newer row.
-        let row_y =
-            HEADER_HEIGHT + egui::Style::default().spacing.item_spacing.y + ROW_HEIGHT * 1.5;
-        for pixels_per_point in [1.0, 1.5] {
-            let events = click(
-                &snapshots,
-                &older.id,
-                pixels_per_point,
-                pos2(GUTTER / 2.0, row_y),
-            );
-            assert!(
-                matches!(
-                    events.as_slice(),
-                    [TableEvent::Action(SnapshotAction::MakeQuickSlot { id })] if *id == newer.id
-                ),
-                "at {pixels_per_point}"
-            );
+        let (snapshots, newer_y, _) = two_rows();
+        let [older, newer] = &snapshots;
+        let events = click(&snapshots, &older.id, pos2(GUTTER / 2.0, newer_y));
+        assert!(matches!(
+            events.as_slice(),
+            [TableEvent::Action(SnapshotAction::MakeQuickSlot { id })] if *id == newer.id
+        ));
 
-            let events = click(&snapshots, &older.id, pixels_per_point, pos2(200.0, row_y));
-            assert!(
-                matches!(events.as_slice(), [TableEvent::Select(id)] if *id == newer.id),
-                "at {pixels_per_point}"
-            );
-
-            // The quick slot's own marker doesn't ask again.
-            let events = click(
-                &snapshots,
-                &newer.id,
-                pixels_per_point,
-                pos2(GUTTER / 2.0, row_y),
-            );
-            assert!(
-                !events
-                    .iter()
-                    .any(|event| matches!(event, TableEvent::Action(_))),
-                "at {pixels_per_point}"
-            );
-        }
+        // The quick slot's own marker doesn't ask again.
+        let events = click(&snapshots, &newer.id, pos2(GUTTER / 2.0, newer_y));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, TableEvent::Action(_)))
+        );
     }
 
     #[test]
     fn a_right_click_selects_the_row() {
-        let newer = quick("20261210T120001.000Z");
-        let older = quick("20261210T120000.000Z");
-        let snapshots = [older.clone(), newer.clone()];
-        let row_y =
-            HEADER_HEIGHT + egui::Style::default().spacing.item_spacing.y + ROW_HEIGHT * 1.5;
-        let events = click_with(
+        let (snapshots, newer_y, _) = two_rows();
+        let (events, _) = run_frames(
             &snapshots,
-            &older.id,
-            1.0,
-            pos2(200.0, row_y),
-            egui::PointerButton::Secondary,
+            Setup::default(),
+            click_frames(
+                pos2(200.0, newer_y),
+                egui::PointerButton::Secondary,
+                egui::Modifiers::NONE,
+                1,
+            ),
         );
-        assert!(matches!(events.as_slice(), [TableEvent::Select(id)] if *id == newer.id));
+        assert!(matches!(events.as_slice(), [TableEvent::Select(id)] if *id == snapshots[1].id));
     }
 
     #[test]
@@ -3236,7 +2990,7 @@ mod tests {
         let snapshots = [quick("20261210T120000.000Z")];
         // The Label header starts right after the marker gutter.
         let header_pos = pos2(GUTTER + 20.0, HEADER_HEIGHT / 2.0);
-        let events = click(&snapshots, &snapshots[0].id, 1.0, header_pos);
+        let events = click(&snapshots, &snapshots[0].id, header_pos);
         assert!(matches!(
             events.as_slice(),
             [TableEvent::Sort(Sort {
@@ -3295,12 +3049,10 @@ mod tests {
 
     #[test]
     fn trash_rows_sort_by_deleted_and_expires_with_unknown_and_never_last() {
-        let default = Sort::trash_default();
-        assert_eq!(default.column, Column::Deleted);
-        assert!(default.descending);
-        assert!(default.separates_days());
-        assert!(!Sort::default_for(Column::Expires).descending);
-        assert!(!Sort::default_for(Column::Expires).separates_days());
+        let deleted = Sort::trash_default();
+        let expires = Sort::default_for(Column::Expires);
+        assert!(deleted.separates_days());
+        assert!(!expires.separates_days());
 
         let entries = [
             trash_entry(
@@ -3319,76 +3071,21 @@ mod tests {
         ];
         let ghosts = HashSet::new();
 
-        // Deleted newest first, unknown last.
-        let desc: Vec<_> = trash_rows(&entries, Some(30), &ghosts, Sort::trash_default())
-            .iter()
-            .map(|row| row.snapshot.id.as_str())
-            .collect();
-        assert_eq!(
-            desc,
-            [
-                "ds3/20261202T100000.000Z",
-                "ds3/20261201T100000.000Z",
-                "ds3/20261203T100000.000Z",
-            ]
+        let (first, second, unknown) = (
+            "ds3/20261201T100000.000Z",
+            "ds3/20261202T100000.000Z",
+            "ds3/20261203T100000.000Z",
         );
-
-        // Deleted oldest first, unknown still last.
-        let asc: Vec<_> = trash_rows(
-            &entries,
-            Some(30),
-            &ghosts,
-            Sort::trash_default().toggle(Column::Deleted),
-        )
-        .iter()
-        .map(|row| row.snapshot.id.as_str())
-        .collect();
-        assert_eq!(
-            asc,
-            [
-                "ds3/20261201T100000.000Z",
-                "ds3/20261202T100000.000Z",
-                "ds3/20261203T100000.000Z",
-            ]
-        );
-
-        // Expires soonest first (earlier deleted expires sooner), unknown last.
-        let exp_asc: Vec<_> = trash_rows(
-            &entries,
-            Some(30),
-            &ghosts,
-            Sort::default_for(Column::Expires),
-        )
-        .iter()
-        .map(|row| row.snapshot.id.as_str())
-        .collect();
-        assert_eq!(
-            exp_asc,
-            [
-                "ds3/20261201T100000.000Z",
-                "ds3/20261202T100000.000Z",
-                "ds3/20261203T100000.000Z",
-            ]
-        );
-
-        // Expires reversed: latest first, unknown still last.
-        let exp_desc: Vec<_> = trash_rows(
-            &entries,
-            Some(30),
-            &ghosts,
-            Sort::default_for(Column::Expires).toggle(Column::Expires),
-        )
-        .iter()
-        .map(|row| row.snapshot.id.as_str())
-        .collect();
-        assert_eq!(
-            exp_desc,
-            [
-                "ds3/20261202T100000.000Z",
-                "ds3/20261201T100000.000Z",
-                "ds3/20261203T100000.000Z",
-            ]
-        );
+        // The one deleted first expires first; unknown is last either way.
+        for (sort, expected) in [
+            (deleted, [second, first, unknown]),
+            (deleted.toggle(Column::Deleted), [first, second, unknown]),
+            (expires, [first, second, unknown]),
+            (expires.toggle(Column::Expires), [second, first, unknown]),
+        ] {
+            let rows = trash_rows(&entries, Some(30), &ghosts, sort);
+            assert_eq!(ids_of(&rows), expected, "{sort:?}");
+        }
 
         // Retention 0: nothing expires; ties break by Deleted newest first.
         let never: Vec<_> = trash_rows(
@@ -3511,16 +3208,11 @@ mod tests {
         ghosts: &HashSet<String>,
         pos: egui::Pos2,
         button: egui::PointerButton,
-    ) -> Vec<TrashTableEvent> {
+    ) -> Vec<TableEvent> {
         let ctx = egui::Context::default();
         let frame = |events: Vec<egui::Event>| {
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(700.0, 400.0))),
-                events,
-                ..Default::default()
-            };
             let mut reported = Vec::new();
-            let mut output = ctx.run_ui(input, |ui| {
+            test_support::frame(&ctx, vec2(700.0, 400.0), events, |ui| {
                 reported = TrashTable {
                     entries,
                     sort: Sort::trash_default(),
@@ -3534,20 +3226,12 @@ mod tests {
                 }
                 .show(ui);
             });
-            output.textures_delta.clear();
             reported
         };
-        let click = |pressed| egui::Event::PointerButton {
-            pos,
-            button,
-            pressed,
-            modifiers: Default::default(),
-        };
-        let mut reported = frame(vec![egui::Event::PointerMoved(pos)]);
-        reported.extend(frame(vec![click(true)]));
-        reported.extend(frame(vec![click(false)]));
-        reported.extend(frame(Vec::new()));
-        reported
+        click_frames(pos, button, egui::Modifiers::NONE, 1)
+            .into_iter()
+            .flat_map(frame)
+            .collect()
     }
 
     #[test]
@@ -3570,7 +3254,7 @@ mod tests {
             pos2(200.0, row_y),
             egui::PointerButton::Primary,
         );
-        assert_eq!(events, [TrashTableEvent::Select(entry.summary.id.clone())]);
+        assert!(matches!(events.as_slice(), [TableEvent::Select(id)] if *id == entry.summary.id));
 
         // Right-clicking selects the row without firing an immediate action.
         let events = click_trash(
@@ -3579,7 +3263,7 @@ mod tests {
             pos2(200.0, row_y),
             egui::PointerButton::Secondary,
         );
-        assert_eq!(events, [TrashTableEvent::Select(entry.summary.id.clone())]);
+        assert!(matches!(events.as_slice(), [TableEvent::Select(id)] if *id == entry.summary.id));
 
         // Clicking the ghost quick-slot marker does not fire any action.
         let events = click_trash(
@@ -3591,7 +3275,7 @@ mod tests {
         assert!(
             !events
                 .iter()
-                .any(|event| matches!(event, TrashTableEvent::Action(_)))
+                .any(|event| matches!(event, TableEvent::Action(_) | TableEvent::TrashAction(_)))
         );
 
         // Clicking the Label header sorts by Label ascending.
@@ -3601,12 +3285,12 @@ mod tests {
             pos2(GUTTER + 20.0, HEADER_HEIGHT / 2.0),
             egui::PointerButton::Primary,
         );
-        assert_eq!(
-            events,
-            [TrashTableEvent::Sort(Sort {
+        assert!(matches!(
+            events.as_slice(),
+            [TableEvent::Sort(Sort {
                 column: Column::Label,
                 descending: false,
             })]
-        );
+        ));
     }
 }

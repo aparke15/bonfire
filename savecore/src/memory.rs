@@ -298,17 +298,8 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
-mod platform {
-    use super::ProcessMemory;
-
-    pub fn open(_pid: u32) -> anyhow::Result<Box<dyn ProcessMemory>> {
-        anyhow::bail!("instant quitout works on Windows and Linux only")
-    }
-}
-
 /// The real platform, tried on the test process itself.
-#[cfg(all(test, any(target_os = "linux", windows)))]
+#[cfg(test)]
 mod platform_tests {
     use super::*;
 

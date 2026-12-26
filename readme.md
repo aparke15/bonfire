@@ -302,7 +302,7 @@ Commands that write (backup, restore, quicksave, quickload, label, prune, each a
 
 Linux support detects common Steam roots, parses `libraryfolders.vdf`, resolves Proton save paths through `{steamLibrary}`, and checks running processes through `/proc`. Under Proton the game's executable link points at Wine's preloader, so running games are matched on `argv[0]` and `comm` as well.
 
-Windows support in `savecore` detects Steam roots from the native registry keys for Valve Steam, falls back to `ProgramFiles(x86)\Steam` and `ProgramFiles\Steam`, reuses the same Steam library/app manifest parsing, expands Windows manifest variables such as `%APPDATA%`, `%LOCALAPPDATA%`, `%USERPROFILE%`, and `%Documents%`, and checks running processes through `sysinfo`.
+Windows support in `savecore` detects Steam roots from the native registry keys for Valve Steam, falls back to `ProgramFiles(x86)\Steam` and `ProgramFiles\Steam`, reuses the same Steam library/app manifest parsing, expands Windows manifest variables such as `%APPDATA%`, `%LOCALAPPDATA%`, `%USERPROFILE%`, and `%Documents%`, and checks running processes through the Windows API.
 
 Save locations for every [supported game](#supported-games) are in the manifest for both Windows and Proton. Windows support has fixture and cross-target type-check coverage, but still needs real-machine manual validation against actual Steam installs and save directories.
 

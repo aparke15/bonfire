@@ -32,11 +32,10 @@ impl SnapshotId {
 
     /// Parses `<game>/<name>`.
     pub fn parse(id: &str) -> anyhow::Result<Self> {
-        match id.split_once('/') {
-            Some((game, name)) => Self::new(game, name)
-                .map_err(|_| anyhow::anyhow!("{id} is not a snapshot ID (<game>/<timestamp>)")),
-            None => bail!("{id} is not a snapshot ID (<game>/<timestamp>)"),
-        }
+        let Some((game, name)) = id.split_once('/') else {
+            bail!("{id} is not a snapshot ID (<game>/<timestamp>)");
+        };
+        Self::new(game, name)
     }
 
     pub fn game(&self) -> &str {

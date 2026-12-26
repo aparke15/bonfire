@@ -709,6 +709,22 @@ mod tests {
         types::QuickRequest,
     };
 
+    fn backup(ctx: &Context) -> String {
+        let request = BackupRequest {
+            game_slug: "ds3".into(),
+            ..Default::default()
+        };
+        api::backup_game(ctx, &request)
+            .unwrap()
+            .snapshot_id
+            .unwrap()
+    }
+
+    fn quicksave(ctx: &Context) -> String {
+        let result = api::quicksave(ctx, &QuickRequest::new("ds3")).unwrap();
+        result.backup.snapshot_id.unwrap()
+    }
+
     #[test]
     fn only_refresh_rebuilds_the_context() {
         use std::sync::{
@@ -792,16 +808,8 @@ mod tests {
     fn deleting_the_quick_slot_reports_the_fallback_and_undo_restores_it() {
         let fixture = Fixture::ds3();
         let ctx = fixture.ctx();
-        let older = api::quicksave(&ctx, &QuickRequest::new("ds3"))
-            .unwrap()
-            .backup
-            .snapshot_id
-            .unwrap();
-        let newer = api::quicksave(&ctx, &QuickRequest::new("ds3"))
-            .unwrap()
-            .backup
-            .snapshot_id
-            .unwrap();
+        let older = quicksave(&ctx);
+        let newer = quicksave(&ctx);
 
         // Deleting the current quick slot falls back to the older quicksave.
         let Organized::Deleted {
@@ -880,12 +888,8 @@ mod tests {
     fn move_all_files_every_snapshot_in_one_folder() {
         let fixture = Fixture::ds3();
         let ctx = fixture.ctx();
-        let req = BackupRequest {
-            game_slug: "ds3".into(),
-            ..Default::default()
-        };
-        let a = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
-        let b = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
+        let a = backup(&ctx);
+        let b = backup(&ctx);
         api::create_folder(&ctx, "ds3", "Bosses").unwrap();
         let Organized::Moved { ids, folder, .. } = organize(
             &ctx,
@@ -920,12 +924,8 @@ mod tests {
     fn move_many_restores_each_snapshots_previous_folder() {
         let fixture = Fixture::ds3();
         let ctx = fixture.ctx();
-        let req = BackupRequest {
-            game_slug: "ds3".into(),
-            ..Default::default()
-        };
-        let a = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
-        let b = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
+        let a = backup(&ctx);
+        let b = backup(&ctx);
         api::move_snapshot(&ctx, &a, Some("Bosses")).unwrap();
         api::move_snapshot(&ctx, &b, Some("Bosses")).unwrap();
 
@@ -961,11 +961,7 @@ mod tests {
     fn set_attempts_job_writes_the_given_count() {
         let fixture = Fixture::ds3();
         let ctx = fixture.ctx();
-        let id = api::quicksave(&ctx, &QuickRequest::new("ds3"))
-            .unwrap()
-            .backup
-            .snapshot_id
-            .unwrap();
+        let id = quicksave(&ctx);
         let job = Job::SetAttempts { id, attempts: 2 };
         assert!(job.writes());
 
@@ -984,12 +980,8 @@ mod tests {
     fn set_location_writes_every_snapshot_and_undo_puts_each_value_back() {
         let fixture = Fixture::ds3();
         let ctx = fixture.ctx();
-        let req = BackupRequest {
-            game_slug: "ds3".into(),
-            ..Default::default()
-        };
-        let a = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
-        let b = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
+        let a = backup(&ctx);
+        let b = backup(&ctx);
         api::set_location(&ctx, &[&a], Some("Firelink Shrine")).unwrap();
 
         let previous = vec![
@@ -1050,12 +1042,8 @@ mod tests {
     fn renaming_a_location_is_undone_by_renaming_back() {
         let fixture = Fixture::ds3();
         let ctx = fixture.ctx();
-        let req = BackupRequest {
-            game_slug: "ds3".into(),
-            ..Default::default()
-        };
-        let a = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
-        let b = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
+        let a = backup(&ctx);
+        let b = backup(&ctx);
         api::set_location(&ctx, &[&a], Some("High Wall")).unwrap();
         api::set_location(&ctx, &[&b], Some("high wall")).unwrap();
 
@@ -1105,12 +1093,8 @@ mod tests {
     fn merging_locations_remembers_just_the_merged_snapshots() {
         let fixture = Fixture::ds3();
         let ctx = fixture.ctx();
-        let req = BackupRequest {
-            game_slug: "ds3".into(),
-            ..Default::default()
-        };
-        let merged_one = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
-        let already_there = api::backup_game(&ctx, &req).unwrap().snapshot_id.unwrap();
+        let merged_one = backup(&ctx);
+        let already_there = backup(&ctx);
         api::set_location(&ctx, &[&merged_one], Some("undead settlement")).unwrap();
         api::set_location(&ctx, &[&already_there], Some("Road of Sacrifices")).unwrap();
 

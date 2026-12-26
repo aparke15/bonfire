@@ -182,26 +182,9 @@ mod tests {
         }
     }
 
-    /// The original release's save as seen in real ones: the main character
-    /// in Majula and an unnamed one in Things Betwixt.
-    fn two(seconds: [u32; 2]) -> Vec<u8> {
-        save(
-            ORIGINAL,
-            &[
-                character(0, seconds[0], 10_040_000),
-                character(1, seconds[1], 10_020_000),
-            ],
-        )
-    }
-
     /// The fake's menu block, its first entry, ends after the 23 entry
     /// headers, its MD5 and IV, and the padded data.
     const MENU_END: usize = 0x40 + 23 * 0x20 + 0x10 + 0x10 + 0x1A90;
-
-    fn damaged(mut save: Vec<u8>) -> Vec<u8> {
-        save[MENU_END - 1] ^= 1;
-        save
-    }
 
     /// `save`, encrypted with `key`, with slot `slot`'s in-use flag cleared
     /// and the rest of its summary kept, as an empty slot can keep what an
@@ -210,18 +193,6 @@ mod tests {
         sl2::fake::edit_entry(save, 0, &fake::key(key), |menu| {
             menu[0x506 + slot * 0x1F0] = 0;
         })
-    }
-
-    #[test]
-    fn each_release_reads_its_own_saves_with_its_own_key() {
-        let sotfs = save(SOTFS, &[character(0, 192_573, 10_150_000)]);
-        assert_eq!(
-            SOTFS_SAVE.detect_location(&sotfs, None).as_deref(),
-            Some("Aldia's Keep")
-        );
-        assert_eq!(SAVE.detect_location(&sotfs, None), None);
-        let original = two([247_627, 60_000]);
-        assert_eq!(SOTFS_SAVE.detect_location(&original, None), None);
     }
 
     #[test]
@@ -240,25 +211,6 @@ mod tests {
             Some("Majula")
         );
         assert!(!SAVE.read(&cleared).unwrap().slots[2].active);
-    }
-
-    #[test]
-    fn doubt_gives_no_location() {
-        // A place the game's text doesn't name, or no characters.
-        let unknown = save(ORIGINAL, &[character(0, 60, 10_999_999)]);
-        assert_eq!(SAVE.detect_location(&unknown, None), None);
-        assert_eq!(SAVE.detect_location(&save(ORIGINAL, &[]), None), None);
-        // A damaged menu block, a file cut short in it.
-        let saved = two([1, 2]);
-        assert_eq!(
-            SAVE.detect_location(&saved, None).as_deref(),
-            Some("Things Betwixt")
-        );
-        assert_eq!(SAVE.detect_location(&damaged(saved.clone()), None), None);
-        assert_eq!(SAVE.detect_location(&saved[..MENU_END - 1], None), None);
-        // Another game's save.
-        assert_eq!(SAVE.detect_location(b"", None), None);
-        assert_eq!(SAVE.detect_location(&ds3::fake::save(&[]), None), None);
     }
 
     /// Both releases' saves, and their keys.

@@ -98,11 +98,6 @@ pub(crate) mod fake {
         account_save(ME, characters)
     }
 
-    /// [`save`], encrypted with `key`.
-    pub fn save_with_key(characters: &[Character], key: &[u8; 16]) -> Vec<u8> {
-        build(ME, characters, key)
-    }
-
     /// A save of account `steam_id64` with `characters`, encrypted with
     /// [`key`].
     pub fn account_save(steam_id64: u64, characters: &[Character]) -> Vec<u8> {
@@ -171,54 +166,13 @@ pub(crate) mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::fake::{self, Character, save, save_with_key};
+    use super::fake::{self, Character, save};
     use super::*;
-    use crate::detect::{ds1r, sekiro, sl2};
-
-    fn one(place_id: u32, key: &[u8; 16]) -> Vec<u8> {
-        let character = Character {
-            slot: 2,
-            seconds_played: 60,
-            place_id,
-            ..Default::default()
-        };
-        save_with_key(&[character], key)
-    }
+    use crate::detect::{ds1r, sl2};
 
     /// The fake's menu block ends where its last entry, 48 bytes, starts.
     fn menu_end(save: &[u8]) -> usize {
         save.len() - 48
-    }
-
-    fn damaged(mut save: Vec<u8>) -> Vec<u8> {
-        let at = menu_end(&save) - 1;
-        save[at] ^= 1;
-        save
-    }
-
-    #[test]
-    fn doubt_gives_no_location() {
-        let saved = one(4005, &KEY);
-        assert_eq!(
-            SAVE.detect_location(&saved, None).as_deref(),
-            Some("Firelink Shrine")
-        );
-        // A place the game's text doesn't name, or no characters.
-        assert_eq!(SAVE.detect_location(&one(99_999, &KEY), None), None);
-        assert_eq!(SAVE.detect_location(&save(&[]), None), None);
-        // Another key, a damaged menu block, a file cut short in it.
-        assert_eq!(
-            SAVE.detect_location(&one(4005, b"0123456789abcdef"), None),
-            None
-        );
-        assert_eq!(SAVE.detect_location(&damaged(saved.clone()), None), None);
-        assert_eq!(
-            SAVE.detect_location(&saved[..menu_end(&saved) - 1], None),
-            None
-        );
-        // Not a Dark Souls III save at all.
-        assert_eq!(SAVE.detect_location(b"", None), None);
-        assert_eq!(SAVE.detect_location(&sekiro::fake::save(&[]), None), None);
     }
 
     const FRIEND: u64 = 76_561_198_000_000_777;

@@ -151,7 +151,7 @@ fn path_ends_with(path: &str, hint: &str) -> bool {
     !hint.is_empty() && path.ends_with(&hint)
 }
 
-fn basename(name: &str) -> &str {
+pub(crate) fn basename(name: &str) -> &str {
     name.rsplit(['/', '\\']).next().unwrap_or(name)
 }
 

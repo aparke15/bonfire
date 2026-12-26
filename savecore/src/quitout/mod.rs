@@ -173,7 +173,7 @@ impl Attached {
             .ids
             .iter()
             .flat_map(|ids| &ids.proc)
-            .map(|hint| hint.rsplit(['/', '\\']).next().unwrap_or(hint))
+            .map(|hint| process::basename(hint))
             .collect::<Vec<_>>();
         let module = modules
             .iter()

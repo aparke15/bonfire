@@ -193,8 +193,10 @@ fn run_windows(runtime: &Runtime, start_hidden: bool) -> anyhow::Result<()> {
         if runtime.shared.quitting.load(Ordering::SeqCst) {
             return Ok(());
         }
+        // Started in the tray, no window has been closed yet.
         let close_to_tray = runtime.hub.settings.lock().unwrap().close_to_tray;
-        if !close_to_tray || !runtime.shared.tray_available.load(Ordering::SeqCst) {
+        let stay = close_to_tray && runtime.shared.tray_available.load(Ordering::SeqCst);
+        if show && !stay {
             return Ok(());
         }
         let next = runtime.window_commands.borrow().recv();

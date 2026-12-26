@@ -241,7 +241,11 @@ impl SaveLayout {
 
     /// The menu block's data and the slots it describes, without checking
     /// the slots' data: every `checksum_ok` is false.
-    fn parse<'a>(&self, bytes: &'a [u8], whose: &str) -> anyhow::Result<(Cow<'a, [u8]>, SaveInfo)> {
+    pub fn parse<'a>(
+        &self,
+        bytes: &'a [u8],
+        whose: &str,
+    ) -> anyhow::Result<(Cow<'a, [u8]>, SaveInfo)> {
         let menu = self.checked_menu(bytes, whose)?;
         let steam_id64 = match self.steam_id {
             Some(at) => {
@@ -455,7 +459,7 @@ impl SaveLayout {
 }
 
 /// The name a summary starts with, `None` when blank.
-pub(crate) fn name(summary: &[u8]) -> Option<String> {
+fn name(summary: &[u8]) -> Option<String> {
     let units = summary[..NAME_UNITS * 2]
         .as_chunks::<2>()
         .0

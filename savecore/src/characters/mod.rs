@@ -485,7 +485,7 @@ mod tests {
         .unwrap();
         assert_eq!(result.replaced.as_deref(), Some("Old"));
         assert!(result.safety_backup.is_some());
-        let info = super::elden_ring::read(&live(&fixture)).unwrap();
+        let info = super::elden_ring::LAYOUT.read(&live(&fixture)).unwrap();
         assert_eq!(info.slots[1].name.as_deref(), Some("Main"));
     }
 
@@ -524,7 +524,10 @@ mod tests {
         );
         let bytes = live(&fixture);
         assert_eq!(fake::id_in_slot(&bytes, 0), ME);
-        assert_eq!(super::elden_ring::read(&bytes).unwrap().steam_id64, ME);
+        assert_eq!(
+            super::elden_ring::LAYOUT.read(&bytes).unwrap().steam_id64,
+            Some(ME)
+        );
     }
 
     #[test]
@@ -570,7 +573,7 @@ mod tests {
             copied.save_dir
         );
         let second = fs::read(second_dir.join("ER0000.sl2")).unwrap();
-        let second = super::elden_ring::read(&second).unwrap();
+        let second = super::elden_ring::LAYOUT.read(&second).unwrap();
         assert_eq!(second.slots[1].name.as_deref(), Some("Second"));
         assert_eq!(live(&fixture), first);
     }
@@ -652,7 +655,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(result.file, "ER0000.co2");
-        let info = super::elden_ring::read(&fs::read(&co_op).unwrap()).unwrap();
+        let info = super::elden_ring::LAYOUT
+            .read(&fs::read(&co_op).unwrap())
+            .unwrap();
         assert_eq!(info.slots[1].name.as_deref(), Some("Partner"));
         assert_eq!(live(&fixture), fake::save(ME, &[]));
     }

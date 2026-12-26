@@ -357,9 +357,6 @@ fn capture_recorded_hotkey(ctx: &egui::Context) -> CaptureOutcome {
                 consumed_index = Some(index);
                 break;
             }
-            if is_modifier_key(*key) {
-                continue;
-            }
             if let Some(binding) = format_hotkey(*modifiers, *key, *physical_key) {
                 outcome = CaptureOutcome::Captured(binding);
                 consumed_index = Some(index);

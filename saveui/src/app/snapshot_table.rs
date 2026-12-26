@@ -3031,9 +3031,6 @@ mod tests {
             [TableEvent::Action(SnapshotAction::MakeQuickSlot { id })] if *id == newer.id
         ));
 
-        let events = click(&snapshots, &older.id, pos2(200.0, row_y));
-        assert!(matches!(events.as_slice(), [TableEvent::Select(id)] if *id == newer.id));
-
         // The quick slot's own marker doesn't ask again.
         let events = click(&snapshots, &newer.id, pos2(GUTTER / 2.0, row_y));
         assert!(

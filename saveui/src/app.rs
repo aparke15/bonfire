@@ -405,14 +405,12 @@ impl SaveUiApp {
             if self.filter != before {
                 self.save_kind_filter();
             }
-            if !self.text_filter.trim().is_empty()
-                && !snapshot_table::matches_text_filter(
-                    &snapshot,
-                    snapshot_table::local_created(&snapshot),
-                    chrono::Local::now().naive_local(),
-                    &self.text_filter,
-                )
-            {
+            if !snapshot_table::matches_text_filter(
+                &snapshot,
+                snapshot_table::local_created(&snapshot),
+                chrono::Local::now().naive_local(),
+                &self.text_filter,
+            ) {
                 self.text_filter.clear();
             }
         } else if self.folder_view == FolderView::Trash {

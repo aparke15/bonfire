@@ -645,7 +645,6 @@ impl RowCache {
             now,
         } = input;
         let mut in_view = 0;
-        let text_active = !text.trim().is_empty();
         let now = now.naive_local();
         let mut rows: Vec<(usize, Row)> = snapshots
             .iter()
@@ -654,13 +653,12 @@ impl RowCache {
             .inspect(|_| in_view += 1)
             .map(|(index, snapshot)| (index, live_row(snapshot, sort)))
             .filter(|(_, row)| {
-                !text_active
-                    || matches_text_filter(
-                        row.snapshot,
-                        row.time.map(|at| at.with_timezone(&Local).naive_local()),
-                        now,
-                        text,
-                    )
+                matches_text_filter(
+                    row.snapshot,
+                    row.time.map(|at| at.with_timezone(&Local).naive_local()),
+                    now,
+                    text,
+                )
             })
             .collect();
         rows.sort_by(|(_, a), (_, b)| compare_rows(sort, folders, a, b));

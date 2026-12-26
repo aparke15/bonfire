@@ -145,7 +145,7 @@ pub struct SettingsOverrides {
 
 /// Fully resolved settings. All paths are absolute when the environment
 /// provides a working directory.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub config_path: Option<Utf8PathBuf>,
     pub config_loaded: bool,

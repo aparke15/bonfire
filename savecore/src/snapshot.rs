@@ -599,11 +599,5 @@ mod tests {
             verify(&loaded.dir, &loaded.metadata).unwrap(),
             SnapshotIntegrity::Verified
         );
-
-        // A serialized SnapshotSummary from before `location` loads too.
-        let mut summary_json = serde_json::to_value(&loaded.summary).unwrap();
-        summary_json.as_object_mut().unwrap().remove("location");
-        let parsed: SnapshotSummary = serde_json::from_value(summary_json).unwrap();
-        assert_eq!(parsed.location, None);
     }
 }

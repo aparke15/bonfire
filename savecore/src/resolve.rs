@@ -26,7 +26,7 @@ use crate::{
 };
 use anyhow::bail;
 use camino::Utf8PathBuf;
-use std::{collections::HashMap, fs};
+use std::fs;
 
 const STEAM_LIBRARY_TOKEN: &str = "{steamLibrary}";
 const INSTALL_DIR_TOKEN: &str = "{installDir}";
@@ -64,11 +64,6 @@ impl SteamIdToken {
             Self::Hex => "{steamId64Hex}",
             Self::AccountId => "{steamAccountId}",
         }
-    }
-
-    fn name(self) -> &'static str {
-        let placeholder = self.placeholder();
-        &placeholder[1..placeholder.len() - 1]
     }
 
     /// The SteamID64 a directory name stands for, if it is spelled this way.
@@ -114,12 +109,8 @@ struct SteamAccountDir {
     steam_id64: u64,
 }
 
-fn expand(template: &str, vars: &HashMap<&str, String>, env: &Environment) -> Utf8PathBuf {
+fn expand(template: &str, env: &Environment) -> String {
     let mut s = template.to_string();
-
-    for (k, v) in vars {
-        s = s.replace(&format!("{{{}}}", k), v);
-    }
 
     if env.os == Os::Windows {
         s = expand_windows_env_vars(&s, env);
@@ -127,7 +118,7 @@ fn expand(template: &str, vars: &HashMap<&str, String>, env: &Environment) -> Ut
 
     // `~` only: `$VAR` expansion would turn a literal `$` in a path into an
     // error, and Windows `%VAR%` is handled above.
-    Utf8PathBuf::from(env.expand_tilde(&s))
+    env.expand_tilde(&s)
 }
 
 /// The save directories `manifest` may use on `env`'s OS, one per template
@@ -145,8 +136,8 @@ pub fn resolve_save_candidates(
         let Some(template) = template_with_steam_app(template, steam_app) else {
             continue;
         };
-        let expanded_template = expand(&template, &HashMap::new(), env);
-        let accounts = steam_accounts_for_template(expanded_template.as_str(), steam_id64)?;
+        let expanded_template = expand(&template, env);
+        let accounts = steam_accounts_for_template(&expanded_template, steam_id64)?;
 
         if accounts.is_empty() {
             candidates.push(candidate_from_template(manifest, &template, None, env));
@@ -243,15 +234,13 @@ fn candidate_from_template(
     account: Option<&SteamAccountDir>,
     env: &Environment,
 ) -> ResolvedSaveCandidate {
-    let vars = account
-        .map(|account| HashMap::from([(account.token.name(), account.dir_name.clone())]))
-        .unwrap_or_default();
+    let filled = account.map_or_else(
+        || template.to_string(),
+        |account| template.replace(account.token.placeholder(), &account.dir_name),
+    );
     // Separators follow the filesystem the path is used on, which is the
     // host's even when `env` describes another OS in a test.
-    let path = Utf8PathBuf::from(native_separators(
-        expand(template, &vars, env).as_str(),
-        cfg!(windows),
-    ));
+    let path = Utf8PathBuf::from(native_separators(&expand(&filled, env), cfg!(windows)));
     let exists = path.is_dir();
     let matched_patterns = if exists {
         crate::save_files::matching_patterns(&path, &manifest.patterns)
@@ -393,23 +382,14 @@ mod tests {
     }
 
     #[test]
-    fn expands_tilde_and_template_vars() {
+    fn expands_tilde() {
         let env = Environment {
             home_dir: Some("/home/test".into()),
             ..env_for(Os::Linux, &[])
         };
-        let path = expand(
-            "~/AppData/{steamId64}",
-            &HashMap::from([("steamId64", "76561198000000000".to_string())]),
-            &env,
-        );
-
-        assert_eq!(path.as_str(), "/home/test/AppData/76561198000000000");
+        assert_eq!(expand("~/AppData", &env), "/home/test/AppData");
         // `%VAR%` is only expanded on Windows, and `~` only at the start.
-        assert_eq!(
-            expand("%APPDATA%/a~/b", &HashMap::new(), &env).as_str(),
-            "%APPDATA%/a~/b"
-        );
+        assert_eq!(expand("%APPDATA%/a~/b", &env), "%APPDATA%/a~/b");
     }
 
     #[test]
@@ -420,15 +400,9 @@ mod tests {
             ("USERPROFILE", "/home/test"),
         ]);
 
-        let path = expand(
-            "%AppData%/DarkSoulsIII/{steamId64}",
-            &HashMap::from([("steamId64", "76561198000000000".to_string())]),
-            &env,
-        );
-
         assert_eq!(
-            path.as_str(),
-            "/home/test/AppData/Roaming/DarkSoulsIII/76561198000000000"
+            expand("%AppData%/DarkSoulsIII", &env),
+            "/home/test/AppData/Roaming/DarkSoulsIII"
         );
         assert_eq!(
             expand_windows_env_vars("%Documents%/Game", &env),

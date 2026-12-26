@@ -4,6 +4,9 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Fixed
+- A restore, quickload or character copy never deletes the safety snapshot it has just taken. With the clock behind the safety snapshots already kept (after a dead CMOS battery, for example), retention took the new one for the oldest and removed it, so the replaced save was lost. Retention also spares the snapshot being restored or copied from, so it is still there if writing the save fails.
+
 ## [0.1.0-beta.5] - 2026-12-22
 
 Faster snapshots, quicksaves, restores and quickloads, a faster Characters tab and startup, and a smoother snapshot table with many snapshots.

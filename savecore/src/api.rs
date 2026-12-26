@@ -342,6 +342,7 @@ pub fn prune(ctx: &Context, game_slug: Option<&str>, dry_run: bool) -> anyhow::R
                 &slug,
                 &settings.retention,
                 &retention::AUTOMATIC_KINDS,
+                retention::Spared::default(),
             )?);
         }
         purged_trash =

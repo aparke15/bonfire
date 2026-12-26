@@ -250,8 +250,8 @@ pub(crate) fn restore(
     // files (pressing quickload twice, restoring right after a quicksave).
     // Checking the snapshot being restored covers loose snapshots, which
     // `take` can't see; `take` checks the store. Retention runs here, before
-    // the restore is applied; the new safety snapshot is the newest, so it
-    // is never the one removed.
+    // the restore is applied, and spares both the new safety snapshot and
+    // the snapshot being restored.
     let mut safety_backup = None;
     let mut current_save_matches = None;
     let mut pruned = Vec::new();
@@ -274,7 +274,12 @@ pub(crate) fn restore(
                 notes: Some(format!("{SAFETY_NOTE_PREFIX}{}", plan.snapshot.id)),
                 ..Default::default()
             };
-            match reading.take(store, SnapshotKind::Safety, details, ctx.now())? {
+            match reading.sparing(&plan.snapshot.id).take(
+                store,
+                SnapshotKind::Safety,
+                details,
+                ctx.now(),
+            )? {
                 Taken::Created {
                     backup,
                     pruned: removed,
@@ -475,6 +480,7 @@ fn file_name(path: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::Fixture;
 
     #[test]
     fn apply_leaves_other_files_alone_and_cleans_up() {
@@ -615,7 +621,7 @@ mod tests {
 
     #[test]
     fn a_restore_reads_the_process_table_once() {
-        let fixture = crate::test_support::Fixture::ds3();
+        let fixture = Fixture::ds3();
         let ctx = fixture.ctx();
         let snapshot = crate::api::backup_game(
             &ctx,
@@ -645,5 +651,67 @@ mod tests {
         let safety = result.safety_backup.unwrap();
         assert_eq!(safety.activity_warnings, result.plan.activity_warnings);
         assert!(!safety.activity_warnings.is_empty());
+    }
+
+    fn restore(fixture: &Fixture, snapshot: &str) -> anyhow::Result<RestoreResult> {
+        fixture.clock.advance(chrono::Duration::seconds(60));
+        let request = RestoreRequest {
+            game_slug: "ds3".into(),
+            snapshot: snapshot.into(),
+            ..Default::default()
+        };
+        crate::api::restore_game(&fixture.ctx(), &request, false)
+    }
+
+    /// A manual snapshot, and the older of the two safety snapshots that
+    /// restoring it left, which are all that retention keeps.
+    fn full_of_safety_snapshots(fixture: &Fixture) -> (String, String) {
+        fixture.write_config("[retention]\nsafety = 2\n");
+        let request = BackupRequest {
+            game_slug: "ds3".into(),
+            ..Default::default()
+        };
+        let manual = crate::api::backup_game(&fixture.ctx(), &request).unwrap();
+        let manual = manual.snapshot_id.unwrap();
+        let [oldest, _] = ["first try", "second try"].map(|contents| {
+            fs::write(fixture.save_file(), contents).unwrap();
+            let result = restore(fixture, &manual).unwrap();
+            result.safety_backup.unwrap().snapshot_id.unwrap()
+        });
+        (manual, oldest)
+    }
+
+    #[test]
+    fn a_restore_keeps_its_safety_snapshot_when_the_clock_went_back() {
+        let fixture = Fixture::ds3();
+        let (manual, _) = full_of_safety_snapshots(&fixture);
+        fixture.clock.advance(chrono::Duration::days(-30));
+        fs::write(fixture.save_file(), b"hours of progress").unwrap();
+
+        let result = restore(&fixture, &manual).unwrap();
+
+        let safety = result.safety_backup.unwrap().snapshot_id.unwrap();
+        assert!(!result.pruned.contains(&safety), "{:?}", result.pruned);
+        restore(&fixture, &safety).unwrap();
+        assert_eq!(fs::read(fixture.save_file()).unwrap(), b"hours of progress");
+    }
+
+    #[test]
+    fn a_failed_restore_keeps_the_snapshot_it_was_restoring() {
+        let fixture = Fixture::ds3();
+        let second = fixture.save_dir.join("DS30001.sl2");
+        fs::write(&second, b"second").unwrap();
+        let (_, oldest) = full_of_safety_snapshots(&fixture);
+        fs::write(fixture.save_file(), b"current").unwrap();
+        // A directory where a file should go makes writing it fail.
+        fs::remove_file(&second).unwrap();
+        fs::create_dir_all(second.join("blocker")).unwrap();
+
+        restore(&fixture, &oldest).unwrap_err();
+        assert_eq!(fs::read(fixture.save_file()).unwrap(), b"current");
+
+        fs::remove_dir_all(&second).unwrap();
+        restore(&fixture, &oldest).unwrap();
+        assert_eq!(fs::read(fixture.save_file()).unwrap(), b"first try");
     }
 }

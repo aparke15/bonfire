@@ -12,8 +12,16 @@ rust-version = "1.95"
 lto = "thin"
 codegen-units = 1
 panic = "abort"
+
+# Line tables still give file and line numbers in panics and backtraces; full
+# debug info mostly costs link time, memory and disk. To inspect variables in
+# a debugger, build with CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
+
 # Hashing and compressing 26 MB Elden Ring saves is slow unoptimized; build
 # dependencies optimized in dev and test builds too (our own code stays
 # quick to compile).
 [profile.dev.package."*"]
 opt-level = 2
+debug = false

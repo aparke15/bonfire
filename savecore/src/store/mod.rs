@@ -17,6 +17,7 @@ pub(crate) use id::SnapshotId;
 pub(crate) use sidecar::Sidecar;
 
 use crate::{
+    atomic::remove_if_exists,
     snapshot::{self, LoadedSnapshot, SnapshotFile, SnapshotMetadata},
     stable::FileContents,
     types::SnapshotSummary,
@@ -350,7 +351,7 @@ impl<'a> LockedSnapshotStore<'a> {
 
     /// Removes the game's sidecar `S`, if it has one.
     pub fn remove_sidecar<S: Sidecar>(&self, game: &str) -> anyhow::Result<()> {
-        sidecar::remove(&self.sidecar_path::<S>(game))
+        remove_if_exists(&self.sidecar_path::<S>(game))
     }
 
     /// Moves a live snapshot to the trash, recording `now` as when. Returns
@@ -388,7 +389,7 @@ impl<'a> LockedSnapshotStore<'a> {
         }
         fs::rename(&source, &target)
             .with_context(|| format!("failed to restore {id} from the trash"))?;
-        sidecar::remove(&target.join(Trashed::FILE_NAME))?;
+        remove_if_exists(&target.join(Trashed::FILE_NAME))?;
         Ok(self.read(id.clone(), &target, Location::Live).summary)
     }
 

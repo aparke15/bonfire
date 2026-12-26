@@ -164,23 +164,21 @@ fn non_empty(name: &str) -> Option<String> {
 #[cfg(not(target_os = "windows"))]
 mod platform {
     use super::{ProcessInfo, non_empty};
-    use std::{fs, path::Path};
+    use anyhow::Context as _;
+    use std::{fs, io, path::Path};
 
     pub fn running_processes() -> anyhow::Result<Vec<ProcessInfo>> {
-        Ok(from_proc_root(Path::new("/proc")))
+        from_proc_root(Path::new("/proc")).context("failed to read the process list")
     }
 
-    pub(super) fn from_proc_root(root: &Path) -> Vec<ProcessInfo> {
-        let Ok(entries) = fs::read_dir(root) else {
-            return Vec::new();
-        };
-        entries
+    pub(super) fn from_proc_root(root: &Path) -> io::Result<Vec<ProcessInfo>> {
+        Ok(fs::read_dir(root)?
             .filter_map(Result::ok)
             .filter_map(|entry| {
                 let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
                 from_proc_dir(pid, &entry.path())
             })
-            .collect()
+            .collect())
     }
 
     fn from_proc_dir(pid: u32, dir: &Path) -> Option<ProcessInfo> {
@@ -624,7 +622,7 @@ mod tests {
         .unwrap();
         std::fs::write(root.join("456/comm"), b"eldenring.exe\n").unwrap();
 
-        let processes = platform::from_proc_root(root.as_std_path());
+        let processes = platform::from_proc_root(root.as_std_path()).unwrap();
 
         assert_eq!(processes.len(), 1);
         assert_eq!(processes[0].pid, 456);

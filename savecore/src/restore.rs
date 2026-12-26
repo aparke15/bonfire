@@ -12,7 +12,7 @@
 
 use crate::{
     archive,
-    atomic::write_synced,
+    atomic::{remove_if_exists, write_synced},
     context::{Context, Game},
     process::{self, ProcessInfo},
     resolve,
@@ -439,15 +439,6 @@ fn replace_file(source: &Utf8Path, target: &Utf8Path) -> anyhow::Result<()> {
         format!("failed to replace {target} (rename failed too: {rename_error})")
     })?;
     remove_if_exists(source)
-}
-
-fn remove_if_exists(path: &Utf8Path) -> anyhow::Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(error).with_context(|| format!("failed to remove {path}"))
-        }
-        _ => Ok(()),
-    }
 }
 
 fn remove_temp_files(dir: &Utf8Path, files: &[(String, Vec<u8>)]) {

@@ -2,7 +2,10 @@
 
 use anyhow::Context as _;
 use camino::{Utf8Path, Utf8PathBuf};
-use std::{fs, io::Write as _};
+use std::{
+    fs,
+    io::{self, Write as _},
+};
 
 /// Writes `bytes` to `path` atomically: first to `<path>.partial` next to
 /// it, synced, then renamed over `path`. Readers see either the old file or
@@ -23,6 +26,16 @@ pub(crate) fn write_synced(path: &Utf8Path, bytes: &[u8]) -> anyhow::Result<()> 
         .with_context(|| format!("failed to write {path}"))?;
     file.sync_all()
         .with_context(|| format!("failed to flush {path}"))
+}
+
+/// Removes the file at `path`, if there is one.
+pub(crate) fn remove_if_exists(path: &Utf8Path) -> anyhow::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("failed to remove {path}"))
+        }
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]

@@ -112,26 +112,7 @@ fn read_slots(
     Ok((info.steam_id64, slots))
 }
 
-/// Reads the live save (see [`take::read_save`]): every save file, ready
-/// for the safety snapshot a copy takes.
-fn read_live<'a>(
-    ctx: &'a Context,
-    game: Game<'a>,
-    steam_id64: Option<&str>,
-) -> anyhow::Result<SaveReading<'a>> {
-    let steam_id64 = steam_id64.map(str::to_string);
-    take::read_save(ctx, game, Source::Resolve { steam_id64 })
-}
-
-/// The character files in the live save.
-fn live_files(format: CharacterFormat, live: &SaveReading<'_>) -> Vec<String> {
-    character_files(
-        format,
-        live.contents().iter().map(|(name, _)| name.as_str()),
-    )
-}
-
-/// The contents of `file`, one of [`live_files`].
+/// The contents of `file`, one of `live`'s.
 fn live_bytes(live: &SaveReading<'_>, file: &str) -> anyhow::Result<Vec<u8>> {
     live.contents()
         .iter()
@@ -154,7 +135,7 @@ struct CharacterFile {
 /// is read, once it has stopped changing (see [`crate::stable`]): listing
 /// needs nothing else, so the other save files aren't read or hashed and
 /// running games aren't looked for. A copy reads the whole save instead
-/// ([`read_live`]).
+/// ([`take::read_save`]).
 fn live_file(
     ctx: &Context,
     game: &Game<'_>,
@@ -279,8 +260,11 @@ pub(crate) fn copy(
         );
     }
 
-    let mut live = read_live(ctx, game, request.steam_id64.as_deref())?;
-    let live_files = live_files(format, &live);
+    // Every save file, ready for the safety snapshot.
+    let steam_id64 = request.steam_id64.clone();
+    let mut live = take::read_save(ctx, game, Source::Resolve { steam_id64 })?;
+    let names = live.contents().iter().map(|(name, _)| name.as_str());
+    let live_files = character_files(format, names);
 
     let (source_file, source) = match &request.from_snapshot {
         Some(reference) => {

@@ -19,6 +19,8 @@ use crate::{
 };
 use anyhow::bail;
 
+pub use crate::folders::same_name;
+
 /// Trims a location value. Returns `None` when absent or empty after trimming
 /// (which clears the location).
 pub fn normalize(location: Option<&str>) -> Option<String> {
@@ -26,12 +28,6 @@ pub fn normalize(location: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|location| !location.is_empty())
         .map(str::to_string)
-}
-
-/// Whether two location names refer to the same location: names ignore letter
-/// case and surrounding spaces.
-pub fn same_name(left: &str, right: &str) -> bool {
-    left.trim().to_lowercase() == right.trim().to_lowercase()
 }
 
 /// Groups `snapshots`' locations ignoring letter case and counts them, keeping

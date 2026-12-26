@@ -64,16 +64,14 @@ fn write(
     )
 }
 
-/// Whether two folder names are the same folder: names ignore letter case
-/// and surrounding spaces.
+/// Whether two folder names, or two location names, are the same: they ignore
+/// letter case and surrounding spaces.
 pub fn same_name(left: &str, right: &str) -> bool {
     left.trim().to_lowercase() == right.trim().to_lowercase()
 }
 
 fn position(folders: &[String], name: &str) -> Option<usize> {
-    folders
-        .iter()
-        .position(|folder| folder.to_lowercase() == name.to_lowercase())
+    folders.iter().position(|folder| same_name(folder, name))
 }
 
 /// Every folder of the game: the listed ones in order, then any that only
@@ -96,10 +94,7 @@ pub(crate) fn count(names: Vec<String>, live: &[StoredSnapshot]) -> Vec<(String,
         .iter()
         .filter_map(|entry| entry.summary.folder.as_ref())
     {
-        match folders
-            .iter_mut()
-            .find(|(name, _)| name.to_lowercase() == folder.to_lowercase())
-        {
+        match folders.iter_mut().find(|(name, _)| same_name(name, folder)) {
             Some((_, count)) => *count += 1,
             None => folders.push((folder.clone(), 1)),
         }
@@ -123,7 +118,7 @@ pub(crate) fn ensure(
     let existing = list(store, game_slug)?
         .into_iter()
         .map(|(name, _)| name)
-        .find(|folder| folder.to_lowercase() == name.to_lowercase());
+        .find(|folder| same_name(folder, &name));
     let name = existing.unwrap_or(name);
     folders.push(name.clone());
     write(store, game_slug, &folders)?;
@@ -157,15 +152,12 @@ pub(crate) fn rename(
     let mut folders = read(store, game_slug)?;
     let live = store.list(Some(game_slug), Location::Live)?;
     let known = count(folders.clone(), &live);
-    let Some((from, _)) = known
-        .iter()
-        .find(|(name, _)| name.to_lowercase() == from.trim().to_lowercase())
-    else {
+    let Some((from, _)) = known.iter().find(|(name, _)| same_name(name, from)) else {
         bail!("{game_slug} has no folder named {from:?}");
     };
     let merging_into = known
         .iter()
-        .find(|(name, _)| name.to_lowercase() == to.to_lowercase() && name != from)
+        .find(|(name, _)| same_name(name, &to) && name != from)
         .map(|(name, _)| name.clone());
     let target = merging_into.clone().unwrap_or(to);
 
@@ -199,10 +191,7 @@ pub(crate) fn remove(
     let mut folders = read(store, game_slug)?;
     let live = store.list(Some(game_slug), Location::Live)?;
     let known = count(folders.clone(), &live);
-    let Some((name, _)) = known
-        .iter()
-        .find(|(folder, _)| folder.to_lowercase() == name.trim().to_lowercase())
-    else {
+    let Some((name, _)) = known.iter().find(|(folder, _)| same_name(folder, name)) else {
         bail!("{game_slug} has no folder named {name:?}");
     };
     let mut unfiled = 0;

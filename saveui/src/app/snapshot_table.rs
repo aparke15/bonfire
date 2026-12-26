@@ -1230,16 +1230,15 @@ impl TableCore<'_> {
                 ui.set_height(ROW_HEIGHT * lines.len() as f32);
                 let top = ui.max_rect().top();
                 let x = ui.max_rect().x_range();
+                let line_rect = |index: usize| {
+                    let y = top + index as f32 * ROW_HEIGHT;
+                    Rect::from_x_y_ranges(x, y..=y + ROW_HEIGHT)
+                };
                 let reveal = self.reveal.and_then(position);
                 if let Some(index) = reveal.or(keyboard_menu).or(keyboard_move) {
-                    let y = top + index as f32 * ROW_HEIGHT;
-                    ui.scroll_to_rect(
-                        Rect::from_x_y_ranges(x, y..=y + ROW_HEIGHT),
-                        Some(egui::Align::Center),
-                    );
+                    ui.scroll_to_rect(line_rect(index), Some(egui::Align::Center));
                 } else if let Some(index) = follow {
-                    let y = top + index as f32 * ROW_HEIGHT;
-                    ui.scroll_to_rect(Rect::from_x_y_ranges(x, y..=y + ROW_HEIGHT), None);
+                    ui.scroll_to_rect(line_rect(index), None);
                 }
                 let first = (viewport.min.y / ROW_HEIGHT).floor().max(0.0) as usize;
                 let last = ((viewport.max.y / ROW_HEIGHT).ceil() as usize + 1).min(lines.len());
@@ -1255,8 +1254,7 @@ impl TableCore<'_> {
                 offscreen.dedup();
                 for index in (first..last).chain(offscreen) {
                     let line = &lines[index];
-                    let y = top + index as f32 * ROW_HEIGHT;
-                    let rect = Rect::from_x_y_ranges(x, y..=y + ROW_HEIGHT);
+                    let rect = line_rect(index);
                     match *line {
                         Line::Day(day) => day_separator(ui, rect, &layout, day, now, &tokens),
                         Line::Row(row) => self.row(

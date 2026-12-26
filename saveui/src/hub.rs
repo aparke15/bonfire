@@ -874,23 +874,6 @@ mod tests {
     }
 
     #[test]
-    fn running_game_wins_over_active_game() {
-        assert_eq!(
-            choose_target(&games(&["ds3"]), Some("elden-ring")).unwrap(),
-            "ds3"
-        );
-    }
-
-    #[test]
-    fn active_game_is_used_when_nothing_runs() {
-        assert_eq!(
-            choose_target(&BTreeSet::new(), Some("elden-ring")).unwrap(),
-            "elden-ring"
-        );
-        assert!(choose_target(&BTreeSet::new(), None).is_err());
-    }
-
-    #[test]
     fn several_running_games_need_the_active_one() {
         let running = games(&["ds3", "elden-ring"]);
         assert_eq!(

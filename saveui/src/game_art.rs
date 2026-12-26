@@ -22,6 +22,12 @@ use std::{
 /// texture memory to a quarter.
 const MAX_HERO_WIDTH: u32 = 960;
 
+/// Steam library heroes are 1920×620 (≈ 3.10:1), while library headers are
+/// 460×215 (≈ 2.14:1) and capsules are 300×450 (0.67:1). Accept only images
+/// roughly 3:1 so non-hero images are ignored.
+const HERO_ASPECT_MIN: f32 = 2.5;
+const HERO_ASPECT_MAX: f32 = 3.7;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ArtKey {
     slug: String,
@@ -162,18 +168,29 @@ fn load_art_worker(key: ArtKey, sender: &Sender<ArtUpdate>, shared: &Shared) {
         });
         shared.wake();
     };
-    let found = steam::find_hero_art(&key.roots, key.appid, key.steam_id64.as_deref());
-    if let Some(blur) = found
-        .as_ref()
-        .and_then(|art| decode_hero_art(art.blur.as_ref()?))
-    {
-        send(Some(blur), false);
+    for art in steam::find_hero_art(&key.roots, key.appid, key.steam_id64.as_deref()) {
+        if let Some(blur) = art.blur.and_then(|path| decode_hero_art(&path)) {
+            send(Some(blur), false);
+        }
+        if let Some(hero) = decode_hero_art(&art.hero) {
+            return send(Some(hero), true);
+        }
     }
-    send(found.and_then(|art| decode_hero_art(&art.hero)), true);
+    send(None, true);
+}
+
+/// True when `(width, height)` has an aspect ratio roughly 3:1 (like Steam's
+/// 1920×620 library heroes).
+fn is_hero_aspect_ratio(width: u32, height: u32) -> bool {
+    if width == 0 || height == 0 {
+        return false;
+    }
+    let ratio = width as f32 / height as f32;
+    (HERO_ASPECT_MIN..=HERO_ASPECT_MAX).contains(&ratio)
 }
 
 /// Decodes a locally cached PNG or JPEG hero image, checks that its decoded
-/// aspect ratio is roughly 3:1 ([`steam::is_hero_aspect_ratio`]), and
+/// aspect ratio is roughly 3:1 ([`is_hero_aspect_ratio`]), and
 /// downscales it to at most [`MAX_HERO_WIDTH`] pixels wide.
 fn decode_hero_art(path: &Utf8Path) -> Option<egui::ColorImage> {
     let img = ImageReader::open(path)
@@ -183,7 +200,7 @@ fn decode_hero_art(path: &Utf8Path) -> Option<egui::ColorImage> {
         .decode()
         .ok()?;
     let (width, height) = (img.width(), img.height());
-    if !steam::is_hero_aspect_ratio(width, height) {
+    if !is_hero_aspect_ratio(width, height) {
         return None;
     }
     let img = if width > MAX_HERO_WIDTH {
@@ -212,6 +229,22 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let img = RgbImage::from_pixel(width, height, Rgb([40, 80, 120]));
         img.save_with_format(path.as_std_path(), format).unwrap();
+    }
+
+    #[test]
+    fn aspect_ratio_accepts_heroes_and_rejects_headers_and_capsules() {
+        assert!(is_hero_aspect_ratio(1920, 620));
+        assert!(is_hero_aspect_ratio(3840, 1240));
+        assert!(is_hero_aspect_ratio(192, 62));
+        assert!(is_hero_aspect_ratio(300, 100));
+
+        assert!(!is_hero_aspect_ratio(0, 620));
+        assert!(!is_hero_aspect_ratio(1920, 0));
+        assert!(!is_hero_aspect_ratio(460, 215)); // header.jpg (~2.14:1)
+        assert!(!is_hero_aspect_ratio(300, 450)); // library_600x900.jpg
+        assert!(!is_hero_aspect_ratio(1920, 1080)); // 16:9
+        assert!(!is_hero_aspect_ratio(32, 32)); // icon
+        assert!(!is_hero_aspect_ratio(1000, 100)); // 10:1 banner
     }
 
     #[test]
@@ -249,7 +282,10 @@ mod tests {
     #[test]
     fn caches_texture_once_per_game_and_caches_missing_art() {
         let root = temp_dir();
-        let hero = root.join("appcache/librarycache/1245620/library_hero.jpg");
+        // The wrong shape, so the next candidate is used.
+        let square = root.join("appcache/librarycache/1245620/library_hero.jpg");
+        write_solid_image(&square, 200, 200, ImageFormat::Jpeg);
+        let hero = root.join("appcache/librarycache/1245620/d3fec208/library_hero.jpg");
         write_solid_image(&hero, 620, 200, ImageFormat::Jpeg);
 
         let ctx = egui::Context::default();

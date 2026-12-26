@@ -23,9 +23,8 @@
 
 mod places;
 
-use super::summary::{InUse, Layout, Menu};
+use super::summary::{InUse, Layout};
 use crate::characters::layout::{Container, Plain, SaveLayout, u32_at};
-use crate::snapshot::PlayTimes;
 
 /// The main save file. The game's backup (`S0000.sl2.bak`) is another copy.
 pub const MAIN_FILES: [&str; 1] = ["S0000.sl2"];
@@ -52,31 +51,6 @@ pub(crate) const SAVE: SaveLayout = SaveLayout {
     level: None,
     place: |summary| places::name(u32_at(summary, LAYOUT.place_id)),
 };
-
-/// Where the character being played is (see [`Menu::played`]) in the main
-/// save file `current`, named with the game's own text ([`places`]).
-/// `previous` holds the [`play_times`] of the same file in the game's
-/// previous snapshot, if any.
-/// `None` on any doubt: a file that isn't a Sekiro save, a damaged menu
-/// block, no clear character, or a place the game's text doesn't name.
-pub fn detect_location(current: &[u8], previous: Option<&PlayTimes>) -> Option<String> {
-    let menu = read_menu(current)?;
-    let index = menu.played(previous)?;
-    places::name(menu.slots[index].place_id).map(str::to_string)
-}
-
-/// The summaries in `bytes`, when it's a Sekiro save whose menu block
-/// matches its MD5.
-fn read_menu(bytes: &[u8]) -> Option<Menu> {
-    LAYOUT.read(&SAVE.menu(bytes)?)
-}
-
-/// The play times the game's next snapshot compares with this file's (see
-/// [`PlayTimes`]), when `bytes` is a Sekiro save whose menu block
-/// matches its MD5.
-pub fn play_times(bytes: &[u8]) -> Option<PlayTimes> {
-    read_menu(bytes).map(|menu| menu.recorded())
-}
 
 #[cfg(test)]
 pub(crate) mod fake {
@@ -162,11 +136,7 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::{self, Character, ME, save};
     use super::*;
-
-    /// [`super::detect_location`], given the previous file itself.
-    fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
-        super::detect_location(current, previous.and_then(play_times).as_ref())
-    }
+    use crate::characters::layout::testing::{refused_copy, shown};
 
     fn two(seconds: [u32; 2]) -> Vec<u8> {
         save(&[
@@ -184,56 +154,27 @@ mod tests {
     }
 
     #[test]
-    fn the_played_character_s_place_is_named_with_the_game_s_text() {
-        // Play times past 16 bits, so reading them 2 bytes early would
-        // order them differently.
-        let before = two([310_765, 60_000]);
-        // No previous snapshot: the most played character.
-        assert_eq!(
-            detect_location(&before, None).as_deref(),
-            Some("Ashina Outskirts")
-        );
-        // Slot 3 was played since. The game's text has a double space in
-        // this name; the table doesn't.
-        let after = two([310_765, 60_100]);
-        assert_eq!(
-            detect_location(&after, Some(&before)).as_deref(),
-            Some("Senpou Temple, Mt. Kongo")
-        );
-        // Both changed: no clear character.
-        assert_eq!(
-            detect_location(&two([310_766, 60_100]), Some(&before)),
-            None
-        );
-        // A previous save that can't be read is no previous save.
-        assert_eq!(
-            detect_location(&after, Some(b"BND4")).as_deref(),
-            Some("Ashina Outskirts")
-        );
-    }
-
-    #[test]
     fn doubt_gives_no_location() {
         let unknown = save(&[Character {
             slot: 0,
             seconds_played: 60,
             place_id: 99_999,
         }]);
-        assert_eq!(detect_location(&unknown, None), None);
-        assert_eq!(detect_location(&save(&[]), None), None);
+        assert_eq!(SAVE.detect_location(&unknown, None), None);
+        assert_eq!(SAVE.detect_location(&save(&[]), None), None);
 
         // A menu block that doesn't match its MD5.
         let mut damaged = two([1, 2]);
         damaged[fake::MENU + 1] ^= 1;
-        assert_eq!(detect_location(&damaged, None), None);
+        assert_eq!(SAVE.detect_location(&damaged, None), None);
 
         // Not a Sekiro save: too short, no BND4 header, or an Elden Ring
         // save, whose bytes there are a slot's data.
         let whole = two([1, 2]);
-        assert_eq!(detect_location(&whole[..whole.len() / 2], None), None);
+        assert_eq!(SAVE.detect_location(&whole[..whole.len() / 2], None), None);
         let mut headless = whole.clone();
         headless[0] = b'X';
-        assert_eq!(detect_location(&headless, None), None);
+        assert_eq!(SAVE.detect_location(&headless, None), None);
         let elden_ring = crate::characters::elden_ring::fake::save(
             ME,
             &[crate::characters::elden_ring::fake::Character {
@@ -243,7 +184,7 @@ mod tests {
                 fill: 7,
             }],
         );
-        assert_eq!(detect_location(&elden_ring, None), None);
+        assert_eq!(SAVE.detect_location(&elden_ring, None), None);
     }
 
     const FRIEND: u64 = 76_561_198_000_000_777;
@@ -261,30 +202,24 @@ mod tests {
         let bytes = save(&[character(0, 3_725, 1100), character(3, 60_000, 2000)]);
         let info = SAVE.read(&bytes).unwrap();
         assert_eq!(info.steam_id64, Some(ME));
-        let slots: Vec<_> = info
-            .slots
-            .iter()
-            .map(|slot| {
-                (
-                    slot.active,
-                    slot.seconds_played,
-                    slot.place,
-                    slot.checksum_ok,
-                )
-            })
-            .collect();
-        assert_eq!(slots[0], (true, 3_725, Some("Ashina Outskirts"), true));
+        // Sekiro's load menu shows no names or levels.
+        let slots: Vec<_> = info.slots.iter().map(shown).collect();
+        assert_eq!(
+            slots[0],
+            (true, None, None, 3_725, Some("Ashina Outskirts"), true)
+        );
         assert_eq!(
             slots[3],
-            (true, 60_000, Some("Senpou Temple, Mt. Kongo"), true)
+            (
+                true,
+                None,
+                None,
+                60_000,
+                Some("Senpou Temple, Mt. Kongo"),
+                true
+            )
         );
-        assert_eq!(slots[1], (false, 0, None, true));
-        // Sekiro's load menu shows no names or levels.
-        assert!(
-            info.slots
-                .iter()
-                .all(|slot| slot.name.is_none() && slot.level.is_none())
-        );
+        assert_eq!(slots[1], (false, None, None, 0, None, true));
     }
 
     #[test]
@@ -352,14 +287,7 @@ mod tests {
     fn refuses_empty_or_damaged_slots_and_menu_blocks() {
         let good = save(&[character(0, 3_725, 1100)]);
         let copy = |source: &[u8], from: usize, target: &[u8], to: usize| {
-            let mut written = target.to_vec();
-            let error = SAVE
-                .copy_character(source, from, &mut written, to)
-                .unwrap_err()
-                .to_string();
-            // Nothing was written.
-            assert_eq!(written, target);
-            error
+            refused_copy(&SAVE, source, from, target, to)
         };
         assert!(copy(&good, 4, &good, 1).contains("slot 5 of the source save is empty"));
         assert!(copy(&good, 0, &good, 10).contains("slot 11 doesn't exist"));

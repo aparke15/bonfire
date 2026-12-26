@@ -30,9 +30,8 @@
 
 mod places;
 
-use super::summary::{InUse, Layout, Menu};
+use super::summary::{InUse, Layout};
 use crate::characters::layout::{Container, Encrypted, Level, SaveLayout, u32_at};
-use crate::snapshot::PlayTimes;
 
 /// The original release's main save file. The game's backup
 /// (`DARKSII0000.sl2.bak`) is another copy.
@@ -84,59 +83,10 @@ const fn save_layout(what: &'static str, key: [u8; 16]) -> SaveLayout {
     }
 }
 
-/// Where the character being played is (see [`Menu::played`]) in the
-/// original release's main save file `current`, named with the game's own
-/// text ([`places`]). `previous` holds the [`play_times`] of the same file
-/// in the game's previous snapshot, if any. `None` on any doubt: a file
-/// that isn't this release's save, a menu block that doesn't decrypt, no
-/// clear character, or a place the game's text doesn't name.
-pub fn detect_location(current: &[u8], previous: Option<&PlayTimes>) -> Option<String> {
-    detect(&SAVE, current, previous)
-}
-
-/// [`detect_location`] for Scholar of the First Sin.
-pub fn detect_sotfs_location(current: &[u8], previous: Option<&PlayTimes>) -> Option<String> {
-    detect(&SOTFS_SAVE, current, previous)
-}
-
-fn detect(save: &SaveLayout, current: &[u8], previous: Option<&PlayTimes>) -> Option<String> {
-    let menu = read_menu(save, current)?;
-    let index = menu.played(previous)?;
-    places::name(menu.slots[index].place_id).map(str::to_string)
-}
-
-/// The play times the game's next snapshot compares with this file's (see
-/// [`PlayTimes`]), when `bytes` is the original release's save whose menu
-/// block decrypts.
-pub fn play_times(bytes: &[u8]) -> Option<PlayTimes> {
-    read_menu(&SAVE, bytes).map(|menu| menu.recorded())
-}
-
-/// [`play_times`] for Scholar of the First Sin.
-pub fn sotfs_play_times(bytes: &[u8]) -> Option<PlayTimes> {
-    read_menu(&SOTFS_SAVE, bytes).map(|menu| menu.recorded())
-}
-
-/// The summaries in `bytes`, when it's `save`'s release's save whose menu
-/// block decrypts.
-fn read_menu(save: &SaveLayout, bytes: &[u8]) -> Option<Menu> {
-    LAYOUT.read(&save.menu(bytes)?)
-}
-
 #[cfg(test)]
 pub(crate) mod fake {
     use crate::detect::sl2;
-
-    /// A character in a fake save: its slot, play time and place, and the
-    /// name and level the load menu shows.
-    #[derive(Default)]
-    pub struct Character {
-        pub slot: usize,
-        pub seconds_played: u32,
-        pub place_id: u32,
-        pub name: &'static str,
-        pub level: u16,
-    }
+    pub use crate::detect::sl2::fake::Character;
 
     /// The keys as BinderTool and SL2Bonfire publish them, written out apart
     /// from [`KEY`](super::KEY) and [`SOTFS_KEY`](super::SOTFS_KEY) so the
@@ -168,22 +118,18 @@ pub(crate) mod fake {
             seconds[character.slot] = character.seconds_played;
             let summary = 0x506 + character.slot * 0x1F0;
             put(summary, &1u16.to_le_bytes());
-            let name: Vec<u8> = character
-                .name
-                .encode_utf16()
-                .flat_map(u16::to_le_bytes)
-                .collect();
-            put(summary + 0x4, &name);
+            put(summary + 0x4, &character.utf16_name());
             put(summary + 0x46, &character.seconds_played.to_le_bytes());
             put(summary + 0x4A, &character.place_id.to_le_bytes());
-            put(summary + 0x4E, &character.level.to_le_bytes());
+            put(summary + 0x4E, &(character.level as u16).to_le_bytes());
             // What follows the level in real saves, which a u32 would take
             // in.
             put(summary + 0x50, &[8]);
             // The summary's last byte, to check the whole summary moves.
             put(summary + 0x1EF, &[character.slot as u8 + 1]);
         }
-        let slots = SLOT_DATA_LENS.iter().enumerate().flat_map(|(part, &len)| {
+        let mut data = vec![menu];
+        data.extend(SLOT_DATA_LENS.iter().enumerate().flat_map(|(part, &len)| {
             seconds.map(|seconds| {
                 let mut data = vec![0u8; 4 + len as usize];
                 data[..4].copy_from_slice(&len.to_le_bytes());
@@ -191,69 +137,30 @@ pub(crate) mod fake {
                 data[8] = part as u8 + 1;
                 data
             })
-        });
+        }));
         // The two entries after the slots: 4 bytes of data, 48 in all.
-        let rest = [0u32.to_le_bytes().to_vec(), 0u32.to_le_bytes().to_vec()];
-        let key = self::key(key);
-        let entries: Vec<_> = [menu]
-            .into_iter()
-            .chain(slots)
-            .chain(rest)
-            .enumerate()
-            .map(|(index, data)| sl2::seal(&data, &key, &[index as u8 + 1; 16]))
-            .collect();
-        sl2::fake::container(&entries.iter().map(Vec::as_slice).collect::<Vec<_>>())
+        data.extend([0u32.to_le_bytes().to_vec(), 0u32.to_le_bytes().to_vec()]);
+        sl2::fake::sealed(&data, &self::key(key))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::fake::{self, Character, ORIGINAL, SOTFS, save};
+    use super::fake::{self, ORIGINAL, SOTFS, save};
     use super::*;
-    use crate::detect::{ds3, sl2};
+    use crate::characters::layout::testing::{refused_copy, shown};
+    use crate::detect::{
+        ds3,
+        sl2::{
+            self,
+            fake::{character, characters, damage, entry},
+        },
+    };
     use std::ops::Range;
-
-    /// [`super::detect_location`], given the previous file itself.
-    fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
-        super::detect_location(current, previous.and_then(play_times).as_ref())
-    }
-
-    /// [`super::detect_sotfs_location`], given the previous file itself.
-    fn detect_sotfs_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
-        super::detect_sotfs_location(current, previous.and_then(sotfs_play_times).as_ref())
-    }
-
-    fn character(slot: usize, seconds_played: u32, place_id: u32) -> Character {
-        Character {
-            slot,
-            seconds_played,
-            place_id,
-            ..Default::default()
-        }
-    }
-
-    /// The original release's save as seen in real ones: the main character
-    /// in Majula and an unnamed one in Things Betwixt. Their play times pass
-    /// 16 bits, so reading them 2 bytes early or late would order them
-    /// differently.
-    fn two(seconds: [u32; 2]) -> Vec<u8> {
-        save(
-            ORIGINAL,
-            &[
-                character(0, seconds[0], 10_040_000),
-                character(1, seconds[1], 10_020_000),
-            ],
-        )
-    }
 
     /// The fake's menu block, its first entry, ends after the 23 entry
     /// headers, its MD5 and IV, and the padded data.
     const MENU_END: usize = 0x40 + 23 * 0x20 + 0x10 + 0x10 + 0x1A90;
-
-    fn damaged(mut save: Vec<u8>) -> Vec<u8> {
-        save[MENU_END - 1] ^= 1;
-        save
-    }
 
     /// `save`, encrypted with `key`, with slot `slot`'s in-use flag cleared
     /// and the rest of its summary kept, as an empty slot can keep what an
@@ -265,67 +172,21 @@ mod tests {
     }
 
     #[test]
-    fn the_played_character_s_place_is_named_with_the_game_s_text() {
-        let before = two([247_627, 60_000]);
-        // No previous snapshot: the most played character.
-        assert_eq!(detect_location(&before, None).as_deref(), Some("Majula"));
-        // The second slot was played since.
-        let after = two([247_627, 60_100]);
-        assert_eq!(
-            detect_location(&after, Some(&before)).as_deref(),
-            Some("Things Betwixt")
-        );
-        // A previous save that doesn't decrypt is no previous save.
-        assert_eq!(
-            detect_location(&after, Some(&damaged(before))).as_deref(),
-            Some("Majula")
-        );
-    }
-
-    #[test]
-    fn each_release_reads_its_own_saves_with_its_own_key() {
-        let sotfs = save(SOTFS, &[character(0, 192_573, 10_150_000)]);
-        assert_eq!(
-            detect_sotfs_location(&sotfs, None).as_deref(),
-            Some("Aldia's Keep")
-        );
-        assert_eq!(detect_location(&sotfs, None), None);
-        let original = two([247_627, 60_000]);
-        assert_eq!(detect_sotfs_location(&original, None), None);
-    }
-
-    #[test]
     fn a_slot_is_in_use_by_its_flag() {
         let saved = save(
             ORIGINAL,
-            &[character(0, 100, 10_040_000), character(2, 999_999, 0)],
+            &characters(&[(0, 100, 10_040_000), (2, 999_999, 0)]),
         );
         // In use with no map, and the most played: no place to name.
-        assert_eq!(detect_location(&saved, None), None);
+        assert_eq!(SAVE.detect_location(&saved, None), None);
         // With its flag cleared, it's not a character the load menu lists,
         // though its summary still has the most play time.
         let cleared = with_flag_cleared(&saved, ORIGINAL, 2);
-        assert_eq!(detect_location(&cleared, None).as_deref(), Some("Majula"));
-        assert!(!SAVE.read(&cleared).unwrap().slots[2].active);
-    }
-
-    #[test]
-    fn doubt_gives_no_location() {
-        // A place the game's text doesn't name, or no characters.
-        let unknown = save(ORIGINAL, &[character(0, 60, 10_999_999)]);
-        assert_eq!(detect_location(&unknown, None), None);
-        assert_eq!(detect_location(&save(ORIGINAL, &[]), None), None);
-        // A damaged menu block, a file cut short in it.
-        let saved = two([1, 2]);
         assert_eq!(
-            detect_location(&saved, None).as_deref(),
-            Some("Things Betwixt")
+            SAVE.detect_location(&cleared, None).as_deref(),
+            Some("Majula")
         );
-        assert_eq!(detect_location(&damaged(saved.clone()), None), None);
-        assert_eq!(detect_location(&saved[..MENU_END - 1], None), None);
-        // Another game's save.
-        assert_eq!(detect_location(b"", None), None);
-        assert_eq!(detect_location(&ds3::fake::save(&[]), None), None);
+        assert!(!SAVE.read(&cleared).unwrap().slots[2].active);
     }
 
     /// Both releases' saves, and their keys.
@@ -337,26 +198,10 @@ mod tests {
         save(
             key,
             &[
-                Character {
-                    slot: 0,
-                    seconds_played: 247_627,
-                    place_id: 10_040_000,
-                    name: "Knight",
-                    level: 300,
-                },
-                Character {
-                    slot: 3,
-                    seconds_played: 22,
-                    place_id: 10_020_000,
-                    name: "",
-                    level: 1,
-                },
+                character(0, "Knight", 300, 247_627, 10_040_000),
+                character(3, "", 1, 22, 10_020_000),
             ],
         )
-    }
-
-    fn entry(save: &[u8], index: usize) -> &[u8] {
-        sl2::entry(save, index).unwrap()
     }
 
     fn menu(layout: &SaveLayout, save: &[u8]) -> Vec<u8> {
@@ -367,34 +212,13 @@ mod tests {
         0x506 + slot * 0x1F0..0x506 + (slot + 1) * 0x1F0
     }
 
-    /// `save` with a byte of entry `index` flipped, so it fails its MD5.
-    fn damage(save: &[u8], index: usize) -> Vec<u8> {
-        let mut save = save.to_vec();
-        let at = sl2::entry_range(&save, index).unwrap().start + 0x30;
-        save[at] ^= 1;
-        save
-    }
-
     #[test]
     fn reads_the_slots_for_moving_characters_in_either_release() {
         for (layout, key) in RELEASES {
             let saved = knight_and_newcomer(key);
             let info = layout.read(&saved).unwrap();
             assert_eq!(info.steam_id64, None);
-            let slots: Vec<_> = info
-                .slots
-                .iter()
-                .map(|slot| {
-                    (
-                        slot.active,
-                        slot.name.as_deref(),
-                        slot.level,
-                        slot.seconds_played,
-                        slot.place,
-                        slot.checksum_ok,
-                    )
-                })
-                .collect();
+            let slots: Vec<_> = info.slots.iter().map(shown).collect();
             let knight = (
                 true,
                 Some("Knight"),
@@ -418,14 +242,7 @@ mod tests {
     fn copies_a_character_with_both_its_entries_in_either_release() {
         for (layout, key) in RELEASES {
             let source = knight_and_newcomer(key);
-            let thief = Character {
-                slot: 1,
-                seconds_played: 100,
-                place_id: 10_040_000,
-                name: "Thief",
-                level: 5,
-            };
-            let original = save(key, &[thief]);
+            let original = save(key, &[character(1, "Thief", 5, 100, 10_040_000)]);
             let mut target = original.clone();
             let report = layout.copy_character(&source, 0, &mut target, 5).unwrap();
             assert_eq!(report.name.as_deref(), Some("Knight"));
@@ -460,20 +277,12 @@ mod tests {
     }
 
     #[test]
-    fn refuses_empty_or_damaged_slots_and_menu_blocks() {
+    fn refuses_empty_or_damaged_slots_and_other_saves() {
         for (layout, key) in RELEASES {
             let good = knight_and_newcomer(key);
             let copy = |source: &[u8], from: usize, target: &[u8], to: usize| {
-                let mut written = target.to_vec();
-                let error = layout
-                    .copy_character(source, from, &mut written, to)
-                    .unwrap_err()
-                    .to_string();
-                // Nothing was written.
-                assert_eq!(written, target);
-                error
+                refused_copy(layout, source, from, target, to)
             };
-            assert!(copy(&good, 4, &good, 1).contains("slot 5 of the source save is empty"));
             let cleared = with_flag_cleared(&good, key, 3);
             assert!(copy(&cleared, 3, &good, 1).contains("slot 4 of the source save is empty"));
             // Either of the slot's entries damaged.
@@ -481,9 +290,6 @@ mod tests {
                 let error = copy(&damage(&good, entry), 0, &good, 2);
                 assert!(error.contains("slot 1 of the source save fails"), "{error}");
             }
-            let damaged_menu = damage(&good, 0);
-            assert!(copy(&damaged_menu, 0, &good, 1).contains("source save's menu block"));
-            assert!(copy(&good, 0, &damaged_menu, 1).contains("your save's menu block"));
             assert!(layout.read(&good[..MENU_END - 1]).is_err());
         }
 

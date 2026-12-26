@@ -5,15 +5,9 @@ use crate::{
 use camino::{Utf8Path, Utf8PathBuf};
 use std::{
     collections::{HashMap, HashSet},
-    fs::{self, File},
-    io::{BufReader, Read},
+    fs,
+    io::ErrorKind,
 };
-
-/// Steam library heroes are 1920×620 (≈ 3.10:1), while library headers are
-/// 460×215 (≈ 2.14:1) and capsules are 300×450 (0.67:1). Accept only images
-/// roughly 3:1 so non-hero images are ignored.
-pub const HERO_ASPECT_MIN: f32 = 2.5;
-pub const HERO_ASPECT_MAX: f32 = 3.7;
 
 #[derive(Debug, Clone)]
 pub struct SteamInstall {
@@ -47,10 +41,8 @@ pub struct SteamApp {
 /// `appids` are installed in them. Roots without a `libraryfolders.vdf` are
 /// skipped.
 ///
-/// Only the manifests of `appids` are read: Steam names each one
-/// `appmanifest_<appid>.acf`, so the others in a library are passed over by
-/// name. A manifest whose name holds no app ID is read and judged by the ID
-/// inside it.
+/// Only the manifests of `appids` are read; Steam names each one
+/// `appmanifest_<appid>.acf`.
 pub fn discover(roots: &[Utf8PathBuf], appids: &HashSet<u32>) -> anyhow::Result<SteamInstall> {
     let mut found_roots = vec![];
     let mut libraries = vec![];
@@ -78,29 +70,12 @@ pub fn discover(roots: &[Utf8PathBuf], appids: &HashSet<u32>) -> anyhow::Result<
     let mut apps = HashMap::new();
 
     for lib in &libraries {
-        for entry in fs::read_dir(lib)? {
-            let entry = entry?;
-            let file_name = entry.file_name().to_string_lossy().to_string();
-
-            let Some(name_id) = file_name
-                .strip_prefix("appmanifest_")
-                .and_then(|rest| rest.strip_suffix(".acf"))
-            else {
-                continue;
+        for &appid in appids {
+            let txt = match fs::read_to_string(lib.join(format!("appmanifest_{appid}.acf"))) {
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                txt => txt?,
             };
-            if name_id
-                .parse::<u32>()
-                .is_ok_and(|appid| !appids.contains(&appid))
-            {
-                continue;
-            }
-
-            let txt = fs::read_to_string(entry.path())?;
-
-            let Some(appid) = parse_vdf_value(&txt, "appid").and_then(|s| s.parse().ok()) else {
-                continue;
-            };
-            if !appids.contains(&appid) {
+            if parse_vdf_value(&txt, "appid") != Some(appid.to_string()) {
                 continue;
             }
 
@@ -126,19 +101,10 @@ pub fn discover(roots: &[Utf8PathBuf], appids: &HashSet<u32>) -> anyhow::Result<
     })
 }
 
-/// True when `(width, height)` has an aspect ratio roughly 3:1 (like Steam's
-/// 1920×620 library heroes).
-pub fn is_hero_aspect_ratio(width: u32, height: u32) -> bool {
-    if width == 0 || height == 0 {
-        return false;
-    }
-    let ratio = width as f32 / height as f32;
-    (HERO_ASPECT_MIN..=HERO_ASPECT_MAX).contains(&ratio)
-}
-
-/// Finds locally cached Steam library hero art for `appid` across `roots`.
-/// Uses only files the player's own Steam client has already cached on disk;
-/// never performs network access.
+/// Finds locally cached Steam library hero art for `appid` across `roots`,
+/// best first. Uses only files the player's own Steam client has already
+/// cached on disk; never performs network access. The caller decodes them and
+/// takes the first that is an image of the right shape.
 ///
 /// Lookup order (matched by file name; only the subfolder in step 3 may be
 /// hashed):
@@ -152,160 +118,50 @@ pub fn is_hero_aspect_ratio(width: u32, height: u32) -> bool {
 /// 3. Hashed-subfolder library cache (e.g. Elden Ring Nightreign, app 2622380):
 ///    `<steam_root>/appcache/librarycache/<appid>/*/library_hero.jpg`,
 ///    searching one level of subfolders only.
-/// 4. Nothing found → `None` (caller shows the plain card).
 ///
-/// Candidate images whose PNG/JPEG header dimensions are unreadable or do not
-/// match a roughly 3:1 aspect ratio ([`is_hero_aspect_ratio`]) are ignored.
-/// When a `library_hero.jpg` is found in steps 2 or 3, an adjacent
-/// `library_hero_blur.jpg` (192×62) with a valid aspect ratio is returned
-/// alongside it as a fast placeholder.
-pub fn find_hero_art(
-    roots: &[Utf8PathBuf],
-    appid: u32,
-    steam_id64: Option<&str>,
-) -> Option<HeroArt> {
+/// For steps 2 and 3, an adjacent `library_hero_blur.jpg` (192×62) is
+/// returned alongside as a fast placeholder.
+pub fn find_hero_art(roots: &[Utf8PathBuf], appid: u32, steam_id64: Option<&str>) -> Vec<HeroArt> {
+    let mut found = Vec::new();
     if let Some(id) = steam_id64.and_then(|id| parse_steam_id64(id).ok()) {
         let account_dir = SteamIdToken::AccountId.format(id);
         for root in roots {
             let grid_dir = root.join("userdata").join(&account_dir).join("config/grid");
             for ext in ["png", "jpg"] {
-                let candidate = grid_dir.join(format!("{appid}_hero.{ext}"));
-                if is_valid_hero_image(&candidate) {
-                    return Some(HeroArt {
-                        hero: candidate,
-                        blur: None,
-                    });
-                }
+                found.push(HeroArt {
+                    hero: grid_dir.join(format!("{appid}_hero.{ext}")),
+                    blur: None,
+                });
             }
         }
     }
 
-    let appid_str = appid.to_string();
-
-    for root in roots {
-        let app_dir = root.join("appcache/librarycache").join(&appid_str);
-        if let Some(found) = library_hero_in_dir(&app_dir) {
-            return Some(found);
-        }
-    }
-
-    for root in roots {
-        let app_dir = root.join("appcache/librarycache").join(&appid_str);
-        let Ok(entries) = fs::read_dir(&app_dir) else {
+    let app_dirs = roots
+        .iter()
+        .map(|root| root.join(format!("appcache/librarycache/{appid}")))
+        .collect::<Vec<_>>();
+    found.extend(app_dirs.iter().map(|dir| library_hero_in_dir(dir)));
+    for app_dir in &app_dirs {
+        let Ok(entries) = app_dir.read_dir_utf8() else {
             continue;
         };
-        let mut subdirs: Vec<Utf8PathBuf> = entries
+        let mut subdirs = entries
             .filter_map(Result::ok)
-            .filter(|entry| entry.path().is_dir())
-            .filter_map(|entry| Utf8PathBuf::from_path_buf(entry.path()).ok())
-            .collect();
+            .map(|entry| entry.into_path())
+            .collect::<Vec<_>>();
         subdirs.sort();
-        for subdir in subdirs {
-            if let Some(found) = library_hero_in_dir(&subdir) {
-                return Some(found);
-            }
-        }
+        found.extend(subdirs.iter().map(|dir| library_hero_in_dir(dir)));
     }
 
-    None
+    found.retain(|art| art.hero.is_file());
+    found
 }
 
-fn library_hero_in_dir(dir: &Utf8Path) -> Option<HeroArt> {
-    let hero = dir.join("library_hero.jpg");
-    if !is_valid_hero_image(&hero) {
-        return None;
+fn library_hero_in_dir(dir: &Utf8Path) -> HeroArt {
+    HeroArt {
+        hero: dir.join("library_hero.jpg"),
+        blur: Some(dir.join("library_hero_blur.jpg")).filter(|blur| blur.is_file()),
     }
-    let blur = dir.join("library_hero_blur.jpg");
-    let blur = is_valid_hero_image(&blur).then_some(blur);
-    Some(HeroArt { hero, blur })
-}
-
-fn is_valid_hero_image(path: &Utf8Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    image_dimensions(path).is_some_and(|(w, h)| is_hero_aspect_ratio(w, h))
-}
-
-/// Reads `(width, height)` from a PNG or JPEG header without decoding the
-/// image body. Returns `None` for unreadable, truncated, or unsupported files.
-fn image_dimensions(path: &Utf8Path) -> Option<(u32, u32)> {
-    let file = File::open(path).ok()?;
-    let mut reader = BufReader::new(file);
-    let mut magic = [0u8; 2];
-    reader.read_exact(&mut magic).ok()?;
-
-    if magic == [0x89, b'P'] {
-        read_png_dimensions(&mut reader)
-    } else if magic == [0xFF, 0xD8] {
-        read_jpeg_dimensions(&mut reader)
-    } else {
-        None
-    }
-}
-
-fn read_png_dimensions(reader: &mut BufReader<File>) -> Option<(u32, u32)> {
-    let mut rest = [0u8; 22];
-    reader.read_exact(&mut rest).ok()?;
-    // Remaining 6 bytes of the 8-byte PNG signature, then 4-byte chunk length,
-    // then "IHDR", then 4-byte big-endian width and 4-byte big-endian height.
-    if &rest[0..6] != b"NG\r\n\x1a\n" || &rest[10..14] != b"IHDR" {
-        return None;
-    }
-    let width = u32::from_be_bytes([rest[14], rest[15], rest[16], rest[17]]);
-    let height = u32::from_be_bytes([rest[18], rest[19], rest[20], rest[21]]);
-    Some((width, height))
-}
-
-fn read_jpeg_dimensions(reader: &mut BufReader<File>) -> Option<(u32, u32)> {
-    for _ in 0..4096 {
-        let mut byte = [0u8; 1];
-        reader.read_exact(&mut byte).ok()?;
-        if byte[0] != 0xFF {
-            return None;
-        }
-        // Skip any fill 0xFF bytes before the marker code.
-        let marker = loop {
-            reader.read_exact(&mut byte).ok()?;
-            if byte[0] != 0xFF {
-                break byte[0];
-            }
-        };
-        // End of image or start of scan: no SOF frame header ahead.
-        if marker == 0xD9 || marker == 0xDA {
-            return None;
-        }
-        // Standalone markers with no payload length.
-        if marker == 0x00 || marker == 0x01 || (0xD0..=0xD8).contains(&marker) {
-            continue;
-        }
-        let mut len_bytes = [0u8; 2];
-        reader.read_exact(&mut len_bytes).ok()?;
-        let length = u16::from_be_bytes(len_bytes);
-        if length < 2 {
-            return None;
-        }
-        let payload_len = usize::from(length - 2);
-        if is_jpeg_sof(marker) {
-            if payload_len < 5 {
-                return None;
-            }
-            let mut sof = [0u8; 5];
-            reader.read_exact(&mut sof).ok()?;
-            let height = u32::from(u16::from_be_bytes([sof[1], sof[2]]));
-            let width = u32::from(u16::from_be_bytes([sof[3], sof[4]]));
-            return Some((width, height));
-        }
-        reader.seek_relative(payload_len as i64).ok()?;
-    }
-    None
-}
-
-fn is_jpeg_sof(marker: u8) -> bool {
-    matches!(
-        marker,
-        0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
-    )
 }
 
 /// Where Steam is usually installed on this host. Called once, while
@@ -443,62 +299,22 @@ mod tests {
         .unwrap();
         // Unrelated and unreadable: reading it would fail the discovery.
         fs::write(steamapps.join("appmanifest_730.acf"), [0xFF, 0xFE, 0x00]).unwrap();
-        // A name without an app ID: read, and kept only for an app asked for.
-        fs::write(
-            steamapps.join("appmanifest_copy.acf"),
-            app_manifest(1245620, "ELDEN RING"),
-        )
-        .unwrap();
-        fs::write(
-            steamapps.join("appmanifest_other.acf"),
-            app_manifest(570, "Dota 2"),
-        )
-        .unwrap();
 
-        let install = discover(
-            &[root.to_path_buf()],
-            &HashSet::from([374320, 1245620, 814380]),
-        )
-        .unwrap();
+        let install = discover(&[root.to_path_buf()], &HashSet::from([374320, 814380])).unwrap();
 
-        let mut found = install.apps.keys().copied().collect::<Vec<_>>();
-        found.sort();
-        assert_eq!(found, [374320, 1245620]);
+        assert_eq!(install.apps.len(), 1);
         assert_eq!(install.apps[&374320].name, "DARK SOULS III");
         assert_eq!(
-            install.apps[&1245620].install_dir,
-            steamapps.join("common/ELDEN RING")
+            install.apps[&374320].install_dir,
+            steamapps.join("common/DARK SOULS III")
         );
         assert_eq!(install.roots, [root.to_path_buf()]);
         assert_eq!(install.libraries, [steamapps]);
     }
 
-    fn write_png_header(path: &Utf8Path, width: u32, height: u32) {
+    fn write_file(path: &Utf8Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut bytes = Vec::with_capacity(24);
-        bytes.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-        bytes.extend_from_slice(&13u32.to_be_bytes());
-        bytes.extend_from_slice(b"IHDR");
-        bytes.extend_from_slice(&width.to_be_bytes());
-        bytes.extend_from_slice(&height.to_be_bytes());
-        fs::write(path, bytes).unwrap();
-    }
-
-    fn write_jpeg_header(path: &Utf8Path, width: u16, height: u16) {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut bytes = Vec::new();
-        // SOI
-        bytes.extend_from_slice(&[0xFF, 0xD8]);
-        // APP0 segment with a dummy payload to exercise segment skipping.
-        bytes.extend_from_slice(&[0xFF, 0xE0, 0x00, 0x06, b'J', b'F', b'I', b'F']);
-        // SOF0 with precision=8, height, width, 3 components.
-        bytes.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 0x08]);
-        bytes.extend_from_slice(&height.to_be_bytes());
-        bytes.extend_from_slice(&width.to_be_bytes());
-        bytes.extend_from_slice(&[0x03, 0x01, 0x11, 0x00]);
-        // EOI
-        bytes.extend_from_slice(&[0xFF, 0xD9]);
-        fs::write(path, bytes).unwrap();
+        fs::write(path, b"art").unwrap();
     }
 
     fn fake_steam_root() -> TestDir {
@@ -514,33 +330,21 @@ mod tests {
     }
 
     #[test]
-    fn aspect_ratio_accepts_heroes_and_rejects_headers_and_capsules() {
-        assert!(is_hero_aspect_ratio(1920, 620));
-        assert!(is_hero_aspect_ratio(3840, 1240));
-        assert!(is_hero_aspect_ratio(192, 62));
-        assert!(is_hero_aspect_ratio(300, 100));
-
-        assert!(!is_hero_aspect_ratio(0, 620));
-        assert!(!is_hero_aspect_ratio(1920, 0));
-        assert!(!is_hero_aspect_ratio(460, 215)); // header.jpg (~2.14:1)
-        assert!(!is_hero_aspect_ratio(300, 450)); // library_600x900.jpg
-        assert!(!is_hero_aspect_ratio(1920, 1080)); // 16:9
-        assert!(!is_hero_aspect_ratio(32, 32)); // icon
-        assert!(!is_hero_aspect_ratio(1000, 100)); // 10:1 banner
-    }
-
-    #[test]
     fn finds_flat_librarycache_hero_and_blur() {
         let root = temp_dir();
         let roots = [root.to_path_buf()];
         let hero = root.join("appcache/librarycache/1245620/library_hero.jpg");
         let blur = root.join("appcache/librarycache/1245620/library_hero_blur.jpg");
-        write_jpeg_header(&hero, 1920, 620);
-        write_jpeg_header(&blur, 192, 62);
+        write_file(&hero);
+        write_file(&blur);
 
-        let found = find_hero_art(&roots, 1245620, None).unwrap();
-        assert_eq!(found.hero, hero);
-        assert_eq!(found.blur, Some(blur));
+        assert_eq!(
+            find_hero_art(&roots, 1245620, None),
+            [HeroArt {
+                hero,
+                blur: Some(blur)
+            }]
+        );
     }
 
     #[test]
@@ -549,19 +353,23 @@ mod tests {
         let roots = [root.to_path_buf()];
         // Too deep (two subfolders): must be ignored.
         let too_deep = root.join("appcache/librarycache/2622380/a1b2c3/nested/library_hero.jpg");
-        write_jpeg_header(&too_deep, 1920, 620);
+        write_file(&too_deep);
 
-        assert_eq!(find_hero_art(&roots, 2622380, None), None);
+        assert_eq!(find_hero_art(&roots, 2622380, None), []);
 
         // One subfolder deep (hashed layout like Nightreign): found.
         let hashed = root.join("appcache/librarycache/2622380/d3fec208/library_hero.jpg");
         let blur = root.join("appcache/librarycache/2622380/d3fec208/library_hero_blur.jpg");
-        write_jpeg_header(&hashed, 1920, 620);
-        write_jpeg_header(&blur, 192, 62);
+        write_file(&hashed);
+        write_file(&blur);
 
-        let found = find_hero_art(&roots, 2622380, None).unwrap();
-        assert_eq!(found.hero, hashed);
-        assert_eq!(found.blur, Some(blur));
+        assert_eq!(
+            find_hero_art(&roots, 2622380, None),
+            [HeroArt {
+                hero: hashed,
+                blur: Some(blur)
+            }]
+        );
     }
 
     #[test]
@@ -573,23 +381,24 @@ mod tests {
         let account_id = 39_734_272u32;
 
         let flat = root.join("appcache/librarycache/374320/library_hero.jpg");
-        write_jpeg_header(&flat, 1920, 620);
+        write_file(&flat);
 
         let custom_jpg = root.join(format!("userdata/{account_id}/config/grid/374320_hero.jpg"));
-        write_jpeg_header(&custom_jpg, 1920, 620);
+        write_file(&custom_jpg);
 
-        // Without a Steam ID, flat librarycache wins.
-        assert_eq!(find_hero_art(&roots, 374320, None).unwrap().hero, flat);
-        // With the Steam ID, custom grid jpg beats flat librarycache.
-        let found = find_hero_art(&roots, 374320, Some(steam_id64)).unwrap();
-        assert_eq!(found.hero, custom_jpg);
-        assert_eq!(found.blur, None);
-
-        // Custom grid png beats custom grid jpg.
         let custom_png = root.join(format!("userdata/{account_id}/config/grid/374320_hero.png"));
-        write_png_header(&custom_png, 1920, 620);
-        let found = find_hero_art(&roots, 374320, Some(steam_id64)).unwrap();
-        assert_eq!(found.hero, custom_png);
-        assert_eq!(found.blur, None);
+        write_file(&custom_png);
+
+        let heroes = |steam_id64| {
+            find_hero_art(&roots, 374320, steam_id64)
+                .into_iter()
+                .map(|art| art.hero)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            heroes(Some(steam_id64)),
+            [custom_png, custom_jpg, flat.clone()]
+        );
+        assert_eq!(heroes(None), [flat]);
     }
 }

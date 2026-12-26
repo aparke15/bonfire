@@ -23,9 +23,8 @@
 
 mod places;
 
-use super::summary::{InUse, Layout, Menu};
+use super::summary::{InUse, Layout};
 use crate::characters::layout::{Container, Encrypted, Level, SaveLayout, u32_at};
-use crate::snapshot::PlayTimes;
 
 /// The main save file. The game's backup (`DRAKS0005.sl2.bak`) is another
 /// copy.
@@ -64,46 +63,10 @@ pub(crate) const SAVE: SaveLayout = SaveLayout {
     place: |summary| places::name(u32_at(summary, LAYOUT.place_id)),
 };
 
-/// Where the character being played is (see [`Menu::played`]) in the main
-/// save file `current`, named with the game's own text ([`places`]).
-/// `previous` holds the [`play_times`] of the same file in the game's
-/// previous snapshot, if any.
-/// `None` on any doubt: a file that isn't a Dark Souls Remastered save, a
-/// menu block that doesn't decrypt, no clear character, or a place the
-/// game's text doesn't name.
-pub fn detect_location(current: &[u8], previous: Option<&PlayTimes>) -> Option<String> {
-    let menu = read_menu(current)?;
-    let index = menu.played(previous)?;
-    places::name(menu.slots[index].place_id).map(str::to_string)
-}
-
-/// The summaries in `bytes`, when it's a Dark Souls Remastered save whose
-/// menu block decrypts.
-fn read_menu(bytes: &[u8]) -> Option<Menu> {
-    LAYOUT.read(&SAVE.menu(bytes)?)
-}
-
-/// The play times the game's next snapshot compares with this file's (see
-/// [`PlayTimes`]), when `bytes` is a Dark Souls Remastered save whose
-/// menu block decrypts.
-pub fn play_times(bytes: &[u8]) -> Option<PlayTimes> {
-    read_menu(bytes).map(|menu| menu.recorded())
-}
-
 #[cfg(test)]
 pub(crate) mod fake {
     use crate::detect::sl2;
-
-    /// A character in a fake save: its slot, play time and place, and the
-    /// name and level the load menu shows.
-    #[derive(Default)]
-    pub struct Character {
-        pub slot: usize,
-        pub seconds_played: u32,
-        pub place_id: u32,
-        pub name: &'static str,
-        pub level: u32,
-    }
+    pub use crate::detect::sl2::fake::Character;
 
     /// The key as SL2Bonfire publishes it, written out apart from [`KEY`](super::KEY),
     /// so the tests check it.
@@ -112,18 +75,13 @@ pub(crate) mod fake {
         key.try_into().unwrap()
     }
 
-    /// A save with `characters`, encrypted with [`key`].
-    pub fn save(characters: &[Character]) -> Vec<u8> {
-        save_with_key(characters, &key())
-    }
-
     /// A save with `characters`, holding just what [`super::SAVE`] reads,
-    /// each entry with its own IV. The offsets are written out rather than
+    /// encrypted with [`key`], each entry with its own IV. The offsets are written out rather than
     /// taken from [`LAYOUT`](super::LAYOUT), so the tests check the layout too: they're the
     /// ones read from real saves (see the module docs). A slot's data is
     /// `SLOT_DATA_LEN` bytes rather than `0x60000`, starting with the
     /// character's play time, so copies can be told apart.
-    pub fn save_with_key(characters: &[Character], key: &[u8; 16]) -> Vec<u8> {
+    pub fn save(characters: &[Character]) -> Vec<u8> {
         let mut slots = vec![slot_data(0); 10];
         let mut menu = vec![0u8; 4 + 0x6_0000];
         let mut put = |at: usize, value: &[u8]| menu[at..at + value.len()].copy_from_slice(value);
@@ -132,25 +90,14 @@ pub(crate) mod fake {
             slots[character.slot] = slot_data(character.seconds_played);
             let summary = 0xC4 + character.slot * 0x190;
             put(0xB4 + character.slot, &[1]);
-            let name: Vec<u8> = character
-                .name
-                .encode_utf16()
-                .flat_map(u16::to_le_bytes)
-                .collect();
-            put(summary, &name);
+            put(summary, &character.utf16_name());
             put(summary + 0x24, &character.level.to_le_bytes());
             put(summary + 0x28, &character.seconds_played.to_le_bytes());
             put(summary + 0x34, &character.place_id.to_le_bytes());
             // The summary's last byte, to check the whole summary moves.
             put(summary + 0x18F, &[character.slot as u8 + 1]);
         }
-        let entries: Vec<_> = slots
-            .iter()
-            .chain([&menu])
-            .enumerate()
-            .map(|(index, data)| sl2::seal(data, key, &[index as u8 + 1; 16]))
-            .collect();
-        sl2::fake::container(&entries.iter().map(Vec::as_slice).collect::<Vec<_>>())
+        sl2::fake::sealed(slots.iter().chain([&menu]), &key())
     }
 
     /// The size of a fake slot's data.
@@ -167,110 +114,34 @@ pub(crate) mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::fake::{self, Character, save, save_with_key};
+    use super::fake::{self, save};
     use super::*;
-    use crate::detect::{ds3, sl2};
-
-    /// [`super::detect_location`], given the previous file itself.
-    fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
-        super::detect_location(current, previous.and_then(play_times).as_ref())
-    }
-
-    /// Three characters, as on the route seen in real snapshots: a new one
-    /// in the Northern Undead Asylum, one in the Undead Burg, and the most
-    /// played in Darkroot Basin. Their play times pass 16 bits, so reading
-    /// them 2 bytes early (at Elden Ring's offset) would order them
-    /// differently.
-    fn three(seconds: [u32; 3]) -> Vec<u8> {
-        let places = [1810, 1010, 1201];
-        let characters: Vec<_> = [0, 3, 5]
-            .into_iter()
-            .zip(seconds)
-            .zip(places)
-            .map(|((slot, seconds_played), place_id)| Character {
-                slot,
-                seconds_played,
-                place_id,
-                ..Default::default()
-            })
-            .collect();
-        save(&characters)
-    }
-
-    /// The fake's menu block is its last entry.
-    fn damaged(mut save: Vec<u8>) -> Vec<u8> {
-        let last = save.len() - 1;
-        save[last] ^= 1;
-        save
-    }
-
-    #[test]
-    fn the_played_character_s_place_is_named_with_the_game_s_text() {
-        let before = three([0, 60_000, 187_132]);
-        // No previous snapshot: the most played character.
-        assert_eq!(
-            detect_location(&before, None).as_deref(),
-            Some("Darkroot Basin")
-        );
-        // The new character was played since, then the second.
-        let after = three([60, 60_000, 187_132]);
-        assert_eq!(
-            detect_location(&after, Some(&before)).as_deref(),
-            Some("Northern Undead Asylum")
-        );
-        assert_eq!(
-            detect_location(&three([60, 60_100, 187_132]), Some(&after)).as_deref(),
-            Some("Undead Burg")
-        );
-        // A previous save that doesn't decrypt is no previous save.
-        assert_eq!(
-            detect_location(&after, Some(&damaged(before))).as_deref(),
-            Some("Darkroot Basin")
-        );
-    }
+    use crate::characters::layout::testing::{refused_copy, shown};
+    use crate::detect::{
+        ds3,
+        sl2::{
+            self,
+            fake::{character, characters, damage, entry, with_entry},
+        },
+    };
 
     #[test]
     fn doubt_gives_no_location() {
-        let one = |place_id, key: &[u8; 16]| {
-            let character = Character {
-                slot: 1,
-                seconds_played: 60,
-                place_id,
-                ..Default::default()
-            };
-            save_with_key(&[character], key)
-        };
-        let saved = one(1020, &KEY);
+        let one = |place_id| save(&characters(&[(1, 60, place_id)]));
+        let saved = one(1020);
         assert_eq!(
-            detect_location(&saved, None).as_deref(),
+            SAVE.detect_location(&saved, None).as_deref(),
             Some("Firelink Shrine")
         );
         // A place the game's text doesn't name, or no characters.
-        assert_eq!(detect_location(&one(99_999, &KEY), None), None);
-        assert_eq!(detect_location(&save(&[]), None), None);
-        // Another key, a damaged menu block, a file cut short in it.
-        assert_eq!(detect_location(&one(1020, b"0123456789abcdef"), None), None);
-        assert_eq!(detect_location(&damaged(saved.clone()), None), None);
-        assert_eq!(detect_location(&saved[..saved.len() - 1], None), None);
+        assert_eq!(SAVE.detect_location(&one(99_999), None), None);
+        assert_eq!(SAVE.detect_location(&save(&[]), None), None);
+        // A damaged menu block, a file cut short in it.
+        assert_eq!(SAVE.detect_location(&damage(&saved, 10), None), None);
+        assert_eq!(SAVE.detect_location(&saved[..saved.len() - 1], None), None);
         // Another game's save: Dark Souls III's, with its own key.
-        assert_eq!(detect_location(b"", None), None);
-        assert_eq!(detect_location(&ds3::fake::save(&[]), None), None);
-    }
-
-    fn character(
-        slot: usize,
-        name: &'static str,
-        level: u32,
-        seconds_played: u32,
-        place_id: u32,
-    ) -> Character {
-        Character {
-            slot,
-            seconds_played,
-            place_id,
-            name,
-            level,
-        }
+        assert_eq!(SAVE.detect_location(b"", None), None);
+        assert_eq!(SAVE.detect_location(&ds3::fake::save(&[]), None), None);
     }
 
     /// A character in the Undead Burg, and one in Darkroot Basin.
@@ -281,20 +152,8 @@ mod tests {
         ])
     }
 
-    fn entry(save: &[u8], index: usize) -> &[u8] {
-        sl2::entry(save, index).unwrap()
-    }
-
     fn menu(save: &[u8]) -> Vec<u8> {
         SAVE.menu(save).unwrap().into_owned()
-    }
-
-    /// `save` with a byte of entry `index` flipped, so it fails its MD5.
-    fn damage(save: &[u8], index: usize) -> Vec<u8> {
-        let mut save = save.to_vec();
-        let at = sl2::entry_range(&save, index).unwrap().start + 0x30;
-        save[at] ^= 1;
-        save
     }
 
     #[test]
@@ -302,20 +161,7 @@ mod tests {
         let info = SAVE.read(&two()).unwrap();
         // The save records no account.
         assert_eq!(info.steam_id64, None);
-        let slots: Vec<_> = info
-            .slots
-            .iter()
-            .map(|slot| {
-                (
-                    slot.active,
-                    slot.name.as_deref(),
-                    slot.level,
-                    slot.seconds_played,
-                    slot.place,
-                    slot.checksum_ok,
-                )
-            })
-            .collect();
+        let slots: Vec<_> = info.slots.iter().map(shown).collect();
         assert_eq!(
             slots[0],
             (
@@ -388,14 +234,7 @@ mod tests {
     fn refuses_empty_damaged_or_mismatched_slots_and_menu_blocks() {
         let good = two();
         let copy = |source: &[u8], from: usize, target: &[u8], to: usize| {
-            let mut written = target.to_vec();
-            let error = SAVE
-                .copy_character(source, from, &mut written, to)
-                .unwrap_err()
-                .to_string();
-            // Nothing was written.
-            assert_eq!(written, target);
-            error
+            refused_copy(&SAVE, source, from, target, to)
         };
         assert!(copy(&good, 4, &good, 1).contains("slot 5 of the source save is empty"));
         assert!(copy(&good, 0, &good, 10).contains("slot 11 doesn't exist"));
@@ -409,11 +248,9 @@ mod tests {
         assert!(error.contains("menu block fails its checksum"), "{error}");
 
         // A slot whose entry isn't the size of the target's slots.
-        let mut entries: Vec<_> = (0..11).map(|index| entry(&good, index).to_vec()).collect();
         let mut bigger = vec![0u8; 4 + 0x2C];
         bigger[..4].copy_from_slice(&0x2Cu32.to_le_bytes());
-        entries[0] = sl2::seal(&bigger, &fake::key(), &[1; 16]);
-        let resized = sl2::fake::container(&entries.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        let resized = with_entry(&good, 0, &sl2::seal(&bigger, &fake::key(), &[1; 16]));
         assert!(copy(&resized, 0, &good, 1).contains("isn't the size of your save's slots"));
 
         // Not a Dark Souls Remastered save: Dark Souls III's, with its own

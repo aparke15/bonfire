@@ -109,6 +109,50 @@ fn read<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
 pub(crate) mod fake {
     use super::*;
 
+    /// A character in a Dark Souls game's fake save: its slot, play
+    /// time and place, and the name and level the load menu shows.
+    pub struct Character {
+        pub slot: usize,
+        pub seconds_played: u32,
+        pub place_id: u32,
+        pub name: &'static str,
+        pub level: u32,
+    }
+
+    impl Character {
+        /// The name, as a summary holds it.
+        pub fn utf16_name(&self) -> Vec<u8> {
+            self.name
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect()
+        }
+    }
+
+    pub fn character(
+        slot: usize,
+        name: &'static str,
+        level: u32,
+        seconds_played: u32,
+        place_id: u32,
+    ) -> Character {
+        Character {
+            slot,
+            seconds_played,
+            place_id,
+            name,
+            level,
+        }
+    }
+
+    /// Unnamed characters: the slot, play time and place ID of each.
+    pub fn characters(characters: &[(usize, u32, u32)]) -> Vec<Character> {
+        characters
+            .iter()
+            .map(|&(slot, seconds, place_id)| character(slot, "", 0, seconds, place_id))
+            .collect()
+    }
+
     /// [`seal`] with a fixed IV.
     pub fn encrypt(data: &[u8], key: &[u8; 16]) -> Vec<u8> {
         seal(data, key, &[0x5A; IV_LEN])
@@ -122,14 +166,30 @@ pub(crate) mod fake {
         key: &[u8; 16],
         edit: impl FnOnce(&mut Vec<u8>),
     ) -> Vec<u8> {
-        let count = u32::from_le_bytes(read(save, 0x0C).unwrap()) as usize;
-        let mut entries: Vec<_> = (0..count)
-            .map(|index| entry(save, index).unwrap().to_vec())
-            .collect();
-        let mut data = decrypt(&entries[index], key).unwrap();
+        let old = entry(save, index);
+        let mut data = decrypt(old, key).unwrap();
         edit(&mut data);
-        entries[index] = seal(&data, key, &iv(&entries[index]).unwrap());
-        container(&entries.iter().map(Vec::as_slice).collect::<Vec<_>>())
+        with_entry(save, index, &seal(&data, key, &iv(old).unwrap()))
+    }
+
+    /// `save` with `new` as its entry `index`.
+    pub fn with_entry(save: &[u8], index: usize, new: &[u8]) -> Vec<u8> {
+        let count = u32::from_le_bytes(read(save, 0x0C).unwrap()) as usize;
+        let mut entries: Vec<_> = (0..count).map(|index| entry(save, index)).collect();
+        entries[index] = new;
+        container(&entries)
+    }
+
+    pub fn entry(save: &[u8], index: usize) -> &[u8] {
+        super::entry(save, index).unwrap()
+    }
+
+    /// `save` with a byte of entry `index` flipped, so it fails its MD5.
+    pub fn damage(save: &[u8], index: usize) -> Vec<u8> {
+        let mut save = save.to_vec();
+        let at = entry_range(&save, index).unwrap().start + 0x30;
+        save[at] ^= 1;
+        save
     }
 
     /// The entries of `after` that differ from `before`'s. Nothing else may
@@ -149,6 +209,17 @@ pub(crate) mod fake {
         (0..count)
             .filter(|&index| before[ranges[index].clone()] != after[ranges[index].clone()])
             .collect()
+    }
+
+    /// A container of entries holding `data`, encrypted with `key`, each
+    /// with its own IV.
+    pub fn sealed<'a>(data: impl IntoIterator<Item = &'a Vec<u8>>, key: &[u8; 16]) -> Vec<u8> {
+        let entries: Vec<_> = data
+            .into_iter()
+            .enumerate()
+            .map(|(index, data)| seal(data, key, &[index as u8 + 1; IV_LEN]))
+            .collect();
+        container(&entries.iter().map(Vec::as_slice).collect::<Vec<_>>())
     }
 
     /// A BND4 container of `entries`, with the games' 0x20-byte entry

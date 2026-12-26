@@ -345,8 +345,6 @@ impl<'a> LockedSnapshotStore<'a> {
 
     /// Replaces the game's sidecar `S` atomically.
     pub fn write_sidecar<S: Sidecar>(&self, game: &str, value: &S) -> anyhow::Result<()> {
-        let game_dir = self.game_dir(game);
-        fs::create_dir_all(&game_dir).with_context(|| format!("failed to create {game_dir}"))?;
         sidecar::write(&self.sidecar_path::<S>(game), value)
     }
 

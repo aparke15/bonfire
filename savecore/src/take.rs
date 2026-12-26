@@ -15,7 +15,7 @@
 //! purging expired trash.
 
 use crate::{
-    LocationFormat, archive,
+    SaveFormat, archive,
     context::{Context, Game},
     detect, folders, locations, process, quick, resolve,
     retention::{self, Spared},
@@ -313,7 +313,7 @@ impl SaveReading<'_> {
 
     /// How to read a location from the save: for a game Bonfire can read one
     /// from, unless the player typed one (which always wins).
-    fn location_format(&self, details: &Details) -> Option<LocationFormat> {
+    fn location_format(&self, details: &Details) -> Option<SaveFormat> {
         if locations::normalize(details.location.as_deref()).is_some() {
             return None;
         }
@@ -326,7 +326,7 @@ impl SaveReading<'_> {
     /// played.
     fn detected_location(
         &self,
-        format: LocationFormat,
+        format: SaveFormat,
         store: &SnapshotStore<'_>,
         live: &[StoredSnapshot],
     ) -> Option<String> {
@@ -353,13 +353,12 @@ impl SaveReading<'_> {
                 let recorded = recorded(path)?;
                 // Its play times, recorded with it, spare unzipping it.
                 if let Some(play_times) = metadata.play_times.get(path) {
-                    return Some(detect::Previous::PlayTimes(*play_times));
+                    return Some(*play_times);
                 }
-                let (_, bytes) = archive::read_entries(&dir.join(PAYLOAD_FILE), &[path])
-                    .ok()?
-                    .pop()?;
-                (archive::sha256_bytes(&bytes) == recorded.sha256)
-                    .then_some(detect::Previous::Contents(bytes))
+                let files = archive::read_entries(&dir.join(PAYLOAD_FILE), &[path]).ok()?;
+                (archive::sha256_bytes(&files[0].1) == recorded.sha256)
+                    .then(|| detect::play_times(format, &files).remove(path))
+                    .flatten()
             },
         )
     }

@@ -24,9 +24,9 @@
 
 mod places;
 
-use super::layout::{self, Container, Level, Plain, SaveLayout, md5, u32_at};
+use super::layout::{Container, Level, Plain, SaveInfo, SaveLayout, u32_at};
 use crate::{
-    detect::summary::{self, InUse, PlayTime},
+    detect::summary::{self, InUse},
     snapshot::PlayTimes,
 };
 use std::ops::Range;
@@ -65,27 +65,6 @@ pub(crate) const LAYOUT: SaveLayout = SaveLayout {
     level: Some(Level::U32(LEVEL_OFFSET)),
     place: summary_place,
 };
-/// The smallest file that holds every part above.
-pub const MIN_LEN: usize = SAVE.min_len();
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Slot {
-    /// 0-based.
-    pub index: usize,
-    /// The load menu lists the slot.
-    pub active: bool,
-    pub name: Option<String>,
-    pub level: u32,
-    /// The character's play time. The game counts it only while the
-    /// character is loaded, so it tells which character was played.
-    pub seconds_played: u32,
-    /// The map the character is in.
-    pub map_id: MapId,
-    /// The place-name ID of where the character is (see [`place_name`]).
-    pub place_id: u32,
-    /// The slot's data matches its MD5.
-    pub checksum_ok: bool,
-}
 
 /// A map ID as the save stores it: four bytes, little-endian, written
 /// `mAA_BB_CC_DD` (`[0, 36, 42, 60]` is `m60_42_36_00`).
@@ -105,38 +84,13 @@ impl MapId {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SaveInfo {
-    pub steam_id64: u64,
-    pub slots: Vec<Slot>,
-    pub general_checksum_ok: bool,
-}
-
-fn check(bytes: &[u8]) -> anyhow::Result<()> {
-    SAVE.check(bytes, LAYOUT.what)
-}
-
 fn slot_data(index: usize) -> Range<usize> {
     SAVE.slot_data(index)
 }
 
-fn general_data() -> Range<usize> {
-    SAVE.menu_data()
-}
-
-/// Slot `index`'s profile summary, in the file.
-const fn profile(index: usize) -> Range<usize> {
-    let (menu, summary) = (SAVE.menu_data().start, LAYOUT.summary(index));
-    menu + summary.start..menu + summary.end
-}
-
-/// The account's SteamID64, in the file.
-const fn steam_id_range() -> Range<usize> {
-    let start = SAVE.menu_data().start + STEAM_ID_OFFSET;
-    start..start + 8
-}
-
-/// The place a summary says the character is (see [`place_name`]).
+/// The place a summary says the character is, from our own table (see
+/// [`places`]). `None` for a place ID the table doesn't know or that doesn't
+/// fit the map (a modded game, or a game update).
 fn summary_place(summary: &[u8]) -> Option<&'static str> {
     let map_id = MapId(
         summary[MAP_ID_OFFSET..MAP_ID_OFFSET + 4]
@@ -146,48 +100,6 @@ fn summary_place(summary: &[u8]) -> Option<&'static str> {
     places::name(u32_at(summary, PLACE_ID_OFFSET), map_id)
 }
 
-/// Reads the account and the 10 slots.
-pub fn read(bytes: &[u8]) -> anyhow::Result<SaveInfo> {
-    let mut info = read_unhashed(bytes)?;
-    for slot in &mut info.slots {
-        slot.checksum_ok = slot_checksum_ok(bytes, slot.index);
-    }
-    Ok(info)
-}
-
-/// [`read`] without hashing the slots' data (2.5 MB each), so every
-/// `checksum_ok` is false: see [`slot_checksum_ok`].
-fn read_unhashed(bytes: &[u8]) -> anyhow::Result<SaveInfo> {
-    check(bytes)?;
-    let menu = general_data().start;
-    let slots = (0..SLOT_COUNT)
-        .map(|index| {
-            let summary = &bytes[profile(index)];
-            let u32_at = |offset: usize| u32_at(summary, offset);
-            Slot {
-                index,
-                active: bytes[menu + ACTIVE_OFFSET + index] != 0,
-                name: layout::name(summary),
-                level: u32_at(LEVEL_OFFSET),
-                seconds_played: u32_at(SECONDS_PLAYED_OFFSET),
-                map_id: MapId(u32_at(MAP_ID_OFFSET).to_le_bytes()),
-                place_id: u32_at(PLACE_ID_OFFSET),
-                checksum_ok: false,
-            }
-        })
-        .collect();
-    Ok(SaveInfo {
-        steam_id64: u64::from_le_bytes(bytes[steam_id_range()].try_into().expect("8 bytes")),
-        slots,
-        general_checksum_ok: md5(&bytes[general_data()]) == bytes[SAVE.menu_md5()],
-    })
-}
-
-/// Whether slot `index`'s data in `bytes` matches its MD5.
-fn slot_checksum_ok(bytes: &[u8], index: usize) -> bool {
-    LAYOUT.slot_checksum_ok(bytes, index)
-}
-
 /// The slot of the character being played: of the in-use slots, the one
 /// whose play time changed since `previous` (the [`play_times`] of this
 /// account's save in the game's previous snapshot). With no previous save, or no change, the one
@@ -195,27 +107,20 @@ fn slot_checksum_ok(bytes: &[u8], index: usize) -> bool {
 /// use, or when several changed, since then which was played last is unknown.
 fn played_slot(current: &SaveInfo, previous: Option<&PlayTimes>) -> Option<usize> {
     // Another account's save says nothing about this one's characters.
-    let previous = previous.filter(|previous| previous.steam_id64 == Some(current.steam_id64));
-    summary::played_slot(
-        &slot_times(current),
-        previous.map(summary::previous_slots).as_deref(),
-    )
-}
-
-fn slot_times(info: &SaveInfo) -> Vec<PlayTime> {
-    info.slots
-        .iter()
-        .map(|slot| PlayTime {
-            in_use: slot.active,
-            seconds_played: slot.seconds_played,
-        })
-        .collect()
+    let previous = previous.filter(|previous| previous.steam_id64 == current.steam_id64);
+    summary::played_slot(&recorded(current), previous)
 }
 
 /// The slots' play times and the account, as the game's next snapshot
 /// compares them (see [`PlayTimes`]).
 fn recorded(info: &SaveInfo) -> PlayTimes {
-    summary::recorded(Some(info.steam_id64), &slot_times(info))
+    PlayTimes {
+        steam_id64: info.steam_id64,
+        seconds_played: std::array::from_fn(|index| {
+            let slot = &info.slots[index];
+            slot.active.then_some(slot.seconds_played)
+        }),
+    }
 }
 
 /// The play times the game's next snapshot compares with this file's (see
@@ -225,26 +130,15 @@ pub fn play_times(bytes: &[u8]) -> Option<PlayTimes> {
     readable(bytes).as_ref().map(recorded)
 }
 
-/// [`read_unhashed`], when `bytes` is an Elden Ring save whose menu block
-/// matches its MD5.
+/// The account and the slots, without checking the slots' data, when `bytes`
+/// is an Elden Ring save whose menu block matches its MD5.
 fn readable(bytes: &[u8]) -> Option<SaveInfo> {
-    read_unhashed(bytes)
-        .ok()
-        .filter(|info| info.general_checksum_ok)
-}
-
-/// The name of the place the character in `slot` is, from our own table
-/// (see [`places`]). `None` for an empty slot, and for a place ID the table
-/// doesn't know or that doesn't fit the slot's map (a modded game, or a game
-/// update).
-pub fn place_name(slot: &Slot) -> Option<&'static str> {
-    slot.active
-        .then(|| places::name(slot.place_id, slot.map_id))
-        .flatten()
+    let (_, info) = LAYOUT.parse(bytes, "its").ok()?;
+    Some(info)
 }
 
 /// Where the character being played is (see [`played_slot`]), in the main
-/// save file `current`: its region ([`place_name`]) and the Site of Grace it
+/// save file `current`: its region ([`summary_place`]) and the Site of Grace it
 /// last rested at ([`grace::location`]), as "Region — Grace". `previous`
 /// holds the [`play_times`] of the same file in the game's previous
 /// snapshot, if any.
@@ -265,9 +159,8 @@ pub fn detect_location(current: &[u8], previous: Option<&PlayTimes>) -> Option<S
 /// Where the character in slot `index` of the save `bytes` (read as `info`)
 /// is: see [`detect_location`].
 fn slot_location(bytes: &[u8], info: &SaveInfo, index: usize) -> Option<String> {
-    let slot = &info.slots[index];
-    let region = place_name(slot);
-    if slot_checksum_ok(bytes, index) {
+    let region = info.slots[index].place;
+    if LAYOUT.slot_checksum_ok(bytes, index) {
         grace::location(&bytes[slot_data(index)], region)
     } else {
         region.map(str::to_string)
@@ -279,7 +172,25 @@ pub mod grace;
 /// Builds saves for tests: the right size and layout, valid checksums.
 #[cfg(test)]
 pub(crate) mod fake {
-    use super::*;
+    use super::{super::layout::md5, *};
+
+    pub const MIN_LEN: usize = SAVE.min_len();
+
+    pub fn general_data() -> Range<usize> {
+        SAVE.menu_data()
+    }
+
+    /// Slot `index`'s profile summary, in the file.
+    pub fn profile(index: usize) -> Range<usize> {
+        let (menu, summary) = (SAVE.menu_data().start, LAYOUT.summary(index));
+        menu + summary.start..menu + summary.end
+    }
+
+    /// The account's SteamID64, in the file.
+    pub fn steam_id_range() -> Range<usize> {
+        let start = SAVE.menu_data().start + STEAM_ID_OFFSET;
+        start..start + 8
+    }
 
     pub struct Character<'a> {
         pub slot: usize,
@@ -350,7 +261,10 @@ pub(crate) mod fake {
     pub fn played_with_graces(name: &str) -> Vec<u8> {
         let mut bytes = fixture(name);
         let locations = fixture("locations.sl2");
-        let (played, source) = (read(&bytes).unwrap(), read(&locations).unwrap());
+        let (played, source) = (
+            LAYOUT.read(&bytes).unwrap(),
+            LAYOUT.read(&locations).unwrap(),
+        );
         for index in [0, 1, 3, 4, 5, 6] {
             assert_eq!(played.slots[index].name, source.slots[index].name);
             bytes[slot_data(index)].copy_from_slice(&locations[slot_data(index)]);
@@ -403,7 +317,7 @@ pub(crate) mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::{fake::*, *};
+    use super::{super::layout::md5, fake::*, *};
 
     /// [`super::detect_location`], given the previous file itself.
     fn detect_location(current: &[u8], previous: Option<&[u8]>) -> Option<String> {
@@ -446,12 +360,11 @@ mod tests {
                 },
             ],
         );
-        let info = read(&save).unwrap();
-        assert_eq!(info.steam_id64, ME);
-        assert!(info.general_checksum_ok);
+        let info = LAYOUT.read(&save).unwrap();
+        assert_eq!(info.steam_id64, Some(ME));
         assert_eq!(info.slots.len(), 10);
         assert_eq!(info.slots[0].name.as_deref(), Some("Tarnished"));
-        assert_eq!(info.slots[0].level, 120);
+        assert_eq!(info.slots[0].level, Some(120));
         assert!(info.slots[0].active && info.slots[0].checksum_ok);
         assert_eq!(info.slots[3].name.as_deref(), Some("Melinaの騎士"));
         assert!(!info.slots[1].active);
@@ -460,11 +373,11 @@ mod tests {
 
     #[test]
     fn rejects_other_files() {
-        assert!(read(b"not a save").is_err());
+        assert!(LAYOUT.read(b"not a save").is_err());
         let mut save = save(ME, &[]);
         save[0] = b'X';
-        assert!(read(&save).is_err());
-        assert!(read(&save[..MIN_LEN - 1]).is_err());
+        assert!(LAYOUT.read(&save).is_err());
+        assert!(LAYOUT.read(&save[..MIN_LEN - 1]).is_err());
     }
 
     #[test]
@@ -492,8 +405,7 @@ mod tests {
         assert_eq!(report.replaced, None);
         assert_eq!(report.steam_id_changed, None);
 
-        let info = read(&target).unwrap();
-        assert!(info.general_checksum_ok);
+        let info = LAYOUT.read(&target).unwrap();
         assert!(info.slots.iter().all(|slot| slot.checksum_ok));
         assert_eq!(info.slots[5].name.as_deref(), Some("Runner"));
         assert!(info.slots[5].active);
@@ -507,14 +419,19 @@ mod tests {
 
     #[test]
     fn reads_the_real_save_fixtures() {
-        let info = read(&fixture("locations.sl2")).unwrap();
-        assert_eq!(info.steam_id64, FIXTURE_ID);
-        assert!(info.general_checksum_ok);
+        let info = LAYOUT.read(&fixture("locations.sl2")).unwrap();
+        assert_eq!(info.steam_id64, Some(FIXTURE_ID));
         let in_use: Vec<_> = info
             .slots
             .iter()
             .filter(|slot| slot.active)
-            .map(|slot| (slot.name.as_deref().unwrap(), slot.level, slot.checksum_ok))
+            .map(|slot| {
+                (
+                    slot.name.as_deref().unwrap(),
+                    slot.level.unwrap(),
+                    slot.checksum_ok,
+                )
+            })
             .collect();
         assert_eq!(
             in_use,
@@ -530,8 +447,8 @@ mod tests {
             ]
         );
         for name in ["played-before.sl2", "played-after.sl2"] {
-            let info = read(&fixture(name)).unwrap();
-            assert_eq!(info.steam_id64, FIXTURE_ID);
+            let info = LAYOUT.read(&fixture(name)).unwrap();
+            assert_eq!(info.steam_id64, Some(FIXTURE_ID));
             assert_eq!(info.slots.iter().filter(|slot| slot.active).count(), 7);
         }
     }
@@ -548,15 +465,16 @@ mod tests {
     #[test]
     fn names_where_each_character_is() {
         let bytes = fixture("locations.sl2");
-        let info = read(&bytes).unwrap();
+        let info = LAYOUT.read(&bytes).unwrap();
         let places: Vec<_> = info
             .slots
             .iter()
             .map(|slot| {
+                let summary = &bytes[profile(slot.index)];
                 (
-                    slot.map_id,
-                    slot.place_id,
-                    place_name(slot),
+                    u32_at(summary, MAP_ID_OFFSET).to_le_bytes(),
+                    u32_at(summary, PLACE_ID_OFFSET),
+                    slot.place,
                     slot_location(&bytes, &info, slot.index),
                 )
             })
@@ -613,7 +531,7 @@ mod tests {
             ([0, 0, 0, 0], 0, None, None),
             ([0, 0, 0, 0], 0, None, None),
         ]
-        .map(|(map, id, region, location)| (MapId(map), id, region, location.map(str::to_string)));
+        .map(|(map, id, region, location)| (map, id, region, location.map(str::to_string)));
         assert_eq!(places, expected);
 
         // The same through `detect_location`, with each slot in turn the
@@ -635,8 +553,8 @@ mod tests {
     fn the_played_character_is_the_one_whose_play_time_changed() {
         let (before_bytes, after_bytes) =
             (fixture("played-before.sl2"), fixture("played-after.sl2"));
-        let before = read(&before_bytes).unwrap();
-        let after = read(&after_bytes).unwrap();
+        let before = LAYOUT.read(&before_bytes).unwrap();
+        let after = LAYOUT.read(&after_bytes).unwrap();
         assert_eq!(before.slots[6].seconds_played, 8 * 60 + 16);
         assert_eq!(after.slots[6].seconds_played, 9 * 60 + 29);
         assert_eq!(played_slot(&after, Some(&recorded(&before))), Some(6));
@@ -675,7 +593,10 @@ mod tests {
         both.slots[2].seconds_played += 1;
         assert_eq!(played_slot(&both, Some(&recorded(&before))), None);
 
-        assert_eq!(played_slot(&read(&save(ME, &[])).unwrap(), None), None);
+        assert_eq!(
+            played_slot(&LAYOUT.read(&save(ME, &[])).unwrap(), None),
+            None
+        );
     }
 
     #[test]
@@ -744,7 +665,7 @@ mod tests {
         // find it.
         let last = slot_data(6).end - 1;
         damaged[last] ^= 0xFF;
-        assert!(!read(&damaged).unwrap().slots[6].checksum_ok);
+        assert!(!LAYOUT.read(&damaged).unwrap().slots[6].checksum_ok);
         assert_eq!(
             detect_location(&damaged, Some(&before)).as_deref(),
             Some("Limgrave")

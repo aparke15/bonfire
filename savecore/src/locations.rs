@@ -17,7 +17,7 @@ use crate::{
     store::{Location as StoreLocation, LockedSnapshotStore, SnapshotId, SnapshotStore},
     types::{LocationInfo, RenameLocationResult, SetLocationResult, SnapshotSummary},
 };
-use anyhow::bail;
+use anyhow::{Context as _, bail};
 
 pub use crate::folders::same_name;
 
@@ -117,37 +117,26 @@ pub(crate) fn rename(
     from: &str,
     to: &str,
 ) -> anyhow::Result<RenameLocationResult> {
-    let Some(from) = normalize(Some(from)) else {
-        bail!("a location name can't be empty");
-    };
-    let Some(to) = normalize(Some(to)) else {
-        bail!("a location name can't be empty");
-    };
+    let from = normalize(Some(from)).context("a location name can't be empty")?;
+    let to = normalize(Some(to)).context("a location name can't be empty")?;
     let live = store.list(Some(game_slug), StoreLocation::Live)?;
     let trashed = store.list(Some(game_slug), StoreLocation::Trash)?;
 
-    let live_matches: Vec<_> = live
-        .iter()
-        .filter(|entry| {
-            entry
-                .summary
-                .location
-                .as_deref()
-                .is_some_and(|loc| same_name(loc, &from))
-        })
-        .collect();
-    let trash_matches: Vec<_> = trashed
-        .iter()
-        .filter(|entry| {
-            entry
-                .summary
-                .location
-                .as_deref()
-                .is_some_and(|loc| same_name(loc, &from))
-        })
-        .collect();
-
-    if live_matches.is_empty() && trash_matches.is_empty() {
+    let matches: Vec<_> = [
+        (StoreLocation::Live, &live),
+        (StoreLocation::Trash, &trashed),
+    ]
+    .into_iter()
+    .flat_map(|(location, entries)| entries.iter().map(move |entry| (location, entry)))
+    .filter(|(_, entry)| {
+        entry
+            .summary
+            .location
+            .as_deref()
+            .is_some_and(|loc| same_name(loc, &from))
+    })
+    .collect();
+    if matches.is_empty() {
         bail!("{game_slug} has no snapshots at location {from:?}");
     }
 
@@ -165,23 +154,16 @@ pub(crate) fn rename(
             .unwrap_or(to)
     };
 
-    let mut updated = 0;
-    for (location, matches) in [
-        (StoreLocation::Live, live_matches),
-        (StoreLocation::Trash, trash_matches),
-    ] {
-        for entry in matches {
-            store.update_metadata_in(&entry.id, location, |metadata| {
-                metadata.location = Some(target.clone());
-                metadata.location_source = Some(LocationSource::Player);
-            })?;
-            updated += 1;
-        }
+    for (location, entry) in &matches {
+        store.update_metadata_in(&entry.id, *location, |metadata| {
+            metadata.location = Some(target.clone());
+            metadata.location_source = Some(LocationSource::Player);
+        })?;
     }
 
     Ok(RenameLocationResult {
         location: target,
-        updated,
+        updated: matches.len(),
     })
 }
 

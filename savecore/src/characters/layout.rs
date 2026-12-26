@@ -20,6 +20,7 @@ use crate::detect::{
     sl2,
     summary::{self, InUse, SLOT_COUNT},
 };
+use crate::snapshot::PlayTimes;
 use anyhow::{Context as _, anyhow, bail, ensure};
 use md5::{Digest, Md5};
 use std::{borrow::Cow, ops::Range};
@@ -206,6 +207,26 @@ impl SaveLayout {
         self.checked_menu(bytes, "its").ok()
     }
 
+    /// The play times the game's next snapshot compares with this file's
+    /// (see [`PlayTimes`]), when `bytes` is this game's save and its menu
+    /// block can be read.
+    pub fn play_times(&self, bytes: &[u8]) -> Option<PlayTimes> {
+        let menu = self.summaries.read(&self.menu(bytes)?)?;
+        Some(menu.recorded())
+    }
+
+    /// Where the character being played is (see [`summary::Menu::played`])
+    /// in the main save file `current`, named with the game's own text.
+    /// `previous` holds the [`play_times`](Self::play_times) of the same
+    /// file in the game's previous snapshot, if any. `None` on any doubt: a
+    /// file that isn't this game's save, a menu block that can't be read, no
+    /// clear character, or a place the game's text doesn't name.
+    pub fn detect_location(&self, current: &[u8], previous: Option<&PlayTimes>) -> Option<String> {
+        let menu = self.menu(current)?;
+        let index = self.summaries.read(&menu)?.played(previous)?;
+        (self.place)(menu.get(self.summary(index))?).map(str::to_string)
+    }
+
     /// The menu block's data, or why it can't be read: the file isn't this
     /// game's save, or the block fails its MD5. `whose` names the save in
     /// the second error: "the source save's".
@@ -241,7 +262,11 @@ impl SaveLayout {
 
     /// The menu block's data and the slots it describes, without checking
     /// the slots' data: every `checksum_ok` is false.
-    fn parse<'a>(&self, bytes: &'a [u8], whose: &str) -> anyhow::Result<(Cow<'a, [u8]>, SaveInfo)> {
+    pub fn parse<'a>(
+        &self,
+        bytes: &'a [u8],
+        whose: &str,
+    ) -> anyhow::Result<(Cow<'a, [u8]>, SaveInfo)> {
         let menu = self.checked_menu(bytes, whose)?;
         let steam_id64 = match self.steam_id {
             Some(at) => {
@@ -262,13 +287,13 @@ impl SaveLayout {
                 let bytes = menu
                     .get(self.summary(index))
                     .context("the menu block is too small for its summaries")?;
-                let active = summary.play_time.in_use;
+                let active = summary.in_use;
                 Ok(Slot {
                     index,
                     active,
                     name: self.name.and_then(|at| name(&bytes[at..])),
                     level: self.level.map(|level| level.read(bytes)),
-                    seconds_played: summary.play_time.seconds_played,
+                    seconds_played: summary.seconds_played,
                     place: active.then(|| (self.place)(bytes)).flatten(),
                     checksum_ok: false,
                 })
@@ -455,7 +480,7 @@ impl SaveLayout {
 }
 
 /// The name a summary starts with, `None` when blank.
-pub(crate) fn name(summary: &[u8]) -> Option<String> {
+fn name(summary: &[u8]) -> Option<String> {
     let units = summary[..NAME_UNITS * 2]
         .as_chunks::<2>()
         .0
@@ -500,6 +525,49 @@ fn replace_all(data: &mut [u8], old: &[u8; 8], new: &[u8; 8]) -> usize {
         at = start + new.len();
     }
     count
+}
+
+/// What the games' own tests check.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// All of `slot` but its index.
+    pub fn shown(
+        slot: &Slot,
+    ) -> (
+        bool,
+        Option<&str>,
+        Option<u32>,
+        u32,
+        Option<&'static str>,
+        bool,
+    ) {
+        (
+            slot.active,
+            slot.name.as_deref(),
+            slot.level,
+            slot.seconds_played,
+            slot.place,
+            slot.checksum_ok,
+        )
+    }
+
+    /// The error of a copy that's refused, and writes nothing.
+    pub fn refused_copy(
+        save: &SaveLayout,
+        source: &[u8],
+        from: usize,
+        target: &[u8],
+        to: usize,
+    ) -> String {
+        let mut written = target.to_vec();
+        let error = save
+            .copy_character(source, from, &mut written, to)
+            .unwrap_err();
+        assert_eq!(written, target);
+        error.to_string()
+    }
 }
 
 #[cfg(test)]

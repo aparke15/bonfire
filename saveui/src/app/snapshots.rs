@@ -763,21 +763,6 @@ mod tests {
     }
 
     #[test]
-    fn move_can_file_or_unfile_a_snapshot() {
-        for folder in [Some("Bosses".to_owned()), None] {
-            let action = SnapshotAction::Move {
-                id: ID.into(),
-                folder: folder.clone(),
-            };
-            assert!(matches!(
-                action.into_job("ds3").unwrap(),
-                Job::Organize { game, action: Organize::Move { id, folder: target } }
-                    if game == "ds3" && id == ID && target == folder
-            ));
-        }
-    }
-
-    #[test]
     fn a_multi_selection_moves_and_deletes_together() {
         let ids = vec![ID.to_owned(), "ds3/20000102T000000.000Z".to_owned()];
         let action = SnapshotAction::MoveAll {

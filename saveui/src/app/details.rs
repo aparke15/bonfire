@@ -209,10 +209,7 @@ impl SaveUiApp {
         {
             self.jobs.spawn(job);
         }
-        let quick_slot = self
-            .quick
-            .as_ref()
-            .is_some_and(|quick| quick.current.as_deref() == Some(summary.id.as_str()));
+        let quick_slot = self.is_quick_slot(&summary.id);
         let writing = self.jobs.writing() || self.deps.hub.state.lock().unwrap().busy;
         let folders = self
             .folders

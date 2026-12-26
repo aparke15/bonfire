@@ -111,14 +111,7 @@ impl SaveUiApp {
             .filter(|candidate| candidate.exists)
             .filter_map(|candidate| candidate.steam_id64.as_deref())
             .collect::<Vec<_>>();
-        let running = self
-            .deps
-            .hub
-            .state
-            .lock()
-            .unwrap()
-            .running
-            .contains(&game.slug);
+        let running = self.deps.hub.is_running(&game.slug);
         let mut pick = chosen;
         ui.horizontal_wrapped(|ui| {
             ui.heading(&game.name);

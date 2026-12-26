@@ -218,10 +218,7 @@ impl SaveUiApp {
         else {
             return;
         };
-        let quick_slot = self
-            .quick
-            .as_ref()
-            .is_some_and(|quick| quick.current.as_deref() == Some(snapshot.id.as_str()));
+        let quick_slot = self.is_quick_slot(&snapshot.id);
         let target = MenuTarget {
             snapshot: &snapshot,
             quick_slot,

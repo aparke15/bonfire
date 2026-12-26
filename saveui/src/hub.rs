@@ -283,6 +283,11 @@ impl Hub {
             .map(str::to_owned)
     }
 
+    /// Whether `game` ran at the last running-game poll.
+    pub fn is_running(&self, game: &str) -> bool {
+        self.state.lock().unwrap().running.contains(game)
+    }
+
     /// The slug and blocked state of the target from the last running-game poll.
     pub fn hotkey_target_slug(&self, active: Option<&str>) -> Option<(String, bool)> {
         let state = self.state.lock().unwrap();

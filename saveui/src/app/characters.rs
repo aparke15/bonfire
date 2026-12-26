@@ -153,14 +153,7 @@ impl SaveUiApp {
             )
             .weak(),
         );
-        let running = self
-            .deps
-            .hub
-            .state
-            .lock()
-            .unwrap()
-            .running
-            .contains(&game.slug);
+        let running = self.deps.hub.is_running(&game.slug);
         let mut source = self.characters.source.clone();
         let mut source_file = self.characters.source_file.clone();
         let selected_source = match &source {

@@ -295,6 +295,12 @@ impl SaveUiApp {
         self.deps.hub.settings.lock().unwrap().clone()
     }
 
+    /// Whether snapshot `id` is the confirmed quick slot.
+    fn is_quick_slot(&self, id: &str) -> bool {
+        let quick = self.quick.as_ref();
+        quick.is_some_and(|quick| quick.current.as_deref() == Some(id))
+    }
+
     /// Picks (or, with `None`, clears) the Steam account for `game` in the
     /// core config, then has the hub reload its context, which the picker
     /// and every request read.

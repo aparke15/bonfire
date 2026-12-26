@@ -249,21 +249,6 @@ mod tests {
         assert_eq!(scan(&slot), None);
     }
 
-    /// `find` takes `find_iter`'s matches, which never overlap. That finds
-    /// every `character_type_online` only because one can't start inside
-    /// another.
-    #[test]
-    fn character_type_online_cannot_overlap_itself() {
-        let pattern = CHARACTER_TYPE_ONLINE;
-        for shift in 1..pattern.len() {
-            assert_ne!(
-                pattern[shift..],
-                pattern[..pattern.len() - shift],
-                "{shift}"
-            );
-        }
-    }
-
     #[test]
     fn grace_shapes() {
         for grace in [

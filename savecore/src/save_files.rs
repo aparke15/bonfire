@@ -55,26 +55,17 @@ pub(crate) fn list_matching(dir: &Utf8Path, patterns: &[Pattern]) -> anyhow::Res
 /// The patterns, in their given order, that at least one save file under
 /// `dir` matches. Unreadable entries are skipped.
 pub(crate) fn matching_patterns(dir: &Utf8Path, patterns: &[String]) -> Vec<String> {
-    let compiled = patterns
-        .iter()
-        .filter_map(|pattern| Pattern::new(pattern).ok().map(|glob| (pattern, glob)))
-        .collect::<Vec<_>>();
-    let mut matched = vec![false; compiled.len()];
-    for entry in WalkDir::new(dir).into_iter().filter_map(Result::ok) {
-        let name = entry.file_name().to_string_lossy();
-        if !entry.file_type().is_file() || name.starts_with(TEMP_PREFIX) {
-            continue;
-        }
-        for (seen, (_, glob)) in matched.iter_mut().zip(&compiled) {
-            *seen |= glob.matches(&name);
-        }
-    }
-    compiled
+    let names = WalkDir::new(dir)
         .into_iter()
-        .zip(matched)
-        .filter(|(_, seen)| *seen)
-        .map(|((pattern, _), _)| pattern.clone())
-        .collect()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    let matches_a_file = |pattern: &&String| {
+        let compiled = compile_patterns(std::slice::from_ref(*pattern));
+        names.iter().any(|name| matches_any(&compiled, name))
+    };
+    patterns.iter().filter(matches_a_file).cloned().collect()
 }
 
 #[cfg(test)]

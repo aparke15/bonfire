@@ -133,7 +133,13 @@ pub(crate) fn resolve_source(
     steam_id64: Option<&str>,
 ) -> anyhow::Result<(ResolvedSaveCandidate, Vec<ResolvedSaveCandidate>)> {
     let manifest = game.manifest;
-    ensure_installed(game)?;
+    if !game.installed() {
+        bail!(
+            "'{}' (Steam app {}) is not installed in any detected Steam library",
+            manifest.name,
+            manifest.steam_appid().unwrap_or_default()
+        );
+    }
     let candidates =
         resolve::resolve_save_candidates(manifest, game.steam_app, steam_id64, ctx.environment())?;
     let Some(selected) = resolve::select_best_candidate(&candidates) else {
@@ -152,17 +158,6 @@ pub(crate) fn resolve_source(
         );
     };
     Ok((selected.clone(), candidates))
-}
-
-fn ensure_installed(game: &Game<'_>) -> anyhow::Result<()> {
-    if !game.installed() {
-        bail!(
-            "'{}' (Steam app {}) is not installed in any detected Steam library",
-            game.manifest.name,
-            game.manifest.steam_appid().unwrap_or_default()
-        );
-    }
-    Ok(())
 }
 
 impl SaveReading<'_> {
@@ -267,12 +262,11 @@ impl SaveReading<'_> {
         })
     }
 
-    /// Writes the reading as a loose snapshot into `dir` (`--out`), outside
+    /// Writes the reading as a loose manual snapshot into `dir` (`--out`), outside
     /// the store. A folder is recorded but not created.
     pub fn write_loose(
         self,
         dir: &Utf8Path,
-        kind: SnapshotKind,
         details: Details,
         now: DateTime<Utc>,
     ) -> anyhow::Result<BackupResult> {
@@ -289,7 +283,7 @@ impl SaveReading<'_> {
                 .unwrap_or_default();
             self.detected_location(format, &store, &live)
         });
-        let metadata = self.metadata(kind, details, folder, detected, now);
+        let metadata = self.metadata(SnapshotKind::Manual, details, folder, detected, now);
         let metadata = snapshot::write(&dir, &self.current.contents, metadata)?;
         let mut result = self.result(false);
         result.snapshot_dir = dir.to_string();
@@ -442,10 +436,7 @@ fn prepare_out_dir(dir: &Utf8Path) -> anyhow::Result<Utf8PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        test_support::Fixture,
-        types::{BackupRequest, RestoreRequest},
-    };
+    use crate::{test_support::Fixture, types::RestoreRequest};
 
     fn reading<'a>(ctx: &'a Context) -> SaveReading<'a> {
         read_save(
@@ -482,16 +473,7 @@ mod tests {
             snapshot: snapshot.into(),
             ..Default::default()
         };
-        let manual = crate::api::backup_game(
-            &fixture.ctx(),
-            &BackupRequest {
-                game_slug: "ds3".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .snapshot_id
-        .unwrap();
+        let manual = fixture.backup("ds3").snapshot_id.unwrap();
         fs::write(fixture.save_file(), b"attempt 1").unwrap();
         let first_safety = crate::api::restore_game(&fixture.ctx(), &request(&manual), false)
             .unwrap()
@@ -603,7 +585,7 @@ mod tests {
         assert!(!out.exists());
 
         let loose = reading(&ctx)
-            .write_loose(&out, SnapshotKind::Manual, Details::default(), now)
+            .write_loose(&out, Details::default(), now)
             .unwrap();
         assert_eq!(loose.snapshot_id, None);
         assert!(out.join(snapshot::METADATA_FILE).is_file());

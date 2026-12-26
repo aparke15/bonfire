@@ -46,7 +46,6 @@ pub struct GameManifest {
     /// File-name globs for the game's save files. Only matching files are
     /// backed up and restored.
     pub patterns: Vec<String>,
-    pub notes: Option<String>,
     /// The save format, when moving characters between saves is supported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub characters: Option<CharacterFormat>,
@@ -107,10 +106,4 @@ pub struct GameIds {
 pub struct SaveLocations {
     pub windows: Vec<String>,
     pub linux: Vec<String>,
-}
-
-/// The built-in manifests, without the user's override file (see
-/// [`manifest`]).
-pub fn load_manifests() -> anyhow::Result<Vec<GameManifest>> {
-    manifest::built_in()
 }

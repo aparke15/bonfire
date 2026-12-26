@@ -148,6 +148,7 @@ fn wait_for_lock(lock: &File) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use savecore::test_support::temp_dir;
     use std::sync::mpsc::{self, Receiver};
 
     const WAIT: Duration = Duration::from_secs(5);
@@ -162,12 +163,11 @@ mod tests {
 
     #[test]
     fn second_instance_signals_the_first() {
-        let dir = tempfile::tempdir().unwrap();
-        let dir = Utf8Path::from_path(dir.path()).unwrap();
+        let dir = temp_dir();
         for (first, second) in [(false, false), (true, false), (true, true)] {
-            let (_first, requests) = primary(dir, first);
+            let (_first, requests) = primary(&dir, first);
             assert!(matches!(
-                acquire(dir, second, |_| {}).unwrap(),
+                acquire(&dir, second, |_| {}).unwrap(),
                 Instance::Secondary
             ));
             assert_eq!(requests.recv_timeout(WAIT), Ok(Request::Show));
@@ -176,11 +176,10 @@ mod tests {
 
     #[test]
     fn an_administrator_instance_takes_over_from_one_that_is_not() {
-        let dir = tempfile::tempdir().unwrap();
-        let dir = Utf8Path::from_path(dir.path()).unwrap();
-        let (first, requests) = primary(dir, false);
+        let dir = temp_dir();
+        let (first, requests) = primary(&dir, false);
         let second = {
-            let dir = dir.to_owned();
+            let dir = dir.to_path_buf();
             thread::spawn(move || acquire(&dir, true, |_| {}).unwrap())
         };
         assert_eq!(requests.recv_timeout(WAIT), Ok(Request::Quit));

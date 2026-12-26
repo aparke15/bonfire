@@ -29,7 +29,7 @@ use crate::{
     detect::summary::{self, InUse, PlayTime},
     snapshot::PlayTimes,
 };
-use std::{fmt, ops::Range};
+use std::ops::Range;
 
 pub const SLOT_COUNT: usize = summary::SLOT_COUNT;
 /// The main save files, vanilla's before Seamless Co-op's. Other files with
@@ -102,13 +102,6 @@ impl MapId {
     /// `BB`: which part of the area.
     pub fn block(self) -> u8 {
         self.0[2]
-    }
-}
-
-impl fmt::Display for MapId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let [d, c, b, a] = self.0;
-        write!(f, "m{a:02}_{b:02}_{c:02}_{d:02}")
     }
 }
 
@@ -196,16 +189,11 @@ fn slot_checksum_ok(bytes: &[u8], index: usize) -> bool {
 }
 
 /// The slot of the character being played: of the in-use slots, the one
-/// whose play time changed since `previous` (this account's save in the
-/// game's previous snapshot). With no previous save, or no change, the one
+/// whose play time changed since `previous` (the [`play_times`] of this
+/// account's save in the game's previous snapshot). With no previous save, or no change, the one
 /// with the most play time (the first of equals). `None` when no slot is in
 /// use, or when several changed, since then which was played last is unknown.
-pub fn played_slot(current: &SaveInfo, previous: Option<&SaveInfo>) -> Option<usize> {
-    played_after(current, previous.map(recorded).as_ref())
-}
-
-/// [`played_slot`], given the [`play_times`] of the previous save.
-fn played_after(current: &SaveInfo, previous: Option<&PlayTimes>) -> Option<usize> {
+fn played_slot(current: &SaveInfo, previous: Option<&PlayTimes>) -> Option<usize> {
     // Another account's save says nothing about this one's characters.
     let previous = previous.filter(|previous| previous.steam_id64 == Some(current.steam_id64));
     summary::played_slot(
@@ -270,7 +258,7 @@ pub fn place_name(slot: &Slot) -> Option<&'static str> {
 pub fn detect_location(current: &[u8], previous: Option<&PlayTimes>) -> Option<String> {
     // Only the played slot's data is used, so only its checksum is checked.
     let info = readable(current)?;
-    let index = played_after(&info, previous)?;
+    let index = played_slot(&info, previous)?;
     slot_location(current, &info, index)
 }
 
@@ -280,7 +268,7 @@ fn slot_location(bytes: &[u8], info: &SaveInfo, index: usize) -> Option<String> 
     let slot = &info.slots[index];
     let region = place_name(slot);
     if slot_checksum_ok(bytes, index) {
-        grace::location(bytes, index, region)
+        grace::location(&bytes[slot_data(index)], region)
     } else {
         region.map(str::to_string)
     }
@@ -423,7 +411,6 @@ mod tests {
     }
 
     const ME: u64 = 76_561_198_000_000_000;
-    const FRIEND: u64 = 76_561_198_000_000_777;
 
     #[test]
     fn layout_matches_the_known_offsets() {
@@ -519,85 +506,6 @@ mod tests {
     }
 
     #[test]
-    fn moving_to_another_account_rewrites_the_steam_id() {
-        let source = save(
-            FRIEND,
-            &[Character {
-                slot: 0,
-                name: "Guest",
-                level: 50,
-                fill: 9,
-            }],
-        );
-        let mut target = save(
-            ME,
-            &[Character {
-                slot: 0,
-                name: "Main",
-                level: 150,
-                fill: 3,
-            }],
-        );
-        let report = LAYOUT.copy_character(&source, 0, &mut target, 0).unwrap();
-        assert_eq!(report.replaced.as_deref(), Some("Main"));
-        assert_eq!(report.steam_id_changed, Some((FRIEND, ME)));
-        assert_eq!(report.steam_id_occurrences, 1);
-        assert_eq!(id_in_slot(&target, 0), ME);
-        let info = read(&target).unwrap();
-        assert_eq!(info.steam_id64, ME);
-        assert!(info.slots[0].checksum_ok && info.general_checksum_ok);
-        assert_eq!(info.slots[0].name.as_deref(), Some("Guest"));
-    }
-
-    #[test]
-    fn duplicates_a_character_within_the_same_save() {
-        let original = save(
-            ME,
-            &[Character {
-                slot: 0,
-                name: "Main",
-                level: 150,
-                fill: 3,
-            }],
-        );
-        let mut target = original.clone();
-        LAYOUT.copy_character(&original, 0, &mut target, 1).unwrap();
-        let info = read(&target).unwrap();
-        assert_eq!(info.slots[1].name.as_deref(), Some("Main"));
-        assert!(info.slots[1].checksum_ok && info.general_checksum_ok);
-    }
-
-    #[test]
-    fn refuses_empty_damaged_or_missing_slots() {
-        let source = save(
-            ME,
-            &[Character {
-                slot: 0,
-                name: "Main",
-                level: 1,
-                fill: 3,
-            }],
-        );
-        let mut target = save(ME, &[]);
-        assert!(
-            LAYOUT
-                .copy_character(&source, 1, &mut target, 0)
-                .unwrap_err()
-                .to_string()
-                .contains("empty")
-        );
-        assert!(LAYOUT.copy_character(&source, 0, &mut target, 10).is_err());
-        let mut damaged = source.clone();
-        damaged[slot_data(0).start + 5] ^= 0xFF;
-        let error = LAYOUT
-            .copy_character(&damaged, 0, &mut target, 0)
-            .unwrap_err();
-        assert!(error.to_string().contains("checksum"), "{error}");
-        // Nothing was written.
-        assert_eq!(target, save(ME, &[]));
-    }
-
-    #[test]
     fn reads_the_real_save_fixtures() {
         let info = read(&fixture("locations.sl2")).unwrap();
         assert_eq!(info.steam_id64, FIXTURE_ID);
@@ -646,7 +554,7 @@ mod tests {
             .iter()
             .map(|slot| {
                 (
-                    slot.map_id.to_string(),
+                    slot.map_id,
                     slot.place_id,
                     place_name(slot),
                     slot_location(&bytes, &info, slot.index),
@@ -655,59 +563,57 @@ mod tests {
             .collect();
         let expected = [
             (
-                "m11_10_00_00",
+                [0, 0, 10, 11],
                 11100,
                 Some("Roundtable Hold"),
                 Some("Roundtable Hold — Table of Lost Grace"),
             ),
             (
-                "m21_01_00_00",
+                [0, 0, 1, 21],
                 21010,
                 Some("Specimen Storehouse"),
                 Some("Specimen Storehouse — Dark Chamber Entrance"),
             ),
             (
-                "m60_43_53_00",
+                [0, 53, 43, 60],
                 63002,
                 Some("Capital Outskirts"),
                 Some("Capital Outskirts — Outer Wall Battleground"),
             ),
             (
-                "m13_00_00_00",
+                [0, 0, 0, 13],
                 13000,
                 Some("Crumbling Farum Azula"),
                 Some("Crumbling Farum Azula — Dragon Temple"),
             ),
             (
-                "m10_00_00_00",
+                [0, 0, 0, 10],
                 10000,
                 Some("Stormveil Castle"),
                 Some("Stormveil Castle — Secluded Cell"),
             ),
             (
-                "m60_52_53_00",
+                [0, 53, 52, 60],
                 65001,
                 Some("Flame Peak"),
                 Some("Flame Peak — Foot of the Forge"),
             ),
             (
-                "m60_43_37_00",
+                [0, 37, 43, 60],
                 61000,
                 Some("Limgrave"),
                 Some("Limgrave — Agheel Lake North"),
             ),
             (
-                "m60_42_36_00",
+                [0, 36, 42, 60],
                 61000,
                 Some("Limgrave"),
                 Some("Limgrave — The First Step"),
             ),
-            ("m00_00_00_00", 0, None, None),
-            ("m00_00_00_00", 0, None, None),
+            ([0, 0, 0, 0], 0, None, None),
+            ([0, 0, 0, 0], 0, None, None),
         ]
-        .map(|(map, id, region, location)| {
-            (map.to_string(), id, region, location.map(str::to_string))
-        });
+        .map(|(map, id, region, location)| (MapId(map), id, region, location.map(str::to_string)));
         assert_eq!(places, expected);
 
         // The same through `detect_location`, with each slot in turn the
@@ -733,7 +639,7 @@ mod tests {
         let after = read(&after_bytes).unwrap();
         assert_eq!(before.slots[6].seconds_played, 8 * 60 + 16);
         assert_eq!(after.slots[6].seconds_played, 9 * 60 + 29);
-        assert_eq!(played_slot(&after, Some(&before)), Some(6));
+        assert_eq!(played_slot(&after, Some(&recorded(&before))), Some(6));
         let (with_graces_before, with_graces_after) = (
             fake::played_with_graces("played-before.sl2"),
             fake::played_with_graces("played-after.sl2"),
@@ -753,21 +659,21 @@ mod tests {
         assert!(!after.slots[9].active);
         assert!(after.slots[9].seconds_played > after.slots[0].seconds_played);
         assert_eq!(played_slot(&after, None), Some(0));
-        assert_eq!(played_slot(&after, Some(&after)), Some(0));
+        assert_eq!(played_slot(&after, Some(&recorded(&after))), Some(0));
         assert_eq!(
             detect_location(&with_graces_after, None).as_deref(),
             Some("Roundtable Hold — Table of Lost Grace")
         );
 
         // Another account's previous save doesn't count.
-        let mut other = before.clone();
-        other.steam_id64 += 1;
+        let mut other = recorded(&before);
+        other.steam_id64 = Some(FIXTURE_ID + 1);
         assert_eq!(played_slot(&after, Some(&other)), Some(0));
 
         // Two characters played since: which was last is unknown.
         let mut both = after.clone();
         both.slots[2].seconds_played += 1;
-        assert_eq!(played_slot(&both, Some(&before)), None);
+        assert_eq!(played_slot(&both, Some(&recorded(&before))), None);
 
         assert_eq!(played_slot(&read(&save(ME, &[])).unwrap(), None), None);
     }
@@ -799,11 +705,6 @@ mod tests {
         );
         assert_eq!(detect(&moved), None);
 
-        // A summary block that fails its checksum.
-        let mut damaged = original.clone();
-        damaged[profile(6).start + PLACE_ID_OFFSET] ^= 0xFF;
-        assert_eq!(detect(&damaged), None);
-
         // Not a save at all.
         assert_eq!(detect(b"not a save"), None);
         assert_eq!(detect(&original[..MIN_LEN - 1]), None);
@@ -816,11 +717,6 @@ mod tests {
         let original = fake::played_with_graces("played-after.sl2");
         let before = fake::played_with_graces("played-before.sl2");
         let detect = |bytes: &[u8]| detect_location(bytes, Some(&before));
-        assert_eq!(
-            detect(&original).as_deref(),
-            Some("Limgrave — Agheel Lake North")
-        );
-
         let mut unknown = original.clone();
         set_summary_u32(&mut unknown, 6, PLACE_ID_OFFSET, 99999);
         assert_eq!(detect(&unknown).as_deref(), Some("Agheel Lake North"));

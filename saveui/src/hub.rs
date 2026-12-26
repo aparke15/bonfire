@@ -787,7 +787,7 @@ impl Worker {
                             self.hub.update(|state| state.snapshots_changed += 1);
                         }
                     }
-                    AutoBackupEvent::Error { message, .. } => {
+                    AutoBackupEvent::Error { message } => {
                         self.hub
                             .log(LogLevel::Warning, format!("{game}: auto-backup: {message}"));
                     }
@@ -876,8 +876,8 @@ mod tests {
 
     #[test]
     fn log_file_gets_every_entry_and_rolls_over_when_large() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("logs/saveui.log")).unwrap();
+        let dir = savecore::test_support::temp_dir();
+        let path = dir.join("logs/saveui.log");
         let (hub, _inbox) = Hub::new(
             AppSettings::default(),
             Box::new(|| anyhow::bail!("not needed")),

@@ -467,7 +467,7 @@ pub fn save_settings(
     settings: &AppSettings,
 ) -> anyhow::Result<()> {
     if let Some(core) = core {
-        doc.set_core(core);
+        doc.set_core(core)?;
     }
     set_app_settings(doc, settings)?;
     doc.save()
@@ -485,7 +485,7 @@ pub fn set_steam_account(
         Some(id) => core.steam_ids.insert(game.to_string(), id),
         None => core.steam_ids.remove(game),
     };
-    doc.set_core(&core);
+    doc.set_core(&core)?;
     doc.save()
 }
 
@@ -511,11 +511,12 @@ pub fn load_app_settings(path: Option<&Utf8Path>) -> (AppSettings, Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use savecore::test_support::{TestDir, temp_dir};
     use std::fs;
 
-    fn temp_config(contents: &str) -> (tempfile::TempDir, Utf8PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = Utf8PathBuf::from_path_buf(dir.path().join("config.toml")).unwrap();
+    fn temp_config(contents: &str) -> (TestDir, Utf8PathBuf) {
+        let dir = temp_dir();
+        let path = dir.join("config.toml");
         if !contents.is_empty() {
             fs::write(&path, contents).unwrap();
         }

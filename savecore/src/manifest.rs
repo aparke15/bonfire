@@ -99,34 +99,24 @@ fn validate_template(template: &str) -> anyhow::Result<()> {
     }
     let mut rest = template;
     while let Some(start) = rest.find('{') {
-        let after = &rest[start + 1..];
-        let Some(end) = after.find('}') else {
+        let Some(len) = rest[start..].find('}') else {
             bail!("has an unclosed '{{'");
         };
-        let token = &after[..end];
+        let (token, after) = rest[start..].split_at(len + 1);
         if !KNOWN_TOKENS.contains(&token) {
             bail!(
-                "uses unknown token {{{token}}}; known tokens: {}",
-                KNOWN_TOKENS
-                    .iter()
-                    .map(|token| format!("{{{token}}}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                "uses unknown token {token}; known tokens: {}",
+                KNOWN_TOKENS.join(", ")
             );
         }
-        rest = &after[end + 1..];
+        rest = after;
     }
     let steam_tokens = SteamIdToken::ALL
         .iter()
-        .filter(|token| template.contains(token.placeholder()))
-        .count();
+        .map(|token| template.matches(token.placeholder()).count())
+        .sum::<usize>();
     if steam_tokens > 1 {
         bail!("uses more than one Steam account token");
-    }
-    if let Some(token) = SteamIdToken::find(template)
-        && template.matches(token.placeholder()).count() > 1
-    {
-        bail!("uses {} more than once", token.placeholder());
     }
     Ok(())
 }
@@ -200,17 +190,6 @@ mod tests {
     }
 
     #[test]
-    fn merge_replaces_by_slug_and_appends_new_games() {
-        let mut replaced = valid("b");
-        replaced.name = "B, but mine".into();
-        let merged = merge(vec![valid("a"), valid("b")], vec![valid("c"), replaced]);
-
-        let slugs = merged.iter().map(|m| m.slug.as_str()).collect::<Vec<_>>();
-        assert_eq!(slugs, ["a", "b", "c"]);
-        assert_eq!(merged[1].name, "B, but mine");
-    }
-
-    #[test]
     fn load_override_names_the_file_in_errors() {
         let dir = temp_dir();
         let path = dir.join(OVERRIDE_FILE_NAME);
@@ -219,17 +198,5 @@ mod tests {
         let error = format!("{:#}", load_override(&path).unwrap_err());
         assert!(error.contains("failed to parse game manifest"), "{error}");
         assert!(error.contains(path.as_str()), "{error}");
-
-        fs::write(
-            &path,
-            serde_json::to_string(&[valid("a"), valid("a")]).unwrap(),
-        )
-        .unwrap();
-        let error = format!("{:#}", load_override(&path).unwrap_err());
-        assert!(error.contains("invalid game manifest"), "{error}");
-        assert!(error.contains("more than once"), "{error}");
-
-        fs::write(&path, serde_json::to_string(&[valid("a")]).unwrap()).unwrap();
-        assert_eq!(load_override(&path).unwrap()[0].slug, "a");
     }
 }

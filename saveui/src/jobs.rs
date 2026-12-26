@@ -712,7 +712,10 @@ fn text(error: anyhow::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use savecore::{test_support::Fixture, types::QuickRequest};
+    use savecore::{
+        test_support::{Fixture, app_manifest},
+        types::QuickRequest,
+    };
 
     #[test]
     fn only_refresh_rebuilds_the_context() {
@@ -744,7 +747,7 @@ mod tests {
         // Installed after the hub built its context.
         std::fs::write(
             fixture.steam_root.join("steamapps/appmanifest_1245620.acf"),
-            "\"AppState\"\n{\n  \"appid\" \"1245620\"\n  \"name\" \"ELDEN RING\"\n  \"installdir\" \"ELDEN RING\"\n}\n",
+            app_manifest(1245620, "ELDEN RING"),
         )
         .unwrap();
 

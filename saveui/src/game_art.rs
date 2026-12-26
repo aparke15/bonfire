@@ -20,7 +20,7 @@ use std::{
 /// Maximum decoded hero width in pixels. Steam heroes are 1920×620; scaling
 /// down to 960 px wide (960×310) keeps HiDPI rendering sharp while cutting GPU
 /// texture memory to a quarter.
-pub const MAX_HERO_WIDTH: u32 = 960;
+const MAX_HERO_WIDTH: u32 = 960;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ArtKey {
@@ -154,40 +154,28 @@ impl GameArtCache {
 }
 
 fn load_art_worker(key: ArtKey, sender: &Sender<ArtUpdate>, shared: &Shared) {
-    let Some(found) = steam::find_hero_art(&key.roots, key.appid, key.steam_id64.as_deref()) else {
-        let _ = sender.send(ArtUpdate {
-            key,
-            image: None,
-            is_final: true,
-        });
-        shared.wake();
-        return;
-    };
-
-    if let Some(blur_path) = &found.blur
-        && let Some(blur_image) = decode_hero_art(blur_path, MAX_HERO_WIDTH)
-    {
+    let send = |image, is_final| {
         let _ = sender.send(ArtUpdate {
             key: key.clone(),
-            image: Some(blur_image),
-            is_final: false,
+            image,
+            is_final,
         });
         shared.wake();
+    };
+    let found = steam::find_hero_art(&key.roots, key.appid, key.steam_id64.as_deref());
+    if let Some(blur) = found
+        .as_ref()
+        .and_then(|art| decode_hero_art(art.blur.as_ref()?))
+    {
+        send(Some(blur), false);
     }
-
-    let full_image = decode_hero_art(&found.hero, MAX_HERO_WIDTH);
-    let _ = sender.send(ArtUpdate {
-        key,
-        image: full_image,
-        is_final: true,
-    });
-    shared.wake();
+    send(found.and_then(|art| decode_hero_art(&art.hero)), true);
 }
 
 /// Decodes a locally cached PNG or JPEG hero image, checks that its decoded
 /// aspect ratio is roughly 3:1 ([`steam::is_hero_aspect_ratio`]), and
-/// downscales it to at most `max_width` pixels wide.
-pub fn decode_hero_art(path: &Utf8Path, max_width: u32) -> Option<egui::ColorImage> {
+/// downscales it to at most [`MAX_HERO_WIDTH`] pixels wide.
+fn decode_hero_art(path: &Utf8Path) -> Option<egui::ColorImage> {
     let img = ImageReader::open(path)
         .ok()?
         .with_guessed_format()
@@ -198,10 +186,8 @@ pub fn decode_hero_art(path: &Utf8Path, max_width: u32) -> Option<egui::ColorIma
     if !steam::is_hero_aspect_ratio(width, height) {
         return None;
     }
-    let img = if max_width > 0 && width > max_width {
-        let new_height =
-            ((u64::from(height) * u64::from(max_width)) / u64::from(width)).max(1) as u32;
-        img.resize_exact(max_width, new_height, FilterType::Triangle)
+    let img = if width > MAX_HERO_WIDTH {
+        img.resize(MAX_HERO_WIDTH, height, FilterType::Triangle)
     } else {
         img
     };
@@ -216,6 +202,7 @@ pub fn decode_hero_art(path: &Utf8Path, max_width: u32) -> Option<egui::ColorIma
 mod tests {
     use super::*;
     use image::{ImageFormat, Rgb, RgbImage};
+    use savecore::test_support::temp_dir;
     use std::{
         fs,
         time::{Duration, Instant},
@@ -229,48 +216,45 @@ mod tests {
 
     #[test]
     fn decodes_and_downscales_hero_png_and_jpeg() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let base = temp_dir();
 
         let big_jpg = base.join("hero.jpg");
         write_solid_image(&big_jpg, 1920, 620, ImageFormat::Jpeg);
-        let decoded = decode_hero_art(&big_jpg, MAX_HERO_WIDTH).unwrap();
+        let decoded = decode_hero_art(&big_jpg).unwrap();
         assert_eq!(decoded.size, [960, 310]);
 
         let small_png = base.join("small.png");
         write_solid_image(&small_png, 310, 100, ImageFormat::Png);
-        let decoded = decode_hero_art(&small_png, MAX_HERO_WIDTH).unwrap();
+        let decoded = decode_hero_art(&small_png).unwrap();
         assert_eq!(decoded.size, [310, 100]);
     }
 
     #[test]
     fn rejects_decoded_images_with_wrong_aspect_ratio_or_corrupt_bytes() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let base = temp_dir();
 
         let header = base.join("header.jpg");
         write_solid_image(&header, 460, 215, ImageFormat::Jpeg);
-        assert!(decode_hero_art(&header, MAX_HERO_WIDTH).is_none());
+        assert!(decode_hero_art(&header).is_none());
 
         let square = base.join("square.png");
         write_solid_image(&square, 128, 128, ImageFormat::Png);
-        assert!(decode_hero_art(&square, MAX_HERO_WIDTH).is_none());
+        assert!(decode_hero_art(&square).is_none());
 
         let corrupt = base.join("corrupt.jpg");
         fs::write(&corrupt, b"not an image").unwrap();
-        assert!(decode_hero_art(&corrupt, MAX_HERO_WIDTH).is_none());
+        assert!(decode_hero_art(&corrupt).is_none());
     }
 
     #[test]
     fn caches_texture_once_per_game_and_caches_missing_art() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let root = temp_dir();
         let hero = root.join("appcache/librarycache/1245620/library_hero.jpg");
         write_solid_image(&hero, 620, 200, ImageFormat::Jpeg);
 
         let ctx = egui::Context::default();
         let mut cache = GameArtCache::new(Shared::default());
-        let roots = vec![root.clone()];
+        let roots = [root.to_path_buf()];
 
         // First call spawns a single background load.
         let _ = cache.backdrop(&ctx, "elden-ring", 1245620, None, &roots);

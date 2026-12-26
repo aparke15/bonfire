@@ -3,15 +3,15 @@
 
 - savecore/src/characters/elden_ring/grace/names.rs: Site of Grace names by
   entity ID.
-- savecore/src/characters/elden_ring/places.rs: place names by the place ID
-  a save's profile summary records, with the maps each one is read in.
+- savecore/src/characters/elden_ring/places/table.rs: place names by the place
+  ID a save's profile summary records, with the maps each one is read in.
 
     python scripts/elden-ring-graces.py --game "<Steam>/steamapps/common/ELDEN RING/Game" \
         --smithbox <a Smithbox checkout>
 
 What it reads, all from the installed game:
 
-- eldenring.exe: its file version, noted in places.rs.
+- eldenring.exe: its file version, noted in table.rs.
 - regulation.bin: the BonfireWarpParam rows. Each row is one grace, with its
   `bonfireEntityId` (what the save stores, + 1000), `bonfireSubCategoryId`
   (the group the map menu lists it under) and `textId1`, the ID of its name
@@ -37,17 +37,15 @@ Needs Python 3.10+ with `cryptography` and `zstandard`.
 
 import argparse
 import collections
-import ctypes
 import pathlib
 import re
-import string
 import struct
 import sys
-import zlib
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
-import zstandard
+
+from fromsoft import bnd4, dcx, file_version, rsa_public_decrypt, rust_string, utf16z
 
 PLACE_NAME_FMGS = ("PlaceName.fmg", "PlaceName_dlc01.fmg", "PlaceName_dlc02.fmg")
 MENU_TEXT_FMGS = ("GR_MenuText.fmg", "GR_MenuText_dlc01.fmg", "GR_MenuText_dlc02.fmg")
@@ -55,7 +53,7 @@ MSGBND = "/msg/engus/item_dlc02.msgbnd.dcx"
 MENU_MSGBND = "/msg/engus/menu_dlc02.msgbnd.dcx"
 ELDEN_RING = pathlib.Path(__file__).resolve().parent.parent / "savecore/src/characters/elden_ring"
 OUT = ELDEN_RING / "grace/names.rs"
-PLACES_OUT = ELDEN_RING / "places.rs"
+PLACES_OUT = ELDEN_RING / "places/table.rs"
 
 # One BonfireWarpParam row.
 Grace = collections.namedtuple("Grace", "row_id entity_id sub_category text_id")
@@ -79,77 +77,6 @@ def archive_key(smithbox, archive):
     pem = r"(-----BEGIN RSA PUBLIC KEY-----.*?-----END RSA PUBLIC KEY-----)"
     match = search(smithbox, "ArchiveKeys.cs", rf'EldenRingKeys = new.*?\["{archive}"\]\s*=\s*@"{pem}"')
     return load_pem_public_key(match.group(1).encode()).public_numbers()
-
-
-def file_version(path):
-    """A Windows executable's file version, such as 2.7.2.0."""
-    version = ctypes.WinDLL("version")
-    version.GetFileVersionInfoSizeW.restype = ctypes.c_uint32
-    version.GetFileVersionInfoSizeW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p]
-    version.GetFileVersionInfoW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
-    version.VerQueryValueW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_void_p]
-    size = version.GetFileVersionInfoSizeW(str(path), None)
-    info = ctypes.create_string_buffer(size)
-    fixed, length = ctypes.c_void_p(), ctypes.c_uint32()
-    if not (
-        size
-        and version.GetFileVersionInfoW(str(path), 0, size, info)
-        and version.VerQueryValueW(info, "\\", ctypes.byref(fixed), ctypes.byref(length))
-    ):
-        sys.exit(f"{path} has no version")
-    # VS_FIXEDFILEINFO: dwFileVersionMS and dwFileVersionLS at +0x08.
-    high, low = struct.unpack_from("<II", ctypes.string_at(fixed.value, length.value), 0x08)
-    return f"{high >> 16}.{high & 0xFFFF}.{low >> 16}.{low & 0xFFFF}"
-
-
-def dcx(data, oodle_dll):
-    """Decompresses a DCX container (zstd, deflate or Oodle Kraken)."""
-    assert data[:4] == b"DCX\0", data[:16]
-    kind = data[0x28:0x2C]
-    size, packed_size = struct.unpack_from(">II", data, 0x1C)
-    packed = data[0x4C:0x4C + packed_size]
-    if kind == b"ZSTD":
-        return zstandard.ZstdDecompressor().decompress(packed, max_output_size=size)
-    if kind == b"DFLT":
-        return zlib.decompress(packed)
-    if kind == b"KRAK":
-        oodle = ctypes.WinDLL(str(oodle_dll))
-        decompress = oodle.OodleLZ_Decompress
-        decompress.restype = ctypes.c_int64
-        decompress.argtypes = [ctypes.c_char_p, ctypes.c_int64, ctypes.c_void_p, ctypes.c_int64]
-        decompress.argtypes += [ctypes.c_int] * 3 + [ctypes.c_void_p, ctypes.c_int64]
-        decompress.argtypes += [ctypes.c_void_p] * 3 + [ctypes.c_int64, ctypes.c_int]
-        # The same call now and then returns 0 for input it decompresses on
-        # the next try (about one call in five here), so try a few times.
-        for _ in range(10):
-            out = ctypes.create_string_buffer(size)
-            got = decompress(packed, len(packed), out, size, 1, 0, 0, None, 0, None, None, None, 0, 3)
-            if got == size:
-                return out.raw
-        sys.exit(f"Oodle couldn't decompress {size} bytes")
-    sys.exit(f"unknown DCX compression {kind}")
-
-
-def utf16z(data, at):
-    end = at
-    while data[end:end + 2] != b"\0\0":
-        end += 2
-    return data[at:end].decode("utf-16-le")
-
-
-def bnd4(data):
-    """{name: data} for the files in a BND4 binder."""
-    assert data[:4] == b"BND4", data[:16]
-    count = struct.unpack_from("<i", data, 0x0C)[0]
-    header_size = struct.unpack_from("<q", data, 0x20)[0]
-    assert data[0x30] == 1 and header_size == 0x24, "expected UTF-16 names and 0x24-byte file headers"
-    files = {}
-    for i in range(count):
-        header = 0x40 + i * header_size
-        size = struct.unpack_from("<q", data, header + 0x08)[0]
-        offset, _, name_at = struct.unpack_from("<Iii", data, header + 0x18)
-        files[utf16z(data, name_at).rsplit("\\", 1)[-1]] = data[offset:offset + size]
-    return files
 
 
 def regulation_binder(regulation, key):
@@ -186,15 +113,6 @@ def sub_category_rows(params):
     param = params["BonfireWarpSubCategoryParam.param"]
     # BONFIRE_WARP_SUB_CATEGORY_PARAM_ST: textId at +0x04, in the menu text.
     return {row_id: struct.unpack_from("<i", param, at + 0x04)[0] for row_id, at in param_rows(param)}
-
-
-def rsa_public_decrypt(data, key):
-    size = (key.n.bit_length() + 7) // 8
-    out = bytearray()
-    for i in range(0, len(data), size):
-        block = pow(int.from_bytes(data[i:i + size], "big"), key.e, key.n)
-        out += block.to_bytes(size - 1, "big")
-    return bytes(out)
 
 
 def path_hash(path):
@@ -256,11 +174,6 @@ def texts(game, key, msgbnd, fmgs):
     return out
 
 
-def rust_string(text):
-    assert text.isprintable(), repr(text)
-    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-
 def write_graces(rows, names, version):
     graces = {}
     for row in rows:
@@ -289,7 +202,7 @@ def write_graces(rows, names, version):
     print(f"wrote {len(graces)} graces from {len(rows)} rows to {OUT}", file=sys.stderr)
 
 
-# Maps, as they sort in places.rs: (OPEN_WORLD, area) or (BLOCK, area, block).
+# Maps, as they sort in table.rs: (OPEN_WORLD, area) or (BLOCK, area, block).
 OPEN_WORLD, BLOCK = 0, 1
 
 
@@ -357,30 +270,28 @@ def rust_map(map_):
     return f"OpenWorld({map_[1]})" if map_[0] == OPEN_WORLD else f"Block({map_[1]}, {map_[2]})"
 
 
-def rust_row(place_id, map_, name):
-    """One row of PLACES, laid out as rustfmt does: on one line unless its
-    items take more than 60 columns."""
-    items = [str(place_id), rust_map(map_), rust_string(name)]
-    if len(", ".join(items)) <= 60:
-        return [f"    ({', '.join(items)}),"]
-    return ["    ("] + [f"        {item}," for item in items] + ["    ),"]
-
-
 def write_places(table, game_version, regulation_version):
-    rows = []
-    for place_id, (name, maps) in table.items():
-        for map_ in sorted(maps):
-            rows += rust_row(place_id, map_, name)
-    row_count = sum(len(maps) for _, maps in table.values())
-    text = string.Template(PLACES_TEMPLATE).substitute(
-        game_version=game_version,
-        regulation_version=regulation_version,
-        place_count=len(table),
-        row_count=row_count,
-        rows="\n".join(rows),
-    )
-    PLACES_OUT.write_bytes(text.encode("utf-8"))
-    print(f"wrote {len(table)} places in {row_count} rows to {PLACES_OUT}", file=sys.stderr)
+    rows = [
+        f"    ({place_id}, {rust_map(map_)}, {rust_string(name)}),"
+        for place_id, (name, maps) in table.items()
+        for map_ in sorted(maps)
+    ]
+    lines = [
+        "//! Elden Ring place names by place ID and map, from the game's own data.",
+        "//! Generated by `scripts/elden-ring-graces.py`; rerun it rather than editing.",
+        "//!",
+        f"//! Source: eldenring.exe {game_version}, regulation.bin version {regulation_version},",
+        f"//! {len(table)} places in {len(rows)} rows.",
+        "",
+        "use super::Map::{self, Block, OpenWorld};",
+        "",
+        "/// `(place ID, map, name)`, sorted by place ID: a row for each map a place",
+        "/// is read in.",
+        "pub(super) const PLACES: &[(u32, Map, &str)] = &[",
+    ]
+    lines += rows + ["];"]
+    PLACES_OUT.write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
+    print(f"wrote {len(table)} places in {len(rows)} rows to {PLACES_OUT}", file=sys.stderr)
 
 
 def main():
@@ -401,157 +312,6 @@ def main():
 
     write_graces(rows, names, version)
     write_places(places(rows, sub_category_rows(params), names, menu_text), game_version, version)
-
-
-PLACES_TEMPLATE = """\
-//! Elden Ring place names by place ID (the u32 at `+0x32` of a profile
-//! summary), from the game's own data. Generated by
-//! `scripts/elden-ring-graces.py`; rerun it rather than editing.
-//!
-//! A place ID is one of the game's area names: the English PlaceName text
-//! from 10000 to 99999, such as 10000 "Stormveil Castle", 30020 "Stormfoot
-//! Catacombs" or 63000 "Altus Plateau". A save records the area the
-//! character is in, not the last grace's: real saves read 10010 "Chapel of
-//! Anticipation", which has no grace.
-//!
-//! Each row is a place ID, a map it's read in, and the place's name. A
-//! place is read in:
-//!
-//! - its own map, for a place in a numbered map (a legacy dungeon, the
-//!   underground, a catacomb, cave or tunnel, a DLC area): `AABBc` is in
-//!   `mAA_BB`, so 30020 is in `m30_02`. The graces bear this out: every
-//!   such place with graces filed under it has one in its own map.
-//! - the map of each grace filed under it. BonfireWarpParam's
-//!   `bonfireSubCategoryId` puts each grace in a group of the map menu, and
-//!   BonfireWarpSubCategoryParam names the group after an area. Most groups
-//!   have the area's ID; the DLC's open-world groups are matched by name
-//!   (6800 is "Gravesite Plain", area 68000). A grace in a numbered map gives
-//!   exactly that map. One in the open world gives any tile of it: `m60`, or
-//!   `m61` in the DLC.
-//!
-//! So an open-world region is read anywhere in its open world, and in the
-//! dungeons whose graces the menu lists under it. An unknown ID, or a known
-//! ID read in a map that isn't its own (a mod, or a game update that moved
-//! things), gives no name rather than a wrong one. The tests check the table
-//! against place IDs read from real saves.
-//!
-//! Nothing here is copied from another save tool.
-//!
-//! Source: eldenring.exe $game_version, regulation.bin version $regulation_version,
-//! $place_count places in $row_count rows.
-
-use super::MapId;
-use Map::{Block, OpenWorld};
-
-/// A map a place ID is read in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Map {
-    /// Exactly the map `mAA_BB`.
-    Block(u8, u8),
-    /// Any tile of the open world `mAA`: 60 in the base game, 61 in the DLC.
-    OpenWorld(u8),
-}
-
-impl Map {
-    fn fits(self, map_id: MapId) -> bool {
-        match self {
-            Block(area, block) => map_id.area() == area && map_id.block() == block,
-            OpenWorld(area) => map_id.area() == area,
-        }
-    }
-}
-
-/// `(place ID, map, name)`, sorted by place ID: a row for each map a place
-/// is read in.
-const PLACES: &[(u32, Map, &str)] = &[
-$rows
-];
-
-/// The name of place `id`, read in map `map_id`. `None` when the table
-/// doesn't know the ID, or the map isn't one of the place's (a modded game,
-/// or a game update that changed the IDs).
-pub fn name(id: u32, map_id: MapId) -> Option<&'static str> {
-    PLACES
-        .iter()
-        .find(|(place, map, _)| *place == id && map.fits(map_id))
-        .map(|(_, _, name)| *name)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn map(area: u8, block: u8, x: u8, y: u8) -> MapId {
-        MapId([y, x, block, area])
-    }
-
-    #[test]
-    fn a_place_has_one_name_and_each_map_once() {
-        for (index, (id, map, name)) in PLACES.iter().enumerate() {
-            assert!((10_000..100_000).contains(id), "{id} isn't an area name");
-            for (other, other_map, other_name) in &PLACES[index + 1..] {
-                assert!(other >= id, "{other} is listed after {id}");
-                if other == id {
-                    assert_ne!(other_map, map, "{id} lists {map:?} twice");
-                    assert_eq!(other_name, name, "{id} has two names");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_place_in_a_numbered_map_is_read_there() {
-        // `AABBc` is in `mAA_BB`: 30020 in m30_02.
-        for (id, ..) in PLACES.iter().filter(|(id, ..)| *id < 60_000) {
-            let own = map((id / 1000) as u8, (id / 10 % 100) as u8, 0, 0);
-            assert!(name(*id, own).is_some(), "{id} isn't read in {own}");
-        }
-    }
-
-    /// Place IDs and maps read from real saves: the fixtures in
-    /// `savecore/testdata/elden-ring` and other saves of the owner's.
-    #[test]
-    fn names_what_real_saves_record() {
-        let seen = [
-            (10000, map(10, 0, 0, 0), "Stormveil Castle"),
-            (10010, map(10, 1, 0, 0), "Chapel of Anticipation"),
-            (11100, map(11, 10, 0, 0), "Roundtable Hold"),
-            (13000, map(13, 0, 0, 0), "Crumbling Farum Azula"),
-            (21010, map(21, 1, 0, 0), "Specimen Storehouse"),
-            (61000, map(60, 42, 36, 0), "Limgrave"),
-            (61000, map(60, 43, 37, 0), "Limgrave"),
-            (61000, map(60, 44, 36, 0), "Limgrave"),
-            (63000, map(60, 39, 51, 0), "Altus Plateau"),
-            (63000, map(60, 40, 53, 0), "Altus Plateau"),
-            (63002, map(60, 43, 53, 0), "Capital Outskirts"),
-            (65001, map(60, 52, 53, 0), "Flame Peak"),
-        ];
-        for (id, map_id, expected) in seen {
-            assert_eq!(name(id, map_id), Some(expected), "{id} in {map_id}");
-        }
-    }
-
-    #[test]
-    fn a_place_needs_its_own_map() {
-        assert_eq!(name(30020, map(30, 2, 0, 0)), Some("Stormfoot Catacombs"));
-        assert_eq!(name(12020, map(12, 7, 0, 0)), Some("Nokron, Eternal City"));
-        assert_eq!(name(68000, map(61, 47, 40, 0)), Some("Gravesite Plain"));
-        // A region is also read in a dungeon whose grace the menu lists
-        // under it: Stormfoot Catacombs' grace is under Limgrave.
-        assert_eq!(name(61000, map(30, 2, 0, 0)), Some("Limgrave"));
-        // Right ID, wrong map: a mod or an update moved things.
-        assert_eq!(name(10000, map(60, 42, 36, 0)), None);
-        assert_eq!(name(30020, map(30, 3, 0, 0)), None);
-        assert_eq!(name(61000, map(10, 0, 0, 0)), None);
-        assert_eq!(name(61000, map(61, 45, 40, 0)), None);
-        assert_eq!(name(68000, map(60, 47, 40, 0)), None);
-        // Not area names: a grace's name, a DLC map-menu group, nothing.
-        assert_eq!(name(610007, map(60, 43, 37, 0)), None);
-        assert_eq!(name(6800, map(61, 47, 40, 0)), None);
-        assert_eq!(name(0, map(0, 0, 0, 0)), None);
-    }
-}
-"""
 
 
 if __name__ == "__main__":

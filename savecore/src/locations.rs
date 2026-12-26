@@ -8,7 +8,7 @@
 //! spelling seen (in creation order) is shown.
 //!
 //! A new snapshot of a game Bonfire can read a location from gets one
-//! detected from the save (see [`crate::characters::detect_location`]),
+//! detected from the save (see `crate::detect`),
 //! unless the player typed one. Setting or renaming a location makes it the
 //! player's ([`LocationSource`]).
 
@@ -19,6 +19,8 @@ use crate::{
 };
 use anyhow::bail;
 
+pub use crate::folders::same_name;
+
 /// Trims a location value. Returns `None` when absent or empty after trimming
 /// (which clears the location).
 pub fn normalize(location: Option<&str>) -> Option<String> {
@@ -28,25 +30,13 @@ pub fn normalize(location: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Whether two location names refer to the same location: names ignore letter
-/// case and surrounding spaces.
-pub fn same_name(left: &str, right: &str) -> bool {
-    left.trim().to_lowercase() == right.trim().to_lowercase()
-}
-
 /// Groups `snapshots`' locations ignoring letter case and counts them, keeping
 /// the first spelling seen in creation order (oldest snapshot first).
 pub fn summarize(snapshots: &[SnapshotSummary]) -> Vec<LocationInfo> {
     let mut ordered: Vec<&SnapshotSummary> = snapshots.iter().collect();
     ordered.sort_by(|left, right| left.id.cmp(&right.id));
-    summarize_ordered(ordered.into_iter())
-}
-
-fn summarize_ordered<'a>(
-    snapshots: impl Iterator<Item = &'a SnapshotSummary>,
-) -> Vec<LocationInfo> {
     let mut locations: Vec<LocationInfo> = Vec::new();
-    for snapshot in snapshots {
+    for snapshot in ordered {
         let Some(location) = normalize(snapshot.location.as_deref()) else {
             continue;
         };
@@ -70,12 +60,9 @@ pub(crate) fn list(
     store: &SnapshotStore<'_>,
     game_slug: &str,
 ) -> anyhow::Result<Vec<LocationInfo>> {
-    // `store.list` returns newest first; reversing visits oldest first so the
-    // first spelling used is kept.
     let entries = store.list(Some(game_slug), StoreLocation::Live)?;
-    Ok(summarize_ordered(
-        entries.iter().rev().map(|entry| &entry.summary),
-    ))
+    let snapshots: Vec<_> = entries.into_iter().map(|entry| entry.summary).collect();
+    Ok(summarize(&snapshots))
 }
 
 /// Sets or (with `None` or an empty value) clears the location of one or more
@@ -201,26 +188,6 @@ pub(crate) fn rename(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::SnapshotIntegrity;
-
-    fn summary(id: &str, location: Option<&str>) -> SnapshotSummary {
-        SnapshotSummary {
-            id: id.into(),
-            dir: String::new(),
-            game_slug: "ds3".into(),
-            created_at: None,
-            kind: None,
-            label: None,
-            folder: None,
-            location: location.map(str::to_string),
-            attempts: 0,
-            steam_id64: None,
-            file_count: None,
-            archive_size: None,
-            integrity: SnapshotIntegrity::Unchecked,
-            warnings: Vec::new(),
-        }
-    }
 
     #[test]
     fn normalize_trims_and_clears_empty_values() {
@@ -234,34 +201,8 @@ mod tests {
     }
 
     #[test]
-    fn summarize_groups_case_insensitively_and_keeps_first_spelling() {
-        // Passed newest-first (as `list_snapshots` returns them); creation
-        // order is `1`, `2`, `3`.
-        let snapshots = vec![
-            summary("ds3/20261213T000003.000Z", Some("altus plateau")),
-            summary("ds3/20261213T000002.000Z", Some("Stormhill")),
-            summary("ds3/20261213T000001.000Z", Some("Altus Plateau")),
-            summary("ds3/20261213T000000.000Z", None),
-        ];
-
-        assert_eq!(
-            summarize(&snapshots),
-            vec![
-                LocationInfo {
-                    name: "Altus Plateau".into(),
-                    snapshot_count: 2,
-                },
-                LocationInfo {
-                    name: "Stormhill".into(),
-                    snapshot_count: 1,
-                },
-            ]
-        );
-    }
-
-    #[test]
     fn rename_only_touches_the_named_game() {
-        use crate::snapshot::{FORMAT_VERSION, SnapshotKind, SnapshotMetadata};
+        use crate::{snapshot::SnapshotMetadata, test_support::metadata};
         use chrono::Utc;
         use std::time::Duration;
 
@@ -270,23 +211,8 @@ mod tests {
         let now = Utc::now();
         let make = |game: &str, location: &str| {
             let metadata = SnapshotMetadata {
-                format_version: FORMAT_VERSION,
-                game_slug: game.into(),
-                game_name: game.into(),
-                created_at: "2026-12-13T00:00:00.000Z".into(),
-                kind: SnapshotKind::Manual,
-                label: None,
-                notes: None,
-                folder: None,
                 location: Some(location.into()),
-                location_source: None,
-                attempts: 0,
-                steam_id64: None,
-                source_path: "/saves".into(),
-                files: Vec::new(),
-                play_times: Default::default(),
-                archive_sha256: String::new(),
-                app_version: "test".into(),
+                ..metadata(game)
             };
             let contents = vec![("save.sl2".to_string(), b"save".to_vec())];
             store.create(game, now, &contents, metadata).unwrap().0

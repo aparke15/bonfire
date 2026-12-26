@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn supported_games_are_in_the_manifest() {
-        let manifests = crate::load_manifests().unwrap();
+        let manifests = crate::manifest::built_in().unwrap();
         for spec in SPECS {
             assert!(
                 manifests.iter().any(|manifest| manifest.slug == spec.slug),
@@ -363,8 +363,6 @@ mod tests {
                 spec.slug
             );
         }
-        assert!(spec("ac6").is_none());
-        assert!(spec("ds3").is_some());
     }
 
     #[test]

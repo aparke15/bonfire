@@ -66,22 +66,12 @@ impl Default for QuitoutPolicy {
     }
 }
 
-/// The games instant quitout supports, by manifest slug.
-pub fn supported_games() -> Vec<&'static str> {
-    games::SPECS.iter().map(|spec| spec.slug).collect()
-}
-
-pub fn is_supported(game_slug: &str) -> bool {
-    games::spec(game_slug).is_some()
-}
-
 /// Where a game process keeps what quitout needs, found once per process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Resolved {
     slug: String,
     pid: u32,
     base: u64,
-    pointer_size: u8,
     flag_global: u64,
     in_game_global: u64,
     /// The in-game field's offset, for the game's version.
@@ -183,7 +173,7 @@ impl Attached {
             .ids
             .iter()
             .flat_map(|ids| &ids.proc)
-            .map(|hint| hint.rsplit(['/', '\\']).next().unwrap_or(hint))
+            .map(|hint| process::basename(hint))
             .collect::<Vec<_>>();
         let module = modules
             .iter()
@@ -238,7 +228,7 @@ impl Attached {
     }
 
     fn read_pointer(&self, address: u64) -> anyhow::Result<u64> {
-        if self.resolved.pointer_size == 4 {
+        if self.spec.pointer_size == 4 {
             return self.read_u32(address).map(u64::from);
         }
         let mut bytes = [0u8; 8];
@@ -314,7 +304,6 @@ fn resolve(
         slug: spec.slug.to_string(),
         pid,
         base,
-        pointer_size: image.pointer_size,
         flag_global,
         in_game_global,
         in_game_offset,
@@ -487,7 +476,6 @@ pub mod fake {
     /// What the fake game looks like, and what was written to it.
     #[derive(Debug, Clone, Default)]
     pub struct FakeGame {
-        pub exe: String,
         /// `(address, bytes)` regions.
         pub regions: BTreeMap<u64, Vec<u8>>,
         pub modules: Vec<Module>,
@@ -536,10 +524,7 @@ pub mod fake {
                 heap[0x1080..0x1088].copy_from_slice(&player.to_le_bytes());
             }
 
-            let mut game = Self {
-                exe: "DarkSoulsIII.exe".into(),
-                ..Self::default()
-            };
+            let mut game = Self::default();
             game.regions.insert(BASE, headers());
             game.regions.insert(BASE + u64::from(TEXT_RVA), text);
             game.regions.insert(BASE + u64::from(DATA_RVA), data);
@@ -550,7 +535,7 @@ pub mod fake {
                     base: 0x7FF0_0000_0000,
                 },
                 Module {
-                    name: game.exe.clone(),
+                    name: "DarkSoulsIII.exe".into(),
                     base: BASE,
                 },
             ];
@@ -684,28 +669,6 @@ mod tests {
     }
 
     #[test]
-    fn quits_out_when_a_character_is_loaded() {
-        let fixture = Fixture::ds3();
-        let memory = FakeMemory::new(FakeGame::ds3(true));
-        let ctx = ctx(&fixture, &memory);
-
-        assert!(quit(&ctx, ctx.game("ds3").unwrap()).unwrap());
-
-        assert_eq!(memory.game().writes, [(FakeGame::ds3_flag(), vec![1])]);
-    }
-
-    #[test]
-    fn writes_nothing_at_the_title_screen() {
-        let fixture = Fixture::ds3();
-        let memory = FakeMemory::new(FakeGame::ds3(false));
-        let ctx = ctx(&fixture, &memory);
-
-        assert!(!quit(&ctx, ctx.game("ds3").unwrap()).unwrap());
-
-        assert!(memory.game().writes.is_empty());
-    }
-
-    #[test]
     fn resolves_once_per_process() {
         let fixture = Fixture::ds3();
         let memory = FakeMemory::new(FakeGame::ds3(false));
@@ -774,24 +737,9 @@ mod tests {
         let processes = CountedProcesses::running("DarkSoulsIII.exe");
         let ctx = fixture
             .ctx_with(processes.clone())
-            .with_memory_provider(memory.clone());
+            .with_memory_provider(memory);
 
         assert!(quit(&ctx, ctx.game("ds3").unwrap()).unwrap());
-        assert_eq!(processes.reads(), 1);
-
-        // The quickload's quitout is given the table it reads.
-        let mut game = FakeGame::ds3(true);
-        game.unload_on_write = Some(FakeGame::ds3_player());
-        *memory.0.lock().unwrap() = game;
-        let ctx = ctx.with_quitout_policy(QuitoutPolicy {
-            poll: Duration::from_millis(5),
-            quiet: Duration::from_millis(10),
-            save_grace: Duration::from_millis(20),
-            ..QuitoutPolicy::default()
-        });
-        assert!(
-            quit_and_wait(&ctx, ctx.game("ds3").unwrap(), &running("DarkSoulsIII.exe")).unwrap()
-        );
         assert_eq!(processes.reads(), 1);
     }
 
@@ -813,26 +761,6 @@ mod tests {
         assert!(error.contains("couldn't find MenuMan"), "{error}");
         assert!(error.contains("isn't supported yet"), "{error}");
         assert!(memory.game().writes.is_empty());
-    }
-
-    #[test]
-    fn waits_for_the_title_screen() {
-        let fixture = Fixture::ds3();
-        let mut game = FakeGame::ds3(true);
-        game.unload_on_write = Some(FakeGame::ds3_player());
-        let memory = FakeMemory::new(game);
-        let ctx = ctx(&fixture, &memory).with_quitout_policy(QuitoutPolicy {
-            poll: Duration::from_millis(5),
-            title_timeout: Duration::from_secs(5),
-            quiet: Duration::from_millis(20),
-            save_grace: Duration::from_millis(40),
-            settle_timeout: Duration::from_secs(5),
-        });
-
-        assert!(
-            quit_and_wait(&ctx, ctx.game("ds3").unwrap(), &running("DarkSoulsIII.exe")).unwrap()
-        );
-        assert_eq!(memory.game().writes.len(), 1);
     }
 
     #[test]

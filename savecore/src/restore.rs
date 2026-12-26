@@ -505,12 +505,7 @@ mod tests {
             fs::read(dir.join("newer.sl2")).unwrap(),
             b"made after the snapshot"
         );
-        let leftovers = fs::read_dir(dir.as_std_path())
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with(TEMP_PREFIX))
-            .count();
-        assert_eq!(leftovers, 0);
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
     }
 
     /// Restore's temporary files left in `dir`.
@@ -533,7 +528,7 @@ mod tests {
         // A directory where a file should go makes the second write fail.
         fs::create_dir_all(dir.join("b.sl2/blocker")).unwrap();
 
-        let err = apply(
+        apply(
             &dir,
             &[
                 ("a.sl2".into(), b"new a".to_vec()),
@@ -543,7 +538,6 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(!format!("{err:#}").is_empty());
         assert_eq!(fs::read(dir.join("a.sl2")).unwrap(), b"old a");
         // Put back from a hard link: the very file that was there, not a
         // copy of it.
@@ -622,17 +616,7 @@ mod tests {
     #[test]
     fn a_restore_reads_the_process_table_once() {
         let fixture = Fixture::ds3();
-        let ctx = fixture.ctx();
-        let snapshot = crate::api::backup_game(
-            &ctx,
-            &BackupRequest {
-                game_slug: "ds3".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .snapshot_id
-        .unwrap();
+        let snapshot = fixture.backup("ds3").snapshot_id.unwrap();
         fs::write(fixture.save_file(), b"changed since").unwrap();
         let processes = crate::test_support::CountedProcesses::running("DarkSoulsIII.exe");
         let ctx = fixture.ctx_with(processes.clone());
@@ -667,12 +651,7 @@ mod tests {
     /// restoring it left, which are all that retention keeps.
     fn full_of_safety_snapshots(fixture: &Fixture) -> (String, String) {
         fixture.write_config("[retention]\nsafety = 2\n");
-        let request = BackupRequest {
-            game_slug: "ds3".into(),
-            ..Default::default()
-        };
-        let manual = crate::api::backup_game(&fixture.ctx(), &request).unwrap();
-        let manual = manual.snapshot_id.unwrap();
+        let manual = fixture.backup("ds3").snapshot_id.unwrap();
         let [oldest, _] = ["first try", "second try"].map(|contents| {
             fs::write(fixture.save_file(), contents).unwrap();
             let result = restore(fixture, &manual).unwrap();

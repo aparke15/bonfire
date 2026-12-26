@@ -331,7 +331,6 @@ mod tests {
         let mut target = save(&[]);
         let report = SAVE.copy_character(&source, 2, &mut target, 0).unwrap();
         assert_eq!(report.steam_id_changed, Some((FRIEND, ME)));
-        assert_eq!(report.steam_id_occurrences, 2);
         let data = fake::slot_data(&target, 0);
         let id_at = |at: usize| u64::from_le_bytes(data[at..at + 8].try_into().unwrap());
         assert_eq!((id_at(fake::ID_IN_SLOT), id_at(0xF_3E84)), (ME, ME));

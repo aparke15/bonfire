@@ -1,8 +1,7 @@
 //! The [`SnapshotId`]: the name of a snapshot in the backup root.
 
 use anyhow::bail;
-use serde::{Serialize, Serializer};
-use std::{fmt, str::FromStr};
+use std::fmt;
 
 /// The name of a snapshot in the backup root, written `<game>/<name>`.
 ///
@@ -10,7 +9,7 @@ use std::{fmt, str::FromStr};
 /// gives two snapshots of a game the same one. Names are zero-padded
 /// timestamps with an optional `-NN` suffix, so within a game the order of
 /// IDs is creation order.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct SnapshotId {
     game: String,
     name: String,
@@ -33,11 +32,10 @@ impl SnapshotId {
 
     /// Parses `<game>/<name>`.
     pub fn parse(id: &str) -> anyhow::Result<Self> {
-        match id.split_once('/') {
-            Some((game, name)) => Self::new(game, name)
-                .map_err(|_| anyhow::anyhow!("{id} is not a snapshot ID (<game>/<timestamp>)")),
-            None => bail!("{id} is not a snapshot ID (<game>/<timestamp>)"),
-        }
+        let Some((game, name)) = id.split_once('/') else {
+            bail!("{id} is not a snapshot ID (<game>/<timestamp>)");
+        };
+        Self::new(game, name)
     }
 
     pub fn game(&self) -> &str {
@@ -55,34 +53,6 @@ impl fmt::Display for SnapshotId {
     }
 }
 
-impl FromStr for SnapshotId {
-    type Err = anyhow::Error;
-
-    fn from_str(id: &str) -> anyhow::Result<Self> {
-        Self::parse(id)
-    }
-}
-
-impl Serialize for SnapshotId {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-impl PartialEq<str> for SnapshotId {
-    fn eq(&self, other: &str) -> bool {
-        other
-            .split_once('/')
-            .is_some_and(|(game, name)| game == self.game && name == self.name)
-    }
-}
-
-impl PartialEq<String> for SnapshotId {
-    fn eq(&self, other: &String) -> bool {
-        self == other.as_str()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,10 +63,6 @@ mod tests {
         assert_eq!(id.game(), "ds3");
         assert_eq!(id.name(), "20261128T101500.123Z");
         assert_eq!(id.to_string(), "ds3/20261128T101500.123Z");
-        assert_eq!(
-            serde_json::to_value(&id).unwrap(),
-            "ds3/20261128T101500.123Z"
-        );
     }
 
     #[test]

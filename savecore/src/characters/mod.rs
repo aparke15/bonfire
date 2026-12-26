@@ -112,26 +112,7 @@ fn read_slots(
     Ok((info.steam_id64, slots))
 }
 
-/// Reads the live save (see [`take::read_save`]): every save file, ready
-/// for the safety snapshot a copy takes.
-fn read_live<'a>(
-    ctx: &'a Context,
-    game: Game<'a>,
-    steam_id64: Option<&str>,
-) -> anyhow::Result<SaveReading<'a>> {
-    let steam_id64 = steam_id64.map(str::to_string);
-    take::read_save(ctx, game, Source::Resolve { steam_id64 })
-}
-
-/// The character files in the live save.
-fn live_files(format: CharacterFormat, live: &SaveReading<'_>) -> Vec<String> {
-    character_files(
-        format,
-        live.contents().iter().map(|(name, _)| name.as_str()),
-    )
-}
-
-/// The contents of `file`, one of [`live_files`].
+/// The contents of `file`, one of `live`'s.
 fn live_bytes(live: &SaveReading<'_>, file: &str) -> anyhow::Result<Vec<u8>> {
     live.contents()
         .iter()
@@ -140,8 +121,10 @@ fn live_bytes(live: &SaveReading<'_>, file: &str) -> anyhow::Result<Vec<u8>> {
         .context("the save file disappeared while reading")
 }
 
-/// A character file read from the live save, for listing.
-struct FromLive {
+/// A character file read from the live save or a snapshot.
+struct CharacterFile {
+    /// The snapshot it's from, or `None` for the live save.
+    snapshot: Option<String>,
     dir: String,
     files: Vec<String>,
     file: String,
@@ -152,14 +135,14 @@ struct FromLive {
 /// is read, once it has stopped changing (see [`crate::stable`]): listing
 /// needs nothing else, so the other save files aren't read or hashed and
 /// running games aren't looked for. A copy reads the whole save instead
-/// ([`read_live`]).
+/// ([`take::read_save`]).
 fn live_file(
     ctx: &Context,
     game: &Game<'_>,
     format: CharacterFormat,
     steam_id64: Option<&str>,
     wanted: Option<&str>,
-) -> anyhow::Result<FromLive> {
+) -> anyhow::Result<CharacterFile> {
     let (source, _) = take::resolve_source(ctx, game, steam_id64)?;
     let dir = Utf8Path::new(&source.path);
     let patterns = &game.manifest.patterns;
@@ -179,21 +162,13 @@ fn live_file(
         .find(|(path, _)| *path == file)
         .map(|(_, bytes)| bytes)
         .context("the save file disappeared while reading")?;
-    Ok(FromLive {
+    Ok(CharacterFile {
+        snapshot: None,
         dir: source.path,
         files,
         file,
         bytes,
     })
-}
-
-/// A character file read from a snapshot.
-struct FromSnapshot {
-    id: String,
-    dir: String,
-    files: Vec<String>,
-    file: String,
-    bytes: Vec<u8>,
 }
 
 /// A file from a snapshot, checked against the snapshot's recorded hash.
@@ -203,7 +178,7 @@ fn snapshot_file(
     reference: &str,
     format: CharacterFormat,
     wanted: Option<&str>,
-) -> anyhow::Result<FromSnapshot> {
+) -> anyhow::Result<CharacterFile> {
     let store = ctx.snapshots();
     let loaded = store.load_ref(&store.resolve(reference)?)?;
     if loaded.metadata.game_slug != game_slug {
@@ -233,8 +208,8 @@ fn snapshot_file(
             loaded.summary.id
         );
     }
-    Ok(FromSnapshot {
-        id: loaded.summary.id,
+    Ok(CharacterFile {
+        snapshot: Some(loaded.summary.id),
         dir: loaded.dir.into_string(),
         files,
         file,
@@ -246,36 +221,19 @@ pub(crate) fn list(ctx: &Context, request: &CharactersRequest) -> anyhow::Result
     let game = ctx.game(&request.game_slug)?;
     let format = format(&game)?;
     let slug = game.manifest.slug.clone();
-    let (snapshot, location, files, file, bytes) = match &request.snapshot {
-        Some(reference) => {
-            let found = snapshot_file(ctx, &slug, reference, format, request.file.as_deref())?;
-            (
-                Some(found.id),
-                found.dir,
-                found.files,
-                found.file,
-                found.bytes,
-            )
-        }
-        None => {
-            let found = live_file(
-                ctx,
-                &game,
-                format,
-                request.steam_id64.as_deref(),
-                request.file.as_deref(),
-            )?;
-            (None, found.dir, found.files, found.file, found.bytes)
-        }
+    let wanted = request.file.as_deref();
+    let found = match &request.snapshot {
+        Some(reference) => snapshot_file(ctx, &slug, reference, format, wanted)?,
+        None => live_file(ctx, &game, format, request.steam_id64.as_deref(), wanted)?,
     };
-    let (steam_id64, slots) =
-        read_slots(format, &bytes).with_context(|| format!("can't read characters from {file}"))?;
+    let (steam_id64, slots) = read_slots(format, &found.bytes)
+        .with_context(|| format!("can't read characters from {}", found.file))?;
     Ok(CharactersResult {
         game_slug: slug,
-        snapshot,
-        location,
-        files,
-        file,
+        snapshot: found.snapshot,
+        location: found.dir,
+        files: found.files,
+        file: found.file,
         steam_id64: steam_id64.map(|id| id.to_string()),
         slots,
     })
@@ -302,13 +260,18 @@ pub(crate) fn copy(
         );
     }
 
-    let mut live = read_live(ctx, game, request.steam_id64.as_deref())?;
-    let live_files = live_files(format, &live);
+    // Every save file, ready for the safety snapshot.
+    let steam_id64 = request.steam_id64.clone();
+    let mut live = take::read_save(ctx, game, Source::Resolve { steam_id64 })?;
+    let names = live.contents().iter().map(|(name, _)| name.as_str());
+    let live_files = character_files(format, names);
 
     let (source_file, source) = match &request.from_snapshot {
         Some(reference) => {
             let found = snapshot_file(ctx, &slug, reference, format, request.from_file.as_deref())?;
-            live = live.sparing(&found.id);
+            if let Some(id) = &found.snapshot {
+                live = live.sparing(id);
+            }
             (found.file, found.bytes)
         }
         None => {
@@ -383,7 +346,7 @@ pub(crate) fn copy(
 #[cfg(test)]
 mod tests {
     use super::elden_ring::fake::{self, Character};
-    use crate::{api, test_support::Fixture, types::*};
+    use crate::{api, context::Context, test_support::Fixture, types::*};
     use std::fs;
 
     const ME: u64 = 76_561_198_000_000_000;
@@ -391,6 +354,14 @@ mod tests {
 
     fn live(fixture: &Fixture) -> Vec<u8> {
         fs::read(fixture.save_dir.join("ER0000.sl2")).unwrap()
+    }
+
+    fn list(ctx: &Context) -> CharactersResult {
+        let request = CharactersRequest {
+            game_slug: "elden-ring".into(),
+            ..Default::default()
+        };
+        api::list_characters(ctx, &request).unwrap()
     }
 
     fn names(result: &CharactersResult) -> Vec<Option<String>> {
@@ -409,16 +380,7 @@ mod tests {
             }],
         ));
         let ctx = fixture.ctx();
-        let snapshot = api::backup_game(
-            &ctx,
-            &BackupRequest {
-                game_slug: "elden-ring".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .snapshot_id
-        .unwrap();
+        let snapshot = fixture.backup("elden-ring").snapshot_id.unwrap();
         // Play on: the runner's slot now holds someone else.
         fs::write(
             fixture.save_dir.join("ER0000.sl2"),
@@ -473,14 +435,7 @@ mod tests {
         assert_eq!(result.replaced, None);
         let safety = result.safety_backup.unwrap();
 
-        let now = api::list_characters(
-            &ctx,
-            &CharactersRequest {
-                game_slug: "elden-ring".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let now = list(&ctx);
         assert_eq!(names(&now)[0].as_deref(), Some("Main"));
         assert_eq!(names(&now)[1].as_deref(), Some("Runner"));
         assert!(now.slots.iter().all(|slot| slot.checksum_ok));
@@ -549,16 +504,7 @@ mod tests {
         );
         fs::write(fixture.save_dir.join("ER0000.sl2"), &friend).unwrap();
         let ctx = fixture.ctx();
-        let snapshot = api::backup_game(
-            &ctx,
-            &BackupRequest {
-                game_slug: "elden-ring".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .snapshot_id
-        .unwrap();
+        let snapshot = fixture.backup("elden-ring").snapshot_id.unwrap();
         fs::write(fixture.save_dir.join("ER0000.sl2"), fake::save(ME, &[])).unwrap();
 
         let result = api::copy_character(
@@ -601,14 +547,7 @@ mod tests {
 
         for (account, name) in [(ME, "Mine"), (FRIEND, "Second")] {
             fixture.write_config(&format!("[steam_ids]\nelden-ring = \"{account}\"\n"));
-            let listed = api::list_characters(
-                &fixture.ctx(),
-                &CharactersRequest {
-                    game_slug: "elden-ring".into(),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+            let listed = list(&fixture.ctx());
             assert_eq!(listed.steam_id64, Some(account.to_string()));
             assert_eq!(names(&listed)[0].as_deref(), Some(name));
         }
@@ -718,6 +657,45 @@ mod tests {
         assert_eq!(live(&fixture), fake::save(ME, &[]));
     }
 
+    /// Copies the character in slot 1 of `main`, the only save of `game`, to
+    /// slot 3: refused while `exe` runs, listed the same afterwards, and the
+    /// game's backup copy left alone. Returns the slots listed before, and
+    /// the copy.
+    fn copies_slot_1_to_3(
+        fixture: &Fixture,
+        game: &str,
+        main: &str,
+        exe: &str,
+    ) -> (CharactersResult, CopyCharacterResult) {
+        let backup = fixture.save_dir.join(format!("{main}.bak"));
+        fs::write(&backup, b"the game's backup").unwrap();
+        let ctx = fixture.ctx();
+        let list = CharactersRequest {
+            game_slug: game.into(),
+            ..Default::default()
+        };
+        let listed = api::list_characters(&ctx, &list).unwrap();
+        assert_eq!(listed.files, [main], "{game}");
+
+        let request = CopyCharacterRequest {
+            game_slug: game.into(),
+            from_slot: 1,
+            to_slot: 3,
+            ..Default::default()
+        };
+        let error = api::copy_character(&fixture.ctx_running(exe), &request).unwrap_err();
+        assert!(format!("{error:#}").contains("close the game"), "{error:#}");
+        let copied = api::copy_character(&ctx, &request).unwrap();
+        assert_eq!(copied.file, main);
+        assert_eq!(copied.steam_id_changed, None);
+        assert!(copied.safety_backup.is_some());
+        let now = api::list_characters(&ctx, &list).unwrap();
+        assert!(now.slots[2].active && now.slots[2].checksum_ok);
+        assert_eq!(now.slots[2].label(), listed.slots[0].label());
+        assert_eq!(fs::read(&backup).unwrap(), b"the game's backup");
+        (listed, copied)
+    }
+
     #[test]
     fn moves_sekiro_characters_listed_by_place_and_play_time() {
         use crate::detect::sekiro::fake::{self as sekiro, Character as Shinobi};
@@ -726,36 +704,12 @@ mod tests {
             seconds_played: 3 * 3600 + 5 * 60 + 59,
             place_id: 1100,
         }]));
-        // The game's backup copy, which Bonfire leaves alone.
-        let backup = fixture.save_dir.join("S0000.sl2.bak");
-        fs::write(&backup, sekiro::save(&[])).unwrap();
-        let ctx = fixture.ctx();
-        let list = CharactersRequest {
-            game_slug: "sekiro".into(),
-            ..Default::default()
-        };
-        let listed = api::list_characters(&ctx, &list).unwrap();
-        assert_eq!(listed.files, ["S0000.sl2"]);
+        let (listed, copied) = copies_slot_1_to_3(&fixture, "sekiro", "S0000.sl2", "sekiro.exe");
         assert_eq!(listed.steam_id64, Some(sekiro::ME.to_string()));
         let first = &listed.slots[0];
         assert_eq!((first.name.as_deref(), first.level), (None, None));
         assert_eq!(first.label(), "Ashina Outskirts, 3 h 05 min played");
-
-        let request = CopyCharacterRequest {
-            game_slug: "sekiro".into(),
-            from_slot: 1,
-            to_slot: 3,
-            ..Default::default()
-        };
-        let error = api::copy_character(&fixture.ctx_running("sekiro.exe"), &request).unwrap_err();
-        assert!(format!("{error:#}").contains("close the game"), "{error:#}");
-        let result = api::copy_character(&ctx, &request).unwrap();
-        assert_eq!((result.file.as_str(), result.name), ("S0000.sl2", None));
-        assert!(result.safety_backup.is_some());
-        let now = api::list_characters(&ctx, &list).unwrap();
-        assert!(now.slots[2].active && now.slots[2].checksum_ok);
-        assert_eq!(now.slots[2].label(), "Ashina Outskirts, 3 h 05 min played");
-        assert_eq!(fs::read(&backup).unwrap(), sekiro::save(&[]));
+        assert_eq!(copied.name, None);
     }
 
     #[test]
@@ -768,58 +722,19 @@ mod tests {
             name: "Knight",
             level: 21,
         }]));
-        // The game's backup copy, which Bonfire leaves alone.
-        let backup = fixture.save_dir.join("DRAKS0005.sl2.bak");
-        fs::write(&backup, ds1r::save(&[])).unwrap();
-        let ctx = fixture.ctx();
-        let list = CharactersRequest {
-            game_slug: "ds1r".into(),
-            ..Default::default()
-        };
-        let listed = api::list_characters(&ctx, &list).unwrap();
-        assert_eq!(listed.files, ["DRAKS0005.sl2"]);
+        let (listed, copied) =
+            copies_slot_1_to_3(&fixture, "ds1r", "DRAKS0005.sl2", "DarkSoulsRemastered.exe");
         assert_eq!(listed.steam_id64, None);
         assert_eq!(listed.slots[0].label(), "Knight, level 21");
         assert_eq!(listed.slots[0].place.as_deref(), Some("Undead Burg"));
-
-        let request = CopyCharacterRequest {
-            game_slug: "ds1r".into(),
-            from_slot: 1,
-            to_slot: 3,
-            ..Default::default()
-        };
-        let running = fixture.ctx_running("DarkSoulsRemastered.exe");
-        let error = api::copy_character(&running, &request).unwrap_err();
-        assert!(format!("{error:#}").contains("close the game"), "{error:#}");
-        let result = api::copy_character(&ctx, &request).unwrap();
-        assert_eq!(result.name.as_deref(), Some("Knight"));
-        assert_eq!(result.steam_id_changed, None);
-        assert!(result.safety_backup.is_some());
-        let now = api::list_characters(&ctx, &list).unwrap();
-        assert!(now.slots[2].active && now.slots[2].checksum_ok);
-        assert_eq!(now.slots[2].label(), "Knight, level 21");
-        assert_eq!(fs::read(&backup).unwrap(), ds1r::save(&[]));
+        assert_eq!(copied.name.as_deref(), Some("Knight"));
     }
 
     #[test]
     fn moves_dark_souls_ii_characters_in_either_release() {
         use crate::detect::ds2::fake::{self as ds2, Character as Bearer};
-        let releases = [
-            (
-                Fixture::ds2 as fn(&[u8]) -> Fixture,
-                "ds2",
-                "DARKSII0000.sl2",
-                ds2::ORIGINAL,
-            ),
-            (
-                Fixture::ds2_sotfs,
-                "ds2-sotfs",
-                "DS2SOFS0000.sl2",
-                ds2::SOTFS,
-            ),
-        ];
-        for (fixture, game, main, key) in releases {
-            let fixture = fixture(&ds2::save(
+        let save = |key| {
+            ds2::save(
                 key,
                 &[Bearer {
                     slot: 0,
@@ -828,38 +743,21 @@ mod tests {
                     name: "Bearer",
                     level: 12,
                 }],
-            ));
-            // The game's backup copy, which Bonfire leaves alone.
-            let backup = fixture.save_dir.join(format!("{main}.bak"));
-            fs::write(&backup, ds2::save(key, &[])).unwrap();
-            let ctx = fixture.ctx();
-            let list = CharactersRequest {
-                game_slug: game.into(),
-                ..Default::default()
-            };
-            let listed = api::list_characters(&ctx, &list).unwrap();
-            assert_eq!(listed.files, [main], "{game}");
+            )
+        };
+        for (fixture, game, main) in [
+            (Fixture::ds2(&save(ds2::ORIGINAL)), "ds2", "DARKSII0000.sl2"),
+            (
+                Fixture::ds2_sotfs(&save(ds2::SOTFS)),
+                "ds2-sotfs",
+                "DS2SOFS0000.sl2",
+            ),
+        ] {
+            let (listed, copied) = copies_slot_1_to_3(&fixture, game, main, "DarkSoulsII.exe");
             assert_eq!(listed.steam_id64, None);
             assert_eq!(listed.slots[0].label(), "Bearer, level 12");
             assert_eq!(listed.slots[0].place.as_deref(), Some("Majula"));
-
-            let request = CopyCharacterRequest {
-                game_slug: game.into(),
-                from_slot: 1,
-                to_slot: 3,
-                ..Default::default()
-            };
-            let running = fixture.ctx_running("DarkSoulsII.exe");
-            let error = api::copy_character(&running, &request).unwrap_err();
-            assert!(format!("{error:#}").contains("close the game"), "{error:#}");
-            let result = api::copy_character(&ctx, &request).unwrap();
-            assert_eq!(result.file, main);
-            assert_eq!(result.name.as_deref(), Some("Bearer"));
-            assert!(result.safety_backup.is_some());
-            let now = api::list_characters(&ctx, &list).unwrap();
-            assert!(now.slots[2].active && now.slots[2].checksum_ok);
-            assert_eq!(now.slots[2].label(), "Bearer, level 12");
-            assert_eq!(fs::read(&backup).unwrap(), ds2::save(key, &[]));
+            assert_eq!(copied.name.as_deref(), Some("Bearer"));
         }
     }
 
@@ -893,16 +791,7 @@ mod tests {
         assert_eq!(files, ["DS30000.co2", "DS30000.sl2"]);
         assert_eq!(listed.steam_id64, Some(FRIEND.to_string()));
         assert_eq!(listed.slots[4].label(), "Guest, level 88");
-        let snapshot = api::backup_game(
-            &ctx,
-            &BackupRequest {
-                game_slug: "ds3".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .snapshot_id
-        .unwrap();
+        let snapshot = fixture.backup("ds3").snapshot_id.unwrap();
         fs::write(fixture.save_file(), ds3::save(&[])).unwrap();
 
         let result = api::copy_character(
@@ -972,14 +861,7 @@ mod tests {
         );
 
         // Listing only reads, so it doesn't wait for the game to close.
-        let listed = api::list_characters(
-            &fixture.ctx_running("eldenring.exe"),
-            &CharactersRequest {
-                game_slug: "elden-ring".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let listed = list(&fixture.ctx_running("eldenring.exe"));
         assert_eq!(names(&listed)[0].as_deref(), Some("Main"));
 
         let error = api::list_characters(

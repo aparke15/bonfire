@@ -6,16 +6,16 @@ use crate::{
     config::Retention,
     snapshot::{SnapshotFile, SnapshotKind, SnapshotMetadata},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 // ---- detect ----
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DetectGamesResult {
     pub games: Vec<DetectGame>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DetectGame {
     pub name: String,
     pub slug: String,
@@ -25,11 +25,10 @@ pub struct DetectGame {
     pub save_candidates: Vec<ResolvedSaveCandidate>,
     pub activity_warnings: Vec<ActivityWarning>,
     /// Characters can be moved between this game's saves.
-    #[serde(default)]
     pub characters: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ResolvedSaveCandidate {
     pub path: String,
     pub source_template: String,
@@ -45,7 +44,6 @@ pub struct BackupRequest {
     pub game_slug: String,
     /// Pick the save directory for this Steam account when several exist.
     pub steam_id64: Option<String>,
-    pub kind: SnapshotKind,
     pub label: Option<String>,
     pub notes: Option<String>,
     /// File the snapshot in this folder (created if needed).
@@ -57,7 +55,7 @@ pub struct BackupRequest {
     pub dry_run: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct BackupResult {
     pub game_slug: String,
     pub game_name: String,
@@ -96,7 +94,7 @@ pub struct RestoreRequest {
     pub allow_while_running: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct RestorePlanResult {
     pub target_game_slug: String,
     pub snapshot: SnapshotSummary,
@@ -117,21 +115,21 @@ pub struct RestorePlanResult {
     pub activity_warnings: Vec<ActivityWarning>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RestoreFile {
     pub path: String,
     pub size: u64,
     pub action: RestoreAction,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RestoreAction {
     Create,
     Overwrite,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RestorePlanWarning {
     GameNotCurrentlyDetected,
@@ -198,7 +196,7 @@ impl RestorePlanWarning {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct RestoreResult {
     pub dry_run: bool,
     pub plan: RestorePlanResult,
@@ -212,12 +210,12 @@ pub struct RestoreResult {
 
 // ---- activity ----
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct CheckGameActivityResult {
     pub games: Vec<GameActivity>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct GameActivity {
     pub game_slug: String,
     pub game_name: String,
@@ -226,13 +224,13 @@ pub struct GameActivity {
     pub warnings: Vec<ActivityWarning>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RunningProcess {
     pub pid: u32,
     pub executable: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivityWarning {
     GameAppearsRunning { processes: Vec<RunningProcess> },
@@ -264,30 +262,27 @@ impl SnapshotFilter {
                 .folder
                 .as_deref()
                 .is_some_and(|folder| crate::folders::same_name(folder, name)),
-            Self::Location(name) => {
-                !name.trim().is_empty()
-                    && snapshot
-                        .location
-                        .as_deref()
-                        .is_some_and(|location| crate::locations::same_name(location, name))
-            }
+            Self::Location(name) => snapshot
+                .location
+                .as_deref()
+                .is_some_and(|location| crate::locations::same_name(location, name)),
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ListSnapshotsResult {
     pub backup_root: String,
     pub snapshots: Vec<SnapshotSummary>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ShowSnapshotResult {
     pub snapshot: SnapshotSummary,
     pub metadata: Option<SnapshotMetadata>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SnapshotSummary {
     /// `<game>/<timestamp>` inside the backup root, otherwise the directory path.
     pub id: String,
@@ -297,13 +292,10 @@ pub struct SnapshotSummary {
     pub kind: Option<SnapshotKind>,
     pub label: Option<String>,
     /// The folder the snapshot is filed in.
-    #[serde(default)]
     pub folder: Option<String>,
     /// The free-text in-game location of the snapshot.
-    #[serde(default)]
     pub location: Option<String>,
     /// How many times this snapshot has been quickloaded.
-    #[serde(default)]
     pub attempts: u32,
     pub steam_id64: Option<String>,
     pub file_count: Option<usize>,
@@ -312,7 +304,7 @@ pub struct SnapshotSummary {
     pub warnings: Vec<SnapshotWarning>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SnapshotIntegrity {
     /// The archive's checksum matches the metadata.
@@ -324,7 +316,7 @@ pub enum SnapshotIntegrity {
     Unavailable,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SnapshotWarning {
     MissingMetadata,
@@ -335,7 +327,7 @@ pub enum SnapshotWarning {
 
 // ---- settings ----
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct EffectiveSettingsResult {
     pub config_path: Option<String>,
     pub config_loaded: bool,
@@ -373,28 +365,26 @@ impl QuickRequest {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct QuicksaveResult {
     pub backup: BackupResult,
     /// Older quicksaves removed by retention.
     pub pruned: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct QuickloadResult {
     /// The quick slot snapshot that was restored.
     pub snapshot_id: String,
     /// The snapshot's attempt count after this quickload.
-    #[serde(default)]
     pub attempts: u32,
     /// Whether the game was quit to the title screen first
     /// ([`QuickRequest::quit_out_first`]).
-    #[serde(default)]
     pub quit_out: bool,
     pub restore: RestoreResult,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct QuitoutResult {
     pub game_slug: String,
     /// False when no character was loaded (the title screen, or loading),
@@ -403,8 +393,7 @@ pub struct QuitoutResult {
 }
 
 /// Which snapshot quickload restores.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuickSelection {
     /// A specific snapshot of the game (ID or directory in the backup root),
     /// of any kind.
@@ -417,7 +406,7 @@ pub enum QuickSelection {
     Newest,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct QuickSlotsResult {
     pub game_slug: String,
     /// What quickload restores: the selected snapshot, otherwise the newest
@@ -438,7 +427,7 @@ pub struct AutoBackupRequest {
     pub steam_id64: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct AutoBackupResult {
     /// The new snapshot; `None` when the save files already match one.
     pub snapshot: Option<BackupResult>,
@@ -450,7 +439,7 @@ pub struct AutoBackupResult {
 
 // ---- retention ----
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PruneResult {
     pub dry_run: bool,
     pub retention: Retention,
@@ -458,12 +447,11 @@ pub struct PruneResult {
     pub removed: Vec<SnapshotSummary>,
     /// Trashed snapshots deleted for good because they were older than
     /// `trash_days` (never on a dry run).
-    #[serde(default)]
     pub purged_trash: Vec<String>,
 }
 
 /// A deleted snapshot waiting in the trash.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct TrashEntry {
     /// `id` is `<game>/<timestamp>`, as before it was deleted.
     pub summary: SnapshotSummary,
@@ -473,7 +461,7 @@ pub struct TrashEntry {
     pub expires_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ListTrashResult {
     pub backup_root: String,
     pub trash_days: u32,
@@ -508,24 +496,24 @@ impl Serialize for EmptyTrashResult {
 }
 
 /// A folder created or renamed: its name as stored.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FolderResult {
     pub folder: String,
 }
 
 /// A removed folder: how many snapshots it held, which are now unfiled.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RemoveFolderResult {
     pub unfiled: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct FolderInfo {
     pub name: String,
     pub snapshot_count: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ListFoldersResult {
     pub game_slug: String,
     /// In the game's order (`folders.json`), then any only snapshots name.
@@ -535,7 +523,7 @@ pub struct ListFoldersResult {
 
 /// Everything a snapshot browser shows for one game (see
 /// [`crate::api::game_snapshots`]).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct GameSnapshotsResult {
     /// Newest first.
     pub snapshots: Vec<SnapshotSummary>,
@@ -545,13 +533,13 @@ pub struct GameSnapshotsResult {
     pub trash: Vec<TrashEntry>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LocationInfo {
     pub name: String,
     pub snapshot_count: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ListLocationsResult {
     pub game_slug: String,
     /// Locations in use on live snapshots, grouped ignoring letter case,
@@ -560,7 +548,7 @@ pub struct ListLocationsResult {
 }
 
 /// The snapshots whose location was set or cleared.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SetLocationResult {
     /// The normalized location written, or `None` when cleared.
     pub location: Option<String>,
@@ -568,7 +556,7 @@ pub struct SetLocationResult {
 }
 
 /// A location renamed across a game's snapshots (live and in the trash).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RenameLocationResult {
     /// The location name as stored after the rename.
     pub location: String,
@@ -591,7 +579,7 @@ pub struct CharactersRequest {
     pub steam_id64: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CharacterSlot {
     /// 1 to 10, as the game's load menu counts.
     pub slot: usize,
@@ -631,7 +619,7 @@ impl CharacterSlot {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct CharactersResult {
     pub game_slug: String,
     /// The snapshot read, or `None` for the live save.
@@ -668,7 +656,7 @@ pub struct CopyCharacterRequest {
     pub replace: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct CopyCharacterResult {
     pub game_slug: String,
     pub save_dir: String,

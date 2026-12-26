@@ -320,7 +320,6 @@ fn run(cli: Cli) -> Result<()> {
     let ctx = Context::load(SettingsOverrides {
         config_path: cli.config,
         backup_root: cli.backup_root,
-        steam_root: None,
     })?;
     let json = cli.json;
 
@@ -366,7 +365,6 @@ fn run(cli: Cli) -> Result<()> {
                     location,
                     out_dir: out.map(|path| path.to_string()),
                     dry_run,
-                    ..Default::default()
                 },
             )?;
             if json {
@@ -1063,7 +1061,7 @@ fn print_watch_event(event: &AutoBackupEvent) {
             }
             print_pruned(&result.pruned);
         }
-        AutoBackupEvent::Error { message, .. } => eprintln!("[{time}] error: {message}"),
+        AutoBackupEvent::Error { message } => eprintln!("[{time}] error: {message}"),
         AutoBackupEvent::Stopped => println!("[{time}] stopped"),
     }
 }
@@ -1109,7 +1107,7 @@ impl<'a> From<&'a AutoBackupEvent> for WatchEvent<'a> {
                 },
                 result,
             },
-            AutoBackupEvent::Error { message, .. } => Self::Error { message },
+            AutoBackupEvent::Error { message } => Self::Error { message },
             AutoBackupEvent::Stopped => Self::Stopped,
         }
     }

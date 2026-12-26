@@ -140,12 +140,11 @@ impl Environment {
 pub struct SettingsOverrides {
     pub config_path: Option<Utf8PathBuf>,
     pub backup_root: Option<Utf8PathBuf>,
-    pub steam_root: Option<Utf8PathBuf>,
 }
 
 /// Fully resolved settings. All paths are absolute when the environment
 /// provides a working directory.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub config_path: Option<Utf8PathBuf>,
     pub config_loaded: bool,
@@ -331,31 +330,22 @@ impl ConfigDocument {
     /// changes are written, and an existing value keeps its comments and
     /// spacing. An empty (or `None`) path removes its key, so the core falls
     /// back to its default. The Steam accounts are always written to
-    /// `[steam_ids]`, and the older `[app].steam_ids` is removed.
-    pub fn set_core(&mut self, config: &CoreConfig) {
-        let current = self.core().ok();
-        let current_paths = current.as_ref().map(|current| &current.paths);
-        let current_retention = current.as_ref().map(|current| &current.retention);
+    /// `[steam_ids]`, and the older `[app].steam_ids` is removed. Fails while
+    /// the core sections can't be read.
+    pub fn set_core(&mut self, config: &CoreConfig) -> anyhow::Result<()> {
+        let current = self.core()?;
 
-        let paths = &config.paths;
+        let (paths, old) = (&config.paths, &current.paths);
         for (key, new, old) in [
-            (
-                "backup_root",
-                &paths.backup_root,
-                current_paths.map(|p| &p.backup_root),
-            ),
+            ("backup_root", &paths.backup_root, &old.backup_root),
             (
                 "steam_root_override",
                 &paths.steam_root_override,
-                current_paths.map(|p| &p.steam_root_override),
+                &old.steam_root_override,
             ),
-            (
-                "manifests",
-                &paths.manifests,
-                current_paths.map(|p| &p.manifests),
-            ),
+            ("manifests", &paths.manifests, &old.manifests),
         ] {
-            if old == Some(new) {
+            if old == new {
                 continue;
             }
             match new
@@ -373,27 +363,20 @@ impl ConfigDocument {
             }
         }
 
-        let retention = &config.retention;
+        let (retention, old) = (&config.retention, &current.retention);
         for (key, new, old) in [
-            ("quick", retention.quick, current_retention.map(|r| r.quick)),
-            ("auto", retention.auto, current_retention.map(|r| r.auto)),
-            (
-                "safety",
-                retention.safety,
-                current_retention.map(|r| r.safety),
-            ),
-            (
-                "trash_days",
-                retention.trash_days,
-                current_retention.map(|r| r.trash_days),
-            ),
+            ("quick", retention.quick, old.quick),
+            ("auto", retention.auto, old.auto),
+            ("safety", retention.safety, old.safety),
+            ("trash_days", retention.trash_days, old.trash_days),
         ] {
-            if old != Some(new) {
+            if old != new {
                 set_value(self.section_mut("retention"), key, i64::from(new));
             }
         }
 
         self.set_steam_ids(&config.steam_ids);
+        Ok(())
     }
 
     /// Writes `[steam_ids]` and removes `[app].steam_ids`. No table is added
@@ -524,57 +507,52 @@ pub fn resolve_settings(
                 .as_ref()
                 .map(|dir| dir.join(CONFIG_FILE_NAME))
         });
-    let config = match &config_path {
+    let loaded = match &config_path {
         Some(path) if path.is_file() => Some(ConfigDocument::load(path)?.core()?),
         _ => None,
     };
+    let config_loaded = loaded.is_some();
+    let config = loaded.unwrap_or_default();
     let config_base = config_path.as_ref().and_then(|path| path.parent());
     let from_config = |value: &Option<String>| {
         value
             .as_deref()
             .map(|value| absolutize(Utf8Path::new(&env.expand_tilde(value)), config_base))
     };
-    let paths = config.as_ref().map(|config| &config.paths);
 
     let backup_root = overrides
         .backup_root
         .map(|path| absolutize(&path, env.current_dir.as_deref()))
-        .or_else(|| paths.and_then(|paths| from_config(&paths.backup_root)))
+        .or_else(|| from_config(&config.paths.backup_root))
         .or_else(|| env.data_dir.as_ref().map(|dir| dir.join(BACKUPS_DIR_NAME)))
         .context("no backup root: set paths.backup_root in the config file")?;
-    let steam_root_override = overrides
+    let steam_root_override = env
         .steam_root
-        .map(|path| absolutize(&path, env.current_dir.as_deref()))
-        .or_else(|| {
-            env.steam_root.as_deref().map(|root| {
-                absolutize(
-                    Utf8Path::new(&env.expand_tilde(root)),
-                    env.current_dir.as_deref(),
-                )
-            })
+        .as_deref()
+        .map(|root| {
+            absolutize(
+                Utf8Path::new(&env.expand_tilde(root)),
+                env.current_dir.as_deref(),
+            )
         })
-        .or_else(|| paths.and_then(|paths| from_config(&paths.steam_root_override)));
-    let manifests_path = match paths.and_then(|paths| from_config(&paths.manifests)) {
+        .or_else(|| from_config(&config.paths.steam_root_override));
+    let manifests_path = match from_config(&config.paths.manifests) {
         Some(path) if !path.is_file() => bail!(
             "paths.manifests in {} points at {path}, which is not a file",
-            config_path
-                .as_deref()
-                .map_or("the config file".into(), |p| p.to_string())
+            config_path.unwrap_or_default()
         ),
         Some(path) => Some(path),
         None => config_base.map(|dir| dir.join(crate::manifest::OVERRIDE_FILE_NAME)),
     };
 
     Ok(Settings {
-        config_loaded: config.is_some(),
+        config_loaded,
         config_path,
         backup_root,
         steam_root_override,
         manifests_path,
-        retention: config
-            .as_ref()
-            .map_or_else(Retention::default, |config| config.retention),
-        steam_ids: config.map(|config| config.steam_ids).unwrap_or_default(),
+        retention: config.retention,
+        steam_ids: config.steam_ids,
     })
 }
 
@@ -657,7 +635,7 @@ mod tests {
     }
 
     #[test]
-    fn env_steam_root_beats_config_and_overrides_beat_both() {
+    fn env_steam_root_and_overrides_beat_config() {
         let temp = crate::test_support::temp_dir();
         write_config(
             &temp,
@@ -673,13 +651,11 @@ mod tests {
             SettingsOverrides {
                 config_path: None,
                 backup_root: Some("rel-backups".into()),
-                steam_root: Some(temp.join("s/flag")),
             },
             &env,
         )
         .unwrap();
         assert_eq!(settings.backup_root, temp.join("cwd/rel-backups"));
-        assert_eq!(settings.steam_root_override, Some(temp.join("s/flag")));
     }
 
     #[test]
@@ -799,7 +775,7 @@ mod tests {
             assert_eq!(core.paths.backup_root.as_deref(), Some("~/saves"));
             core.paths.steam_root_override = Some("/mnt/steam".into());
             core.retention.quick = 3;
-            doc.set_core(&core);
+            doc.set_core(&core).unwrap();
             doc.save().unwrap();
 
             let text = fs::read_to_string(&path).unwrap();
@@ -818,7 +794,7 @@ mod tests {
             let original = "[paths]\nbackup_root = \"x\"  # here\n\n[retention]\nquick=0x0A\n";
             let (_temp, path, mut doc) = doc_with(original);
             let core = doc.core().unwrap();
-            doc.set_core(&core);
+            doc.set_core(&core).unwrap();
             doc.save().unwrap();
             assert_eq!(fs::read_to_string(&path).unwrap(), original);
         }
@@ -826,7 +802,7 @@ mod tests {
         #[test]
         fn set_core_adds_nothing_for_defaults() {
             let (_temp, path, mut doc) = doc_with("[app]\nsounds = false\n");
-            doc.set_core(&CoreConfig::default());
+            doc.set_core(&CoreConfig::default()).unwrap();
             doc.save().unwrap();
             assert_eq!(
                 fs::read_to_string(&path).unwrap(),
@@ -839,7 +815,7 @@ mod tests {
             let (_temp, _path, mut doc) = doc_with("[paths]\nbackup_root = \"/x\"\n");
             let mut core = doc.core().unwrap();
             core.paths.backup_root = Some("  ".into());
-            doc.set_core(&core);
+            doc.set_core(&core).unwrap();
             assert_eq!(doc.core().unwrap().paths.backup_root, None);
             assert!(!doc.doc.to_string().contains("backup_root"));
         }
@@ -941,7 +917,7 @@ mod tests {
                 "[app]\nsounds = false # quiet\n\n[app.steam_ids]\nds3 = \"{ID_A}\"\n"
             ));
             let core = doc.core().unwrap();
-            doc.set_core(&core);
+            doc.set_core(&core).unwrap();
             doc.save().unwrap();
 
             let text = fs::read_to_string(&path).unwrap();
@@ -963,7 +939,7 @@ mod tests {
             core.steam_ids.insert("ds3".into(), ID_B.into());
             core.steam_ids.remove("sekiro");
             core.steam_ids.insert("elden-ring".into(), ID_A.into());
-            doc.set_core(&core);
+            doc.set_core(&core).unwrap();
             doc.save().unwrap();
 
             assert_eq!(
@@ -977,7 +953,7 @@ mod tests {
             let (_temp, path, mut doc) = doc_with("");
             let mut core = doc.core().unwrap();
             core.steam_ids.insert("ds3".into(), "me".into());
-            doc.set_core(&core);
+            doc.set_core(&core).unwrap();
             let err = format!("{:#}", doc.save().unwrap_err());
             assert!(err.contains("steam_ids.ds3"), "{err}");
             assert_eq!(fs::read_to_string(&path).unwrap(), "");
@@ -989,7 +965,7 @@ mod tests {
             let (_temp, path, mut doc) = doc_with(original);
             let mut core = doc.core().unwrap();
             core.retention.auto = 4;
-            doc.set_core(&core);
+            doc.set_core(&core).unwrap();
             doc.table_mut("app")["sounds"] = toml_edit::value(true);
             doc.save().unwrap();
 

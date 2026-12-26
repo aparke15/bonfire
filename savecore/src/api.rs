@@ -11,7 +11,7 @@ use crate::{
     trash,
     types::*,
 };
-use anyhow::{Context as _, bail};
+use anyhow::Context as _;
 use camino::Utf8Path;
 
 /// Lists the installed games: those whose Steam app is installed, and every
@@ -68,14 +68,12 @@ pub fn backup_game(ctx: &Context, request: &BackupRequest) -> anyhow::Result<Bac
     match (request.dry_run, out) {
         (true, Some(out)) => Ok(reading.preview_loose(out)),
         (true, None) => reading.preview(&ctx.snapshots(), now),
-        (false, Some(out)) => reading.write_loose(out, request.kind, details, now),
+        (false, Some(out)) => reading.write_loose(out, details, now),
         (false, None) => {
             let store = ctx.lock_backup_root()?;
-            match reading.take(&store, request.kind, details, now)? {
+            match reading.take(&store, SnapshotKind::Manual, details, now)? {
                 Taken::Created { backup, .. } => Ok(backup),
-                Taken::Unchanged { matches } => {
-                    bail!("the save files already match snapshot {matches}")
-                }
+                Taken::Unchanged { .. } => unreachable!("manual snapshots are always written"),
             }
         }
     }
@@ -217,8 +215,8 @@ fn quick_slot(
 
 /// Quits the running game to its title screen at once (instant quitout),
 /// when a character is loaded; otherwise changes nothing. Fails for a game
-/// [`quitout::is_supported`] doesn't cover, one that isn't running, and one
-/// whose memory can't be opened (see [`crate::memory`]).
+/// quitout doesn't support, one that isn't running, and one whose memory
+/// can't be opened (see [`crate::memory`]).
 pub fn quitout(ctx: &Context, game_slug: &str) -> anyhow::Result<QuitoutResult> {
     let game = ctx.game(game_slug)?;
     Ok(QuitoutResult {
@@ -359,8 +357,8 @@ pub fn prune(ctx: &Context, game_slug: Option<&str>, dry_run: bool) -> anyhow::R
     })
 }
 
-/// The character slots in a game's live save or in a snapshot (games
-/// whose manifest names a character format: Elden Ring).
+/// The character slots in a game's live save or in a snapshot, for games
+/// whose manifest names a character format.
 pub fn list_characters(
     ctx: &Context,
     request: &CharactersRequest,
@@ -490,9 +488,9 @@ pub fn game_snapshots(ctx: &Context, game_slug: &str) -> anyhow::Result<GameSnap
 
 /// Creates a folder (or finds it, ignoring letter case) and returns its name.
 pub fn create_folder(ctx: &Context, game_slug: &str, name: &str) -> anyhow::Result<FolderResult> {
-    let slug = ctx.game(game_slug)?.manifest.slug.clone();
+    ctx.game(game_slug)?;
     Ok(FolderResult {
-        folder: folders::ensure(&ctx.lock_backup_root()?, &slug, name)?,
+        folder: folders::ensure(&ctx.lock_backup_root()?, game_slug, name)?,
     })
 }
 
@@ -504,9 +502,9 @@ pub fn rename_folder(
     from: &str,
     to: &str,
 ) -> anyhow::Result<FolderResult> {
-    let slug = ctx.game(game_slug)?.manifest.slug.clone();
+    ctx.game(game_slug)?;
     Ok(FolderResult {
-        folder: folders::rename(&ctx.lock_backup_root()?, &slug, from, to)?,
+        folder: folders::rename(&ctx.lock_backup_root()?, game_slug, from, to)?,
     })
 }
 
@@ -516,9 +514,9 @@ pub fn remove_folder(
     game_slug: &str,
     name: &str,
 ) -> anyhow::Result<RemoveFolderResult> {
-    let slug = ctx.game(game_slug)?.manifest.slug.clone();
+    ctx.game(game_slug)?;
     Ok(RemoveFolderResult {
-        unfiled: folders::remove(&ctx.lock_backup_root()?, &slug, name)?,
+        unfiled: folders::remove(&ctx.lock_backup_root()?, game_slug, name)?,
     })
 }
 
@@ -552,10 +550,10 @@ pub fn label_snapshot(
 /// A game's locations in use on live snapshots with their counts, grouped
 /// ignoring letter case and showing the first spelling seen.
 pub fn list_locations(ctx: &Context, game_slug: &str) -> anyhow::Result<ListLocationsResult> {
-    let slug = ctx.game(game_slug)?.manifest.slug.clone();
-    let locations = locations::list(&ctx.snapshots(), &slug)?;
+    ctx.game(game_slug)?;
+    let locations = locations::list(&ctx.snapshots(), game_slug)?;
     Ok(ListLocationsResult {
-        game_slug: slug,
+        game_slug: game_slug.to_string(),
         locations,
     })
 }
@@ -582,8 +580,8 @@ pub fn rename_location(
     from: &str,
     to: &str,
 ) -> anyhow::Result<RenameLocationResult> {
-    let slug = ctx.game(game_slug)?.manifest.slug.clone();
-    locations::rename(&ctx.lock_backup_root()?, &slug, from, to)
+    ctx.game(game_slug)?;
+    locations::rename(&ctx.lock_backup_root()?, game_slug, from, to)
 }
 
 /// Sets a snapshot's attempt count (pass `0` to reset it).
@@ -685,10 +683,15 @@ mod tests {
     use std::fs;
 
     fn backup(fixture: &Fixture) -> BackupResult {
+        fixture.backup("ds3")
+    }
+
+    fn backup_of(ctx: &Context, steam_id64: Option<&str>) -> BackupResult {
         backup_game(
-            &fixture.ctx(),
+            ctx,
             &BackupRequest {
                 game_slug: "ds3".into(),
+                steam_id64: steam_id64.map(str::to_string),
                 ..Default::default()
             },
         )
@@ -701,6 +704,10 @@ mod tests {
             snapshot: snapshot.into(),
             ..Default::default()
         }
+    }
+
+    fn destination(plan: &RestorePlanResult) -> Option<&Utf8Path> {
+        plan.restore_destination_path.as_deref().map(Utf8Path::new)
     }
 
     #[test]
@@ -873,12 +880,7 @@ mod tests {
                 action: RestoreAction::Overwrite
             }]
         );
-        assert_eq!(
-            plan.restore_destination_path
-                .as_deref()
-                .map(camino::Utf8Path::new),
-            Some(fixture.save_dir.as_path())
-        );
+        assert_eq!(destination(&plan), Some(fixture.save_dir.as_path()));
         assert!(plan.safety_backup_planned);
     }
 
@@ -886,27 +888,14 @@ mod tests {
     fn restoring_into_another_account_warns_without_blocking() {
         let fixture = Fixture::ds3();
         let other = fixture.add_steam_account("76561198000000001", b"second live save");
-        let backup = backup_game(
-            &fixture.ctx(),
-            &BackupRequest {
-                game_slug: "ds3".into(),
-                steam_id64: Some(STEAM_ID.into()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let backup = backup_of(&fixture.ctx(), Some(STEAM_ID));
         let request = RestoreRequest {
             steam_id64: Some("76561198000000001".into()),
             ..restore_request(backup.snapshot_id.as_deref().unwrap())
         };
 
         let plan = plan_restore(&fixture.ctx(), &request).unwrap();
-        assert_eq!(
-            plan.restore_destination_path
-                .as_deref()
-                .map(camino::Utf8Path::new),
-            Some(other.as_path())
-        );
+        assert_eq!(destination(&plan), Some(other.as_path()));
         assert_eq!(plan.warnings, vec![RestorePlanWarning::SteamIdMismatch]);
         assert!(plan.blocking_warnings.is_empty());
 
@@ -965,12 +954,7 @@ mod tests {
                 assert!(plan.restore_destination_path.is_none());
             }
             // `%APPDATA%` doesn't depend on the install.
-            crate::Os::Windows => assert_eq!(
-                plan.restore_destination_path
-                    .as_deref()
-                    .map(camino::Utf8Path::new),
-                Some(fixture.save_dir.as_path())
-            ),
+            crate::Os::Windows => assert_eq!(destination(&plan), Some(fixture.save_dir.as_path())),
         }
     }
 
@@ -978,15 +962,7 @@ mod tests {
     fn ambiguous_target_blocks_restore_without_writing() {
         let fixture = Fixture::ds3();
         let other = fixture.add_steam_account("76561198000000001", b"second live save");
-        let backup = backup_game(
-            &fixture.ctx(),
-            &BackupRequest {
-                game_slug: "ds3".into(),
-                steam_id64: Some(STEAM_ID.into()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let backup = backup_of(&fixture.ctx(), Some(STEAM_ID));
         let snapshot = backup.snapshot_id.unwrap();
 
         let plan = plan_restore(&fixture.ctx(), &restore_request(&snapshot)).unwrap();
@@ -1084,12 +1060,7 @@ mod tests {
         assert_eq!(fs::read(other.join("DS30000.sl2")).unwrap(), b"fake save");
 
         let plan = plan_restore(&ctx, &restore_request(&loaded.snapshot_id)).unwrap();
-        assert_eq!(
-            plan.restore_destination_path
-                .as_deref()
-                .map(camino::Utf8Path::new),
-            Some(other.as_path())
-        );
+        assert_eq!(destination(&plan), Some(other.as_path()));
         assert!(
             !plan
                 .warnings
@@ -1116,15 +1087,7 @@ mod tests {
         let (fixture, other) = two_accounts_configured_for_the_second();
         let ctx = fixture.ctx();
 
-        let backup = backup_game(
-            &ctx,
-            &BackupRequest {
-                game_slug: "ds3".into(),
-                steam_id64: Some(STEAM_ID.into()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let backup = backup_of(&ctx, Some(STEAM_ID));
         assert_eq!(source(&backup), fixture.save_dir);
 
         let auto = auto_backup(
@@ -1154,12 +1117,7 @@ mod tests {
             ..restore_request(backup.snapshot_id.as_deref().unwrap())
         };
         let plan = plan_restore(&ctx, &request).unwrap();
-        assert_eq!(
-            plan.restore_destination_path
-                .as_deref()
-                .map(camino::Utf8Path::new),
-            Some(fixture.save_dir.as_path())
-        );
+        assert_eq!(destination(&plan), Some(fixture.save_dir.as_path()));
     }
 
     #[test]
@@ -1329,14 +1287,7 @@ mod tests {
     fn backup_is_allowed_while_the_game_runs() {
         let fixture = Fixture::ds3();
         let ctx = fixture.ctx_running("DarkSoulsIII.exe");
-        let backup = backup_game(
-            &ctx,
-            &BackupRequest {
-                game_slug: "ds3".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let backup = backup_of(&ctx, None);
         assert_eq!(backup.activity_warnings.len(), 1);
         assert!(backup.snapshot_id.is_some());
     }
@@ -1415,15 +1366,6 @@ mod tests {
             .unwrap()
     }
 
-    fn kinds(fixture: &Fixture) -> Vec<SnapshotKind> {
-        list_snapshots(&fixture.ctx(), Some("ds3"), &SnapshotFilter::All)
-            .unwrap()
-            .snapshots
-            .iter()
-            .filter_map(|snapshot| snapshot.kind)
-            .collect()
-    }
-
     #[test]
     fn restoring_over_an_identical_save_takes_no_safety_snapshot() {
         let fixture = Fixture::ds3();
@@ -1438,7 +1380,7 @@ mod tests {
         let result = restore_game(&fixture.ctx(), &restore_request(&id), false).unwrap();
         assert!(result.safety_backup.is_none());
         assert_eq!(result.current_save_matches, Some(other));
-        assert_eq!(kinds(&fixture), [SnapshotKind::Quick, SnapshotKind::Manual]);
+        assert_eq!(fixture.kinds(), [SnapshotKind::Quick, SnapshotKind::Manual]);
     }
 
     #[test]
@@ -1463,7 +1405,7 @@ mod tests {
         assert_eq!(pruned.len(), 2);
         assert!(pruned.contains(&safety[0]), "{pruned:?}");
         assert_eq!(
-            kinds(&fixture),
+            fixture.kinds(),
             [
                 SnapshotKind::Safety,
                 SnapshotKind::Safety,
@@ -1496,7 +1438,7 @@ mod tests {
         // Pressing quickload again changes nothing and adds no snapshot.
         let again = quickload(&ctx, &QuickRequest::new("ds3")).unwrap();
         assert!(again.restore.safety_backup.is_none());
-        assert_eq!(kinds(&fixture), [SnapshotKind::Safety, SnapshotKind::Quick]);
+        assert_eq!(fixture.kinds(), [SnapshotKind::Safety, SnapshotKind::Quick]);
     }
 
     #[test]
@@ -1570,15 +1512,8 @@ mod tests {
             deaths += 1;
             fs::write(fixture.save_file(), format!("died {deaths} times")).unwrap();
             let processes = crate::test_support::CountedProcesses::running("DarkSoulsIII.exe");
-            let ctx = fixture
-                .ctx_with(processes.clone())
-                .with_memory_provider(FakeMemory::new(game))
-                .with_quitout_policy(quitout::QuitoutPolicy {
-                    poll: std::time::Duration::from_millis(5),
-                    quiet: std::time::Duration::from_millis(10),
-                    save_grace: std::time::Duration::from_millis(20),
-                    ..quitout::QuitoutPolicy::default()
-                });
+            let ctx = quitout_ctx(&fixture, &FakeMemory::new(game))
+                .with_process_provider(processes.clone());
             let result = quickload(&ctx, request).unwrap();
             assert_eq!(fs::read(fixture.save_file()).unwrap(), b"before the boss");
             assert!(result.restore.safety_backup.is_some());
@@ -1641,6 +1576,7 @@ mod tests {
         let ctx = quitout_ctx(&fixture, &memory);
 
         assert!(quitout(&ctx, "ds3").unwrap().quit_out);
+        assert_eq!(memory.game().writes, [(FakeGame::ds3_flag(), vec![1])]);
 
         let memory = FakeMemory::new(FakeGame::ds3(false));
         let ctx = quitout_ctx(&fixture, &memory);
@@ -1652,6 +1588,7 @@ mod tests {
                 quit_out: false,
             }
         );
+        assert!(memory.game().writes.is_empty());
         assert!(quitout(&ctx, "nope").is_err());
     }
 
@@ -1660,14 +1597,7 @@ mod tests {
         let fixture = Fixture::ds3();
         let other = fixture.add_steam_account("76561198000000001", b"second account");
         fs::write(fixture.save_file(), b"first account").unwrap();
-        quicksave(
-            &fixture.ctx(),
-            &QuickRequest {
-                steam_id64: Some(STEAM_ID.into()),
-                ..QuickRequest::new("ds3")
-            },
-        )
-        .unwrap();
+        quicksave_of(&fixture.ctx(), Some(STEAM_ID));
         fs::write(fixture.save_file(), b"changed").unwrap();
 
         quickload(&fixture.ctx(), &QuickRequest::new("ds3")).unwrap();
@@ -1844,7 +1774,11 @@ mod tests {
     }
 
     fn ids_of(fixture: &Fixture) -> Vec<String> {
-        list_snapshots(&fixture.ctx(), Some("ds3"), &SnapshotFilter::All)
+        ids_matching(&fixture.ctx(), SnapshotFilter::All)
+    }
+
+    fn ids_matching(ctx: &Context, filter: SnapshotFilter) -> Vec<String> {
+        list_snapshots(ctx, Some("ds3"), &filter)
             .unwrap()
             .snapshots
             .into_iter()
@@ -2016,14 +1950,7 @@ mod tests {
         fs::write(fixture.save_file(), b"second").unwrap();
         let unfiled = backup(&fixture).snapshot_id.unwrap();
 
-        let ids = |filter: SnapshotFilter| {
-            list_snapshots(&ctx, Some("ds3"), &filter)
-                .unwrap()
-                .snapshots
-                .into_iter()
-                .map(|snapshot| snapshot.id)
-                .collect::<Vec<_>>()
-        };
+        let ids = |filter| ids_matching(&ctx, filter);
         assert_eq!(ids(SnapshotFilter::All), [unfiled.clone(), filed.clone()]);
         assert_eq!(ids(SnapshotFilter::Unfiled), [unfiled]);
         assert_eq!(ids(SnapshotFilter::Folder(" any% ".into())), [filed]);
@@ -2061,6 +1988,10 @@ mod tests {
         assert!(list_trash(&ctx, None).unwrap().entries.is_empty());
     }
 
+    fn location_of(ctx: &Context, id: &str) -> Option<String> {
+        show_snapshot(ctx, id).unwrap().snapshot.location
+    }
+
     #[test]
     fn locations_can_be_set_cleared_and_multi_set() {
         let fixture = Fixture::ds3();
@@ -2083,11 +2014,7 @@ mod tests {
 
         // Backup trims the location.
         assert_eq!(
-            show_snapshot(&ctx, &c)
-                .unwrap()
-                .snapshot
-                .location
-                .as_deref(),
+            location_of(&ctx, &c).as_deref(),
             Some("High Wall of Lothric")
         );
 
@@ -2111,28 +2038,14 @@ mod tests {
         set_location(&ctx, &[&a], Some("Firelink Shrine")).unwrap();
         let cleared_blank = set_location(&ctx, &[&a], Some("   ")).unwrap();
         assert_eq!(cleared_blank.location, None);
-        assert_eq!(show_snapshot(&ctx, &a).unwrap().snapshot.location, None);
+        assert_eq!(location_of(&ctx, &a), None);
 
         // Multi-set sets every given snapshot in one operation.
         let multi = set_location(&ctx, &[&a, &b], Some("  Irithyll  ")).unwrap();
         assert_eq!(multi.location.as_deref(), Some("Irithyll"));
         assert_eq!(multi.snapshots.len(), 2);
-        assert_eq!(
-            show_snapshot(&ctx, &a)
-                .unwrap()
-                .snapshot
-                .location
-                .as_deref(),
-            Some("Irithyll")
-        );
-        assert_eq!(
-            show_snapshot(&ctx, &b)
-                .unwrap()
-                .snapshot
-                .location
-                .as_deref(),
-            Some("Irithyll")
-        );
+        assert_eq!(location_of(&ctx, &a).as_deref(), Some("Irithyll"));
+        assert_eq!(location_of(&ctx, &b).as_deref(), Some("Irithyll"));
         assert_eq!(
             show_snapshot(&ctx, &b).unwrap().snapshot.integrity,
             SnapshotIntegrity::Verified
@@ -2141,14 +2054,7 @@ mod tests {
         // Validation fails before writing any snapshot (empty, missing, cross-game).
         assert!(set_location::<&str>(&ctx, &[], Some("Nowhere")).is_err());
         assert!(set_location(&ctx, &[a.as_str(), "ds3/missing"], Some("Untouched")).is_err());
-        assert_eq!(
-            show_snapshot(&ctx, &a)
-                .unwrap()
-                .snapshot
-                .location
-                .as_deref(),
-            Some("Irithyll")
-        );
+        assert_eq!(location_of(&ctx, &a).as_deref(), Some("Irithyll"));
         assert!(
             set_location(
                 &ctx,
@@ -2157,14 +2063,7 @@ mod tests {
             )
             .is_err()
         );
-        assert_eq!(
-            show_snapshot(&ctx, &a)
-                .unwrap()
-                .snapshot
-                .location
-                .as_deref(),
-            Some("Irithyll")
-        );
+        assert_eq!(location_of(&ctx, &a).as_deref(), Some("Irithyll"));
     }
 
     #[test]
@@ -2207,16 +2106,7 @@ mod tests {
 
         // Filtering by location cuts across folders and ignores case/spaces.
         move_snapshot(&ctx, &first, Some("Bosses")).unwrap();
-        let at_altus = list_snapshots(
-            &ctx,
-            Some("ds3"),
-            &SnapshotFilter::Location(" altus plateau ".into()),
-        )
-        .unwrap()
-        .snapshots
-        .into_iter()
-        .map(|s| s.id)
-        .collect::<Vec<_>>();
+        let at_altus = ids_matching(&ctx, SnapshotFilter::Location(" altus plateau ".into()));
         assert_eq!(at_altus, [third.clone(), first.clone()]);
 
         // Rename updates every matching snapshot in the game, including Trash.
@@ -2228,22 +2118,8 @@ mod tests {
                 updated: 3,
             }
         );
-        assert_eq!(
-            show_snapshot(&ctx, &first)
-                .unwrap()
-                .snapshot
-                .location
-                .as_deref(),
-            Some("Leyndell")
-        );
-        assert_eq!(
-            show_snapshot(&ctx, &third)
-                .unwrap()
-                .snapshot
-                .location
-                .as_deref(),
-            Some("Leyndell")
-        );
+        assert_eq!(location_of(&ctx, &first).as_deref(), Some("Leyndell"));
+        assert_eq!(location_of(&ctx, &third).as_deref(), Some("Leyndell"));
         // Trashed snapshot was renamed too, and keeps Verified integrity when restored.
         let trash = list_trash(&ctx, Some("ds3")).unwrap();
         assert_eq!(
@@ -2266,14 +2142,7 @@ mod tests {
                 updated: 1,
             }
         );
-        assert_eq!(
-            show_snapshot(&ctx, &second)
-                .unwrap()
-                .snapshot
-                .location
-                .as_deref(),
-            Some("STORMHILL")
-        );
+        assert_eq!(location_of(&ctx, &second).as_deref(), Some("STORMHILL"));
 
         // Renaming onto another existing location merges and keeps its first spelling.
         let merged = rename_location(&ctx, "ds3", "stormhill", "leyndell").unwrap();

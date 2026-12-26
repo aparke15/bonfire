@@ -90,7 +90,6 @@ pub enum AutoBackupEvent {
     },
     /// Something failed; the service keeps running.
     Error {
-        trigger: Option<AutoTrigger>,
         message: String,
     },
     /// The service has shut down; no further events follow.
@@ -166,7 +165,6 @@ impl AutoBackup {
                         result: Box::new(result),
                     }),
                     Err(error) => send(AutoBackupEvent::Error {
-                        trigger: Some(trigger),
                         message: format!("{error:#}"),
                     }),
                 };
@@ -202,7 +200,6 @@ impl AutoBackup {
                             }
                         }
                         Ok(Message::Fs(Err(error))) => send(AutoBackupEvent::Error {
-                            trigger: None,
                             message: format!("file watcher: {error}"),
                         }),
                         Err(RecvTimeoutError::Timeout) => {}
@@ -229,7 +226,6 @@ impl AutoBackup {
                             }
                             Ok(_) => {}
                             Err(error) => send(AutoBackupEvent::Error {
-                                trigger: None,
                                 message: format!("process check: {error:#}"),
                             }),
                         }
@@ -249,21 +245,17 @@ impl AutoBackup {
     }
 
     /// Stops the service and waits for it to finish any backup in progress.
-    pub fn stop(mut self) {
-        self.shutdown();
-    }
-
-    fn shutdown(&mut self) {
-        let _ = self.control.send(Message::Stop);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+    pub fn stop(self) {
+        drop(self);
     }
 }
 
 impl Drop for AutoBackup {
     fn drop(&mut self) {
-        self.shutdown();
+        let _ = self.control.send(Message::Stop);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -313,7 +305,7 @@ mod tests {
             let event = events
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .expect("timed out waiting for an auto-backup event");
-            if let AutoBackupEvent::Error { message, .. } = &event {
+            if let AutoBackupEvent::Error { message } = &event {
                 panic!("auto-backup error: {message}");
             }
             if let Some(value) = pick(&event) {
@@ -331,19 +323,6 @@ mod tests {
             }
             _ => None,
         }
-    }
-
-    fn kinds(fixture: &Fixture) -> Vec<Option<SnapshotKind>> {
-        api::list_snapshots(
-            &fixture.ctx(),
-            Some("ds3"),
-            &crate::types::SnapshotFilter::All,
-        )
-        .unwrap()
-        .snapshots
-        .iter()
-        .map(|snapshot| snapshot.kind)
-        .collect()
     }
 
     #[test]
@@ -390,20 +369,13 @@ mod tests {
         service.stop();
         let rest = events.iter().collect::<Vec<_>>();
         assert!(matches!(rest.last(), Some(AutoBackupEvent::Stopped)));
-        assert_eq!(kinds(&fixture), [Some(SnapshotKind::Auto); 2]);
+        assert_eq!(fixture.kinds(), [SnapshotKind::Auto; 2]);
     }
 
     #[test]
     fn unchanged_saves_are_not_backed_up_again() {
         let fixture = Fixture::ds3();
-        let manual = api::backup_game(
-            &fixture.ctx(),
-            &crate::types::BackupRequest {
-                game_slug: "ds3".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let manual = fixture.backup("ds3");
         let (_service, events) = AutoBackup::start(
             fixture.ctx(),
             "ds3",
@@ -422,7 +394,7 @@ mod tests {
         fs::write(fixture.save_file(), b"fake save").unwrap();
         let result = wait_for(&events, backup_from(AutoTrigger::SaveChanged));
         assert!(result.snapshot.is_none());
-        assert_eq!(kinds(&fixture), [Some(SnapshotKind::Manual)]);
+        assert_eq!(fixture.kinds(), [SnapshotKind::Manual]);
     }
 
     #[test]
@@ -475,7 +447,7 @@ mod tests {
             pruned.extend(api::auto_backup(&ctx, &request).unwrap().pruned);
         }
         assert_eq!(pruned.len(), 2);
-        assert_eq!(kinds(&fixture), [Some(SnapshotKind::Auto); 2]);
+        assert_eq!(fixture.kinds(), [SnapshotKind::Auto; 2]);
     }
 
     #[test]

@@ -66,11 +66,7 @@ pub(crate) fn decrypt(entry: &[u8], key: &[u8; 16]) -> Option<Vec<u8>> {
     if !md5_ok(entry) {
         return None;
     }
-    let (iv, ciphertext) = entry[MD5_LEN..].split_at_checked(IV_LEN)?;
-    if ciphertext.is_empty() || ciphertext.len() % BLOCK_LEN != 0 {
-        return None;
-    }
-    let iv: &[u8; IV_LEN] = iv.try_into().ok()?;
+    let (iv, ciphertext) = entry[MD5_LEN..].split_first_chunk::<IV_LEN>()?;
     let mut data = ciphertext.to_vec();
     cbc::Decryptor::<Aes128>::new(key.into(), iv.into())
         .decrypt_padded::<NoPadding>(&mut data)
@@ -206,37 +202,21 @@ mod tests {
     }
 
     #[test]
-    fn entry_ranges_are_where_the_entries_are() {
-        let bytes = fake::container(&[b"first", b"third"]);
-        let range = entry_range(&bytes, 1).unwrap();
-        assert_eq!(&bytes[range.clone()], b"third");
-        assert_eq!(range.end, bytes.len());
-        assert_eq!(entry_range(&bytes, 2), None);
-    }
-
-    #[test]
     fn sealing_what_an_entry_decrypts_to_gives_the_entry_back() {
-        for len in [0, 11, 12, 0x1_B2BC, 0x6_0000] {
+        // With and without padding, as DS2's slots (0x1B2C0 bytes) have none.
+        for len in [0, 11, 12, 28, 0x1_B2BC, 0x6_0000] {
             let entry = seal(&data(len), &KEY, &[7; IV_LEN]);
             assert!(md5_ok(&entry));
             let iv = iv(&entry).unwrap();
             assert_eq!(iv, [7; IV_LEN]);
             let decrypted = decrypt(&entry, &KEY).unwrap();
+            assert_eq!(decrypted, data(len));
             assert_eq!(seal(&decrypted, &KEY, &iv), entry);
         }
         let mut damaged = seal(&data(40), &KEY, &[7; IV_LEN]);
         damaged[0x30] ^= 1;
         assert!(!md5_ok(&damaged));
         assert!(!md5_ok(&[0; 8]));
-    }
-
-    #[test]
-    fn entries_decrypt_to_data_of_their_own_length() {
-        // With and without padding, as DS2's slots (0x1B2C0 bytes) have none.
-        for len in [0, 11, 12, 28, 0x1_B2BC, 0x6_0000] {
-            let data = data(len);
-            assert_eq!(decrypt(&fake::encrypt(&data, &KEY), &KEY), Some(data));
-        }
     }
 
     #[test]

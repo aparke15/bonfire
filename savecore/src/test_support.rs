@@ -4,14 +4,16 @@
 //! registry or Steam.
 
 use crate::{
-    GameIds, GameManifest, SaveLocations,
-    clock::TestClock,
+    GameIds, GameManifest, SaveLocations, api,
+    clock::Clock,
     config::{Environment, Os, SettingsOverrides},
     context::Context,
     process::{ProcessInfo, ProcessProvider},
-    snapshot::METADATA_FILE,
+    snapshot::{FORMAT_VERSION, METADATA_FILE, SnapshotKind, SnapshotMetadata},
+    types::{BackupRequest, BackupResult, SnapshotFilter},
 };
 use camino::{Utf8Path, Utf8PathBuf};
+use chrono::{DateTime, Duration, Utc};
 use std::{
     fs,
     io::Write,
@@ -28,28 +30,6 @@ pub const STEAM_ID_HEX: &str = "01100001025e4c00";
 /// [`STEAM_ID`] as Dark Souls Remastered spells its save folder (the 32-bit
 /// account ID).
 const STEAM_ACCOUNT_ID: &str = "39734272";
-const DS3_PROTON_SAVE_SUBDIR: &str =
-    "compatdata/374320/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsIII";
-const DS3_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"374320\"\n  \"name\" \"DARK SOULS III\"\n  \"installdir\" \"DARK SOULS III\"\n}\n";
-
-const ER_PROTON_SAVE_SUBDIR: &str =
-    "compatdata/1245620/pfx/drive_c/users/steamuser/AppData/Roaming/EldenRing";
-const ER_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"1245620\"\n  \"name\" \"ELDEN RING\"\n  \"installdir\" \"ELDEN RING\"\n}\n";
-
-const DS2_PROTON_SAVE_SUBDIR: &str =
-    "compatdata/236430/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsII";
-const DS2_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"236430\"\n  \"name\" \"Dark Souls II\"\n  \"installdir\" \"Dark Souls II\"\n}\n";
-const DS2_SOTFS_PROTON_SAVE_SUBDIR: &str =
-    "compatdata/335300/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsII";
-const DS2_SOTFS_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"335300\"\n  \"name\" \"Dark Souls II: Scholar of the First Sin\"\n  \"installdir\" \"Dark Souls II Scholar of the First Sin\"\n}\n";
-
-const DS1R_PROTON_SAVE_SUBDIR: &str =
-    "compatdata/570940/pfx/drive_c/users/steamuser/Documents/NBGI/DARK SOULS REMASTERED";
-const DS1R_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"570940\"\n  \"name\" \"DARK SOULS REMASTERED\"\n  \"installdir\" \"DARK SOULS REMASTERED\"\n}\n";
-
-const SEKIRO_PROTON_SAVE_SUBDIR: &str =
-    "compatdata/814380/pfx/drive_c/users/steamuser/AppData/Roaming/Sekiro";
-const SEKIRO_APP_MANIFEST: &str = "\"AppState\"\n{\n  \"appid\" \"814380\"\n  \"name\" \"Sekiro\"\n  \"installdir\" \"Sekiro\"\n}\n";
 
 /// A temporary directory, deleted on drop.
 pub struct TestDir {
@@ -71,14 +51,6 @@ pub fn temp_dir() -> TestDir {
         .unwrap();
     let path = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
     TestDir { _dir: dir, path }
-}
-
-pub struct FakeProcesses(pub Vec<ProcessInfo>);
-
-impl ProcessProvider for FakeProcesses {
-    fn running_processes(&self) -> anyhow::Result<Vec<ProcessInfo>> {
-        Ok(self.0.clone())
-    }
 }
 
 /// A process table the test can change while something polls it.
@@ -167,57 +139,22 @@ impl Fixture {
         Self::ds3_in_library(Some("library2"))
     }
 
-    fn ds3_in_library(secondary: Option<&str>) -> Self {
-        let dir = temp_dir();
-        let steam_root = dir.join("steam");
-        fs::create_dir_all(steam_root.join("steamapps")).unwrap();
-        let library = match secondary {
-            Some(name) => {
-                let library = dir.join(name);
-                fs::write(
-                    steam_root.join("steamapps/libraryfolders.vdf"),
-                    format!(
-                        "\"libraryfolders\"\n{{\n  \"1\"\n  {{\n    \"path\" \"{library}\"\n  }}\n}}\n"
-                    ),
-                )
-                .unwrap();
-                library
-            }
-            None => {
-                fs::write(
-                    steam_root.join("steamapps/libraryfolders.vdf"),
-                    "\"libraryfolders\"\n{\n}\n",
-                )
-                .unwrap();
-                steam_root.clone()
-            }
-        };
-        let steamapps = library.join("steamapps");
-        fs::create_dir_all(&steamapps).unwrap();
-        fs::write(steamapps.join("appmanifest_374320.acf"), DS3_APP_MANIFEST).unwrap();
-        let save_parent = match Os::host() {
-            Os::Windows => app_data(&dir).join("DarkSoulsIII"),
-            Os::Linux => steamapps.join(DS3_PROTON_SAVE_SUBDIR),
-        };
-        let save_dir = save_parent.join(STEAM_ID_HEX);
-        fs::create_dir_all(&save_dir).unwrap();
-        fs::write(save_dir.join("DS30000.sl2"), b"fake save").unwrap();
-        let backup_root = dir.join("data/backups");
-        Self {
-            dir,
-            steam_root,
-            save_dir,
-            backup_root,
-            clock: test_clock(),
-        }
+    fn ds3_in_library(library: Option<&str>) -> Self {
+        Self::installed(
+            library,
+            (374320, "DARK SOULS III"),
+            ("AppData/Roaming/DarkSoulsIII", STEAM_ID_HEX),
+            ("DS30000.sl2", b"fake save"),
+        )
     }
 
     /// Elden Ring installed, with `save` as the live `ER0000.sl2` of
     /// [`STEAM_ID`].
     pub fn elden_ring(save: &[u8]) -> Self {
         Self::installed(
-            ("AppData/Roaming/EldenRing", ER_PROTON_SAVE_SUBDIR, STEAM_ID),
-            ("appmanifest_1245620.acf", ER_APP_MANIFEST),
+            None,
+            (1245620, "ELDEN RING"),
+            ("AppData/Roaming/EldenRing", STEAM_ID),
             ("ER0000.sl2", save),
         )
     }
@@ -226,12 +163,9 @@ impl Fixture {
     /// [`STEAM_ID`].
     pub fn sekiro(save: &[u8]) -> Self {
         Self::installed(
-            (
-                "AppData/Roaming/Sekiro",
-                SEKIRO_PROTON_SAVE_SUBDIR,
-                STEAM_ID,
-            ),
-            ("appmanifest_814380.acf", SEKIRO_APP_MANIFEST),
+            None,
+            (814380, "Sekiro"),
+            ("AppData/Roaming/Sekiro", STEAM_ID),
             ("S0000.sl2", save),
         )
     }
@@ -240,12 +174,9 @@ impl Fixture {
     /// `DRAKS0005.sl2` of [`STEAM_ID`].
     pub fn ds1r(save: &[u8]) -> Self {
         Self::installed(
-            (
-                "Documents/NBGI/DARK SOULS REMASTERED",
-                DS1R_PROTON_SAVE_SUBDIR,
-                STEAM_ACCOUNT_ID,
-            ),
-            ("appmanifest_570940.acf", DS1R_APP_MANIFEST),
+            None,
+            (570940, "DARK SOULS REMASTERED"),
+            ("Documents/NBGI/DARK SOULS REMASTERED", STEAM_ACCOUNT_ID),
             ("DRAKS0005.sl2", save),
         )
     }
@@ -254,12 +185,9 @@ impl Fixture {
     /// `DARKSII0000.sl2` of [`STEAM_ID`].
     pub fn ds2(save: &[u8]) -> Self {
         Self::installed(
-            (
-                "AppData/Roaming/DarkSoulsII",
-                DS2_PROTON_SAVE_SUBDIR,
-                STEAM_ID_HEX,
-            ),
-            ("appmanifest_236430.acf", DS2_APP_MANIFEST),
+            None,
+            (236430, "Dark Souls II"),
+            ("AppData/Roaming/DarkSoulsII", STEAM_ID_HEX),
             ("DARKSII0000.sl2", save),
         )
     }
@@ -268,40 +196,48 @@ impl Fixture {
     /// live `DS2SOFS0000.sl2` of [`STEAM_ID`].
     pub fn ds2_sotfs(save: &[u8]) -> Self {
         Self::installed(
-            (
-                "AppData/Roaming/DarkSoulsII",
-                DS2_SOTFS_PROTON_SAVE_SUBDIR,
-                STEAM_ID_HEX,
-            ),
-            ("appmanifest_335300.acf", DS2_SOTFS_APP_MANIFEST),
+            None,
+            (335300, "Dark Souls II Scholar of the First Sin"),
+            ("AppData/Roaming/DarkSoulsII", STEAM_ID_HEX),
             ("DS2SOFS0000.sl2", save),
         )
     }
 
-    /// A game installed in the main Steam library, with its save folder
-    /// (under the home folder on Windows, or the Proton subdirectory) for
-    /// [`STEAM_ID`], named `account_dir`, holding one save file.
+    /// A game installed in the main Steam library, or in a second one named
+    /// `library`, with its save folder (`home_subdir` of the home folder on
+    /// Windows, of the Proton user on Linux) for [`STEAM_ID`], named
+    /// `account_dir`, holding one save file.
     fn installed(
-        (home_subdir, proton_subdir, account_dir): (&str, &str, &str),
-        (app_manifest_name, app_manifest): (&str, &str),
+        library: Option<&str>,
+        (appid, name): (u32, &str),
+        (home_subdir, account_dir): (&str, &str),
         (save_name, save): (&str, &[u8]),
     ) -> Self {
         let dir = temp_dir();
         let steam_root = dir.join("steam");
-        let steamapps = steam_root.join("steamapps");
-        fs::create_dir_all(&steamapps).unwrap();
-        let save_parent = match Os::host() {
-            Os::Windows => home(&dir).join(home_subdir),
-            Os::Linux => steamapps.join(proton_subdir),
-        };
-        let save_dir = save_parent.join(account_dir);
-        fs::create_dir_all(&save_dir).unwrap();
+        fs::create_dir_all(steam_root.join("steamapps")).unwrap();
+        let library = library.map(|name| dir.join(name));
+        let entry = library.as_ref().map_or_else(String::new, |library| {
+            format!("  \"1\"\n  {{\n    \"path\" \"{library}\"\n  }}\n")
+        });
         fs::write(
-            steamapps.join("libraryfolders.vdf"),
-            "\"libraryfolders\"\n{\n}\n",
+            steam_root.join("steamapps/libraryfolders.vdf"),
+            format!("\"libraryfolders\"\n{{\n{entry}}}\n"),
         )
         .unwrap();
-        fs::write(steamapps.join(app_manifest_name), app_manifest).unwrap();
+        let steamapps = library.as_ref().unwrap_or(&steam_root).join("steamapps");
+        fs::create_dir_all(&steamapps).unwrap();
+        fs::write(
+            steamapps.join(format!("appmanifest_{appid}.acf")),
+            app_manifest(appid, name),
+        )
+        .unwrap();
+        let home = match Os::host() {
+            Os::Windows => home(&dir),
+            Os::Linux => steamapps.join(format!("compatdata/{appid}/pfx/drive_c/users/steamuser")),
+        };
+        let save_dir = home.join(home_subdir).join(account_dir);
+        fs::create_dir_all(&save_dir).unwrap();
         fs::write(save_dir.join(save_name), save).unwrap();
         let backup_root = dir.join("data/backups");
         Self {
@@ -354,11 +290,20 @@ impl Fixture {
     }
 
     pub fn ctx(&self) -> Context {
-        self.ctx_with(FakeProcesses(Vec::new()))
+        self.ctx_with(SharedProcesses::default())
     }
 
     pub fn ctx_running(&self, exe: &str) -> Context {
-        self.ctx_with(FakeProcesses(vec![process_named(exe)]))
+        self.ctx_with(SharedProcesses::running(exe))
+    }
+
+    /// A manual snapshot of `game`'s live save.
+    pub fn backup(&self, game: &str) -> BackupResult {
+        let request = BackupRequest {
+            game_slug: game.into(),
+            ..Default::default()
+        };
+        crate::api::backup_game(&self.ctx(), &request).unwrap()
     }
 
     /// A context for the fixture that sees `processes` as the process table
@@ -369,6 +314,16 @@ impl Fixture {
             .with_process_provider(processes)
             .with_clock(self.clock.clone())
             .with_stable_read(crate::stable::FAST)
+    }
+
+    /// The kinds of the Dark Souls III snapshots, newest first.
+    pub fn kinds(&self) -> Vec<SnapshotKind> {
+        api::list_snapshots(&self.ctx(), Some("ds3"), &SnapshotFilter::All)
+            .unwrap()
+            .snapshots
+            .iter()
+            .map(|snapshot| snapshot.kind.unwrap())
+            .collect()
     }
 
     /// Writes the config file the fixture's contexts load.
@@ -391,10 +346,39 @@ impl Fixture {
     }
 }
 
+/// A clock that stands still until moved forward. Clones share the time,
+/// so a test can keep one and advance the clock of every context built
+/// with another.
+#[derive(Debug, Clone)]
+pub struct TestClock(Arc<Mutex<DateTime<Utc>>>);
+
+impl TestClock {
+    pub fn at(now: DateTime<Utc>) -> Self {
+        Self(Arc::new(Mutex::new(now)))
+    }
+
+    pub fn advance(&self, by: Duration) {
+        *self.0.lock().unwrap() += by;
+    }
+}
+
+impl Clock for TestClock {
+    fn now(&self) -> DateTime<Utc> {
+        *self.0.lock().unwrap()
+    }
+}
+
+/// The `appmanifest_<appid>.acf` Steam writes for an installed app.
+pub fn app_manifest(appid: u32, name: &str) -> String {
+    format!(
+        "\"AppState\"\n{{\n  \"appid\" \"{appid}\"\n  \"name\" \"{name}\"\n  \"installdir\" \"{name}\"\n}}\n"
+    )
+}
+
 /// A [`TestClock`] at a fixed start time.
 pub fn test_clock() -> TestClock {
     TestClock::at(
-        chrono::DateTime::parse_from_rfc3339("2026-01-01T12:00:00Z")
+        DateTime::parse_from_rfc3339("2026-01-01T12:00:00Z")
             .unwrap()
             .to_utc(),
     )
@@ -423,9 +407,31 @@ pub fn manifest(slug: &str) -> GameManifest {
             linux: Vec::new(),
         },
         patterns: Vec::new(),
-        notes: None,
         characters: None,
         locations: None,
+    }
+}
+
+/// The metadata of a manual snapshot of `game`, with nothing optional set.
+pub fn metadata(game: &str) -> SnapshotMetadata {
+    SnapshotMetadata {
+        format_version: FORMAT_VERSION,
+        game_slug: game.into(),
+        game_name: game.into(),
+        created_at: "2000-01-01T00:00:00.000Z".into(),
+        kind: SnapshotKind::Manual,
+        label: None,
+        notes: None,
+        folder: None,
+        location: None,
+        location_source: None,
+        attempts: 0,
+        steam_id64: None,
+        source_path: "/saves".into(),
+        files: Vec::new(),
+        play_times: Default::default(),
+        archive_sha256: String::new(),
+        app_version: "test".into(),
     }
 }
 

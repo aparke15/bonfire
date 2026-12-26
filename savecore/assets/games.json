@@ -127,8 +127,7 @@
       "S*.sl2.bak"
     ],
     "characters": "sekiro",
-    "locations": "sekiro",
-    "notes": null
+    "locations": "sekiro"
   },
   {
     "name": "Elden Ring",
@@ -179,8 +178,7 @@
       "AC6*.sl2.bak",
       "AC6*.co2",
       "AC6*.co2.bak"
-    ],
-    "notes": null
+    ]
   },
   {
     "name": "Elden Ring Nightreign",

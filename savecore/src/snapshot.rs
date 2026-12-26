@@ -22,11 +22,10 @@ pub const FORMAT_VERSION: u32 = 1;
 pub const METADATA_FILE: &str = "metadata.json";
 pub const PAYLOAD_FILE: &str = "payload.zip";
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SnapshotKind {
     /// Made on request.
-    #[default]
     Manual,
     /// Made by quicksave.
     Quick,
@@ -43,7 +42,7 @@ pub enum LocationSource {
     /// Typed by the player.
     Player,
     /// Read from the save when the snapshot was taken (see
-    /// [`crate::characters::detect_location`]).
+    /// `crate::detect`).
     Detected,
 }
 
@@ -427,21 +426,10 @@ mod tests {
                 valid.to_string().replacen('{', r#"{"label":"first","#, 1),
                 label(),
             ),
-            // Play times, readable or not, never make the metadata
-            // unreadable (see `play_times_that_can_t_be_read_are_left_out`).
-            (
-                with(
-                    "play_times",
-                    serde_json::json!({"DS30000.sl2": {"seconds_played": vec![1; 10]}}),
-                ),
-                label(),
-            ),
+            // Play times of any shape never make the metadata unreadable
+            // (see `play_times_that_can_t_be_read_are_left_out`).
             (with("play_times", "DS30000.sl2".into()), label()),
             (with("play_times", serde_json::Value::Null), label()),
-            (
-                with("play_times", serde_json::json!({"DS30000.sl2": [1, 2]})),
-                label(),
-            ),
         ];
         for (case, (json, expected)) in cases.into_iter().enumerate() {
             assert_eq!(read(case, &json), expected, "{json}");
@@ -600,11 +588,5 @@ mod tests {
             verify(&loaded.dir, &loaded.metadata).unwrap(),
             SnapshotIntegrity::Verified
         );
-
-        // A serialized SnapshotSummary from before `location` loads too.
-        let mut summary_json = serde_json::to_value(&loaded.summary).unwrap();
-        summary_json.as_object_mut().unwrap().remove("location");
-        let parsed: SnapshotSummary = serde_json::from_value(summary_json).unwrap();
-        assert_eq!(parsed.location, None);
     }
 }

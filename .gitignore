@@ -30,3 +30,4 @@ handoff.md
 
 # Phase 0 spikes build output
 /spikes/target/
+__pycache__/

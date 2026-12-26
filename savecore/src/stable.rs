@@ -230,28 +230,6 @@ fn stamps(dir: &Utf8Path, names: &[String]) -> anyhow::Result<Vec<FileStamp>> {
         .collect()
 }
 
-/// Repeats `attempt` until two consecutive successful attempts agree.
-/// Errors and torn attempts (`Ok(None)`) are retried until the timeout; the
-/// last error is reported if the timeout is reached.
-///
-/// Each attempt returns everything it read, so the last two are held at
-/// once; [`read_save_files`] compares as it reads instead.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn read_until_stable(
-    policy: StableReadPolicy,
-    mut attempt: impl FnMut() -> anyhow::Result<Option<FileContents>>,
-) -> anyhow::Result<StableFiles> {
-    read_until_unchanged(policy, |previous| {
-        Ok(attempt()?.map(|contents| {
-            if previous == Some(&contents) {
-                Observation::Unchanged
-            } else {
-                Observation::Changed(contents)
-            }
-        }))
-    })
-}
-
 /// Repeats `attempt`, handing it the previous attempt's contents, until one
 /// reads [`Observation::Unchanged`]. Errors and torn attempts (`Ok(None)`)
 /// are retried until the timeout; the last error is reported if the timeout
@@ -325,6 +303,22 @@ mod tests {
             attempts.pop_front().unwrap_or_else(|| file(b"settled"))
         };
         (next, calls)
+    }
+
+    /// [`read_until_unchanged`] over attempts that return all they read.
+    fn read_until_stable(
+        policy: StableReadPolicy,
+        mut attempt: impl FnMut() -> Attempt,
+    ) -> anyhow::Result<StableFiles> {
+        read_until_unchanged(policy, |previous| {
+            Ok(attempt()?.map(|contents| {
+                if previous == Some(&contents) {
+                    Observation::Unchanged
+                } else {
+                    Observation::Changed(contents)
+                }
+            }))
+        })
     }
 
     #[test]

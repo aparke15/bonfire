@@ -268,7 +268,7 @@ fn slot_location(bytes: &[u8], info: &SaveInfo, index: usize) -> Option<String> 
     let slot = &info.slots[index];
     let region = place_name(slot);
     if slot_checksum_ok(bytes, index) {
-        grace::location(bytes, index, region)
+        grace::location(&bytes[slot_data(index)], region)
     } else {
         region.map(str::to_string)
     }

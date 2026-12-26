@@ -5,7 +5,7 @@
 //! length (the gaitem map, projectiles, regions, menu and tutorial data,
 //! sized by the slot's version), so the value's offset moves between slots
 //! and between saves of one character. Rather than walk all of that,
-//! [`last_rested`] scans the slot for the place where the layout around the
+//! [`location`] scans the slot for the place where the layout around the
 //! value fits (findings: issue #56):
 //!
 //! 1. value − 1000 is shaped like a grace's entity ID (`is_grace_shaped`);
@@ -21,7 +21,6 @@
 
 mod names;
 
-use super::{SLOT_COUNT, check, slot_data};
 use crate::locations;
 
 /// The save stores a grace's entity ID plus this.
@@ -35,41 +34,15 @@ const EVENT_FLAGS_LEN: usize = 0x1B_F99F;
 /// From the value to the event flags' 0 terminator.
 const TO_TERMINATOR: usize = TO_EVENT_FLAGS + EVENT_FLAGS_LEN;
 
-/// A Site of Grace, as a save records it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Grace {
-    /// BonfireWarpParam's `bonfireEntityId`.
-    pub entity_id: u32,
-    /// The grace's English name, when our table has the ID (a modded grace
-    /// may not be there).
-    pub name: Option<&'static str>,
-}
-
-/// The grace the character in slot `index` (0-based) of the save `bytes`
-/// last rested at. `None` when the slot data doesn't say so unambiguously
-/// (an empty slot, a layout we don't recognise) or `bytes` isn't an Elden
-/// Ring save.
+/// The location to record for the character in `slot` (a slot's data), given
+/// the region its profile summary names: "Region — Grace" when both are
+/// known, otherwise whichever is. An unknown grace (none found, or an ID our
+/// table doesn't name) leaves the region.
 ///
-/// Reads only that slot, at most its first ~0.8 MB: cheap enough to run on
-/// every new snapshot for the character being played.
-pub fn last_rested(bytes: &[u8], index: usize) -> Option<Grace> {
-    if index >= SLOT_COUNT || check(bytes).is_err() {
-        return None;
-    }
-    let entity_id = scan(&bytes[slot_data(index)])?;
-    Some(Grace {
-        entity_id,
-        name: name(entity_id),
-    })
-}
-
-/// The location to record for the character in slot `index`, given the
-/// region its profile summary names: "Region — Grace" when both are known,
-/// otherwise whichever is. An unknown grace (none found, or an ID our table
-/// doesn't name) leaves the region.
-pub fn location(bytes: &[u8], index: usize, region: Option<&str>) -> Option<String> {
-    let grace = last_rested(bytes, index).and_then(|grace| grace.name);
-    compose(region, grace)
+/// Reads at most the slot's first ~0.8 MB: cheap enough to run on every new
+/// snapshot for the character being played.
+pub fn location(slot: &[u8], region: Option<&str>) -> Option<String> {
+    compose(region, scan(slot).and_then(name))
 }
 
 fn compose(region: Option<&str>, grace: Option<&str>) -> Option<String> {
@@ -141,7 +114,7 @@ fn find(slot: &[u8]) -> Option<(usize, u32)> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fake::fixture;
+    use super::super::{fake::fixture, slot_data};
     use super::*;
 
     /// Where slot `index`'s `last_rested_grace` is in `bytes`.
@@ -171,8 +144,8 @@ mod tests {
         let mut slot = save[slot_data(0)].to_vec();
         plant(&mut slot, 1043371950, at - slot_data(0).start + 0x100);
         save[slot_data(0)].copy_from_slice(&slot);
-        assert_eq!(last_rested(&save, 0), None);
-        assert_eq!(last_rested(&save, 1).unwrap().entity_id, 21011954);
+        assert_eq!(scan(&save[slot_data(0)]), None);
+        assert_eq!(scan(&save[slot_data(1)]), Some(21011954));
 
         let mut slot = slot_with(10001950, 0x3_0000);
         assert_eq!(scan(&slot), Some(10001950));
@@ -188,7 +161,7 @@ mod tests {
         assert_eq!(scan(&vec![0u8; slot_data(0).len()]), None);
         assert_eq!(scan(&[]), None);
         let save = fixture("locations.sl2");
-        assert_eq!(last_rested(&save, 9), None);
+        assert_eq!(scan(&save[slot_data(9)]), None);
         // Each check on its own rules out the real value.
         for index in 0..8 {
             let at = value_at(&save, index);
@@ -273,30 +246,19 @@ mod tests {
         let at = value_at(&moved, 6);
         moved[at..at + 4].copy_from_slice(&(modded + STORED_OFFSET).to_le_bytes());
         assert_eq!(
-            last_rested(&moved, 6),
-            Some(Grace {
-                entity_id: modded,
-                name: None
-            })
-        );
-        assert_eq!(
-            location(&moved, 6, Some("Limgrave")).as_deref(),
+            location(&moved[slot_data(6)], Some("Limgrave")).as_deref(),
             Some("Limgrave")
         );
         assert_eq!(
-            location(&save, 6, Some("Limgrave")).as_deref(),
+            location(&save[slot_data(6)], Some("Limgrave")).as_deref(),
             Some("Limgrave — Agheel Lake North")
         );
         // No grace found: the region; nothing known: no location.
         assert_eq!(
-            location(&save, 9, Some("Limgrave")).as_deref(),
+            location(&save[slot_data(9)], Some("Limgrave")).as_deref(),
             Some("Limgrave")
         );
-        assert_eq!(location(&save, 9, None), None);
-        assert_eq!(
-            location(b"not a save", 0, Some("Limgrave")).as_deref(),
-            Some("Limgrave")
-        );
+        assert_eq!(location(&save[slot_data(9)], None), None);
     }
 
     #[test]
@@ -319,13 +281,5 @@ mod tests {
             compose(Some("Stormfoot Catacombs"), Some("stormfoot catacombs")).as_deref(),
             Some("Stormfoot Catacombs")
         );
-    }
-
-    #[test]
-    fn rejects_other_files_and_missing_slots() {
-        let save = fixture("locations.sl2");
-        assert_eq!(last_rested(&save, SLOT_COUNT), None);
-        assert_eq!(last_rested(b"not a save", 0), None);
-        assert_eq!(last_rested(&save[..save.len() - 1], 0), None);
     }
 }

@@ -141,25 +141,9 @@ fn find(slot: &[u8]) -> Option<(usize, u32)> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::fake::fixture;
     use super::*;
     use std::time::{Duration, Instant};
-
-    /// A save from `savecore/testdata/elden-ring` (see its README).
-    fn fixture(name: &str) -> Vec<u8> {
-        use std::io::Read;
-        let path = format!(
-            "{}/testdata/elden-ring/{name}.zip",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
-        let mut bytes = Vec::new();
-        archive
-            .by_name("ER0000.sl2")
-            .unwrap()
-            .read_to_end(&mut bytes)
-            .unwrap();
-        bytes
-    }
 
     /// Where slot `index`'s `last_rested_grace` is in `bytes`.
     fn value_at(bytes: &[u8], index: usize) -> usize {

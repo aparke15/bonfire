@@ -125,20 +125,14 @@ pub fn run() -> anyhow::Result<()> {
     };
 
     let context = Context::load_with(SettingsOverrides::default(), &environment);
-    let config_path = context
-        .as_ref()
-        .map_err(|error| format!("{error:#}"))
-        .and_then(|ctx| {
-            app_config::config_path(ctx.settings()).map_err(|error| format!("{error:#}"))
-        });
-    let (settings, settings_error) = match &config_path {
-        Ok(path) => app_config::load_app_settings(Some(path)),
-        Err(_) => app_config::load_app_settings(None),
-    };
-    let startup_error = config_path.err().or(settings_error);
+    let config_path = environment.config_path();
+    let (settings, settings_error) = app_config::load_app_settings(config_path.as_deref());
+    let context_error = context.as_ref().err().map(|error| format!("{error:#}"));
+    let startup_error = context_error.or(settings_error);
 
     let hub = hub::Hub::start(
         settings.clone(),
+        config_path,
         context,
         Box::new(|| Context::load(SettingsOverrides::default())),
     );
@@ -151,6 +145,14 @@ pub fn run() -> anyhow::Result<()> {
             ),
             Err(error) => eprintln!("can't write the log file {path}: {error}"),
         }
+    }
+    if settings.start_on_login
+        && let Err(error) = autostart::refresh()
+    {
+        hub.log(
+            hub::LogLevel::Error,
+            format!("couldn't update the start on login entry: {error:#}"),
+        );
     }
     {
         let wake = shared.clone();

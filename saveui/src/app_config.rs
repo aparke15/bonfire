@@ -6,7 +6,7 @@
 
 use crate::theme::{self, CustomTheme, ThemeColors};
 use anyhow::{Context as _, bail};
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
 use savecore::{
     config::{ConfigDocument, CoreConfig, set_value},
     snapshot::SnapshotKind,
@@ -469,15 +469,6 @@ pub fn set_steam_account(
     doc.save()
 }
 
-/// The settings file the app edits: the one the core loaded, or the default
-/// location when none exists yet.
-pub fn config_path(settings: &savecore::Settings) -> anyhow::Result<Utf8PathBuf> {
-    settings
-        .config_path
-        .clone()
-        .context("no config file location is available on this system")
-}
-
 /// Loads the app settings, falling back to defaults when the file is missing
 /// or unreadable (the error is returned alongside for display).
 pub fn load_app_settings(path: Option<&Utf8Path>) -> (AppSettings, Option<String>) {
@@ -491,6 +482,7 @@ pub fn load_app_settings(path: Option<&Utf8Path>) -> (AppSettings, Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use camino::Utf8PathBuf;
     use savecore::test_support::{TestDir, temp_dir};
     use std::fs;
 

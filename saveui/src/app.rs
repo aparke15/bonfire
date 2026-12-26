@@ -10,6 +10,7 @@ use crate::{
     theme::{self, ThemeColors},
     theme_settings::ThemeSettings,
 };
+use anyhow::Context as _;
 use eframe::egui;
 use savecore::{
     config::ConfigDocument,
@@ -513,11 +514,8 @@ impl SaveUiApp {
     }
 
     fn config_path(&self) -> anyhow::Result<camino::Utf8PathBuf> {
-        self.core_settings
-            .as_ref()
-            .and_then(|settings| settings.config_path.clone())
-            .map(camino::Utf8PathBuf::from)
-            .ok_or_else(|| anyhow::anyhow!("the config file location isn't known yet"))
+        let path = self.deps.hub.config_path();
+        path.context("no config file location is available on this system")
     }
 
     fn handle_window_commands(&mut self, ctx: &egui::Context) {

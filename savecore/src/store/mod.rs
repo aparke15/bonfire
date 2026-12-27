@@ -121,6 +121,18 @@ impl<'a> SnapshotStore<'a> {
         self.location_dir(id.game(), location).join(id.name())
     }
 
+    /// The directory of `id` in `location`; fails if there is none.
+    fn existing_dir(&self, id: &SnapshotId, location: Location) -> anyhow::Result<Utf8PathBuf> {
+        let dir = self.dir(id, location);
+        if !dir.is_dir() {
+            match location {
+                Location::Live => bail!("snapshot not found: {id}"),
+                Location::Trash => bail!("{id} is not in the trash"),
+            }
+        }
+        Ok(dir)
+    }
+
     /// Whether `id` is a snapshot directory in `location`.
     pub fn contains(&self, id: &SnapshotId, location: Location) -> bool {
         self.dir(id, location).is_dir()
@@ -175,23 +187,13 @@ impl<'a> SnapshotStore<'a> {
 
     /// One snapshot in `location`, which may be incomplete.
     pub fn get(&self, id: &SnapshotId, location: Location) -> anyhow::Result<StoredSnapshot> {
-        let dir = self.dir(id, location);
-        if !dir.is_dir() {
-            match location {
-                Location::Live => bail!("snapshot not found: {id}"),
-                Location::Trash => bail!("{id} is not in the trash"),
-            }
-        }
+        let dir = self.existing_dir(id, location)?;
         Ok(self.read(id.clone(), &dir, location))
     }
 
     /// Loads a live snapshot for restoring; fails unless it is complete.
     pub fn load(&self, id: &SnapshotId) -> anyhow::Result<LoadedSnapshot> {
-        let dir = self.dir(id, Location::Live);
-        if !dir.is_dir() {
-            bail!("snapshot not found: {id}");
-        }
-        snapshot::load(Some(id), &dir)
+        snapshot::load(Some(id), &self.existing_dir(id, Location::Live)?)
     }
 
     /// Resolves what the user typed: a snapshot ID (looked up in the backup
@@ -380,8 +382,7 @@ impl<'a> LockedSnapshotStore<'a> {
 
     /// Moves a snapshot from the trash back to the live location, unchanged.
     pub fn untrash(&self, id: &SnapshotId) -> anyhow::Result<SnapshotSummary> {
-        self.get(id, Location::Trash)?;
-        let source = self.dir(id, Location::Trash);
+        let source = self.existing_dir(id, Location::Trash)?;
         let target = self.dir(id, Location::Live);
         if target.exists() {
             bail!("{id} already exists outside the trash");
@@ -427,13 +428,7 @@ impl<'a> LockedSnapshotStore<'a> {
         location: Location,
         change: impl FnOnce(&mut SnapshotMetadata),
     ) -> anyhow::Result<StoredSnapshot> {
-        let dir = self.dir(id, location);
-        if !dir.is_dir() {
-            match location {
-                Location::Live => bail!("snapshot not found: {id}"),
-                Location::Trash => bail!("{id} is not in the trash"),
-            }
-        }
+        let dir = self.existing_dir(id, location)?;
         let mut loaded = snapshot::load(Some(id), &dir)?;
         change(&mut loaded.metadata);
         snapshot::write_metadata(&loaded.dir, &loaded.metadata)?;

@@ -15,7 +15,7 @@ use crate::{
 };
 use anyhow::bail;
 use camino::{Utf8Path, Utf8PathBuf};
-use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::{collections::BTreeMap, fs, io};
 
 pub const FORMAT_VERSION: u32 = 1;
@@ -135,24 +135,13 @@ mod steam_id {
 fn readable_play_times<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<BTreeMap<String, PlayTimes>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Readable<T> {
-        Yes(T),
-        No(IgnoredAny),
-    }
-    Ok(
-        match Readable::<BTreeMap<String, Readable<PlayTimes>>>::deserialize(deserializer)? {
-            Readable::Yes(entries) => entries
-                .into_iter()
-                .filter_map(|(path, times)| match times {
-                    Readable::Yes(times) => Some((path, times)),
-                    Readable::No(_) => None,
-                })
-                .collect(),
-            Readable::No(_) => BTreeMap::new(),
-        },
-    )
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Object(entries) => entries
+            .into_iter()
+            .filter_map(|(path, times)| Some((path, serde_json::from_value(times).ok()?)))
+            .collect(),
+        _ => BTreeMap::new(),
+    })
 }
 
 /// A snapshot that is complete enough to restore from.

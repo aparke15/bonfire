@@ -4,7 +4,9 @@
 use crate::{
     characters,
     context::Context,
-    folders, locations, process, quick, quitout, resolve, restore, retention,
+    folders, locations, process, quick,
+    quitout::{self, Quit},
+    resolve, restore, retention,
     snapshot::{self, LoadedSnapshot, SnapshotKind},
     store::{Location, SnapshotId, SnapshotStore, StoredSnapshot},
     take::{self, Details, Source, Taken},
@@ -146,7 +148,9 @@ pub fn quicksave(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quicks
 /// With [`QuickRequest::quit_out_first`], a supported game with a character
 /// loaded is first quit to the title screen (see [`quitout`]), and the
 /// restore waits for the save the game writes on the way. Nothing is
-/// restored when that fails, since the game would overwrite it.
+/// restored when that fails, since the game would overwrite it. With no
+/// character loaded it restores at once and sets
+/// [`QuickloadResult::maybe_loading`].
 pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<QuickloadResult> {
     let request = &with_configured_quick_account(ctx, request);
     let game = ctx.game(&request.game_slug)?;
@@ -154,20 +158,20 @@ pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quickl
     // when there was nothing to quit out of. After a quitout and its wait,
     // the restore reads it again.
     let mut processes = None;
-    let quit_out = if request.quit_out_first {
+    let quit = if request.quit_out_first {
         // Leave the game only when there's something to load.
         quick_slot(&ctx.snapshots(), &request.game_slug)?;
-        let mut quit_out = || {
+        let mut quit = || {
             let seen = ctx.processes().running_processes()?;
-            let quit_out = quitout::quit_and_wait(ctx, game, &seen)?;
-            if !quit_out {
+            let quit = quitout::quit_and_wait(ctx, game, &seen)?;
+            if quit != Quit::Done {
                 processes = Some(seen);
             }
-            anyhow::Ok(quit_out)
+            anyhow::Ok(quit)
         };
-        quit_out().context("couldn't quit to the title screen first, so nothing was loaded")?
+        quit().context("couldn't quit to the title screen first, so nothing was loaded")?
     } else {
-        false
+        Quit::NotNeeded
     };
     let store = ctx.lock_backup_root()?;
     let (snapshot_id, loaded) = quick_slot(&store, &request.game_slug)?;
@@ -195,7 +199,8 @@ pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quickl
     Ok(QuickloadResult {
         snapshot_id: snapshot_id.to_string(),
         attempts,
-        quit_out,
+        quit_out: quit == Quit::Done,
+        maybe_loading: quit == Quit::NoCharacter,
         restore,
     })
 }
@@ -1533,7 +1538,37 @@ mod tests {
         let result = quickload(&quitout_ctx(&fixture, &memory), &quit_out_first()).unwrap();
 
         assert!(!result.quit_out);
+        // A loading screen would look the same.
+        assert!(result.maybe_loading);
         assert!(memory.game().writes.is_empty());
+        assert_eq!(fs::read(fixture.save_file()).unwrap(), b"before the boss");
+    }
+
+    /// The character is gone at once, the game's save comes a little later.
+    #[test]
+    fn quickload_right_after_a_quitout_waits_for_the_save() {
+        use quitout::fake::{FakeGame, FakeMemory};
+        use std::{thread, time::Duration};
+        let fixture = Fixture::ds3();
+        quicksave_with(&fixture, b"before the boss");
+        let mut game = FakeGame::ds3(true);
+        game.unload_on_write = Some(FakeGame::ds3_player());
+        let policy = quitout::QuitoutPolicy {
+            poll: Duration::from_millis(5),
+            quiet: Duration::from_millis(50),
+            ..quitout::QuitoutPolicy::default()
+        };
+        let ctx = quitout_ctx(&fixture, &FakeMemory::new(game)).with_quitout_policy(policy);
+
+        assert!(quitout(&ctx, "ds3").unwrap().quit_out);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(200));
+                fs::write(fixture.save_file(), b"saved on the way out").unwrap();
+            });
+            quickload(&ctx, &quit_out_first()).unwrap();
+        });
+
         assert_eq!(fs::read(fixture.save_file()).unwrap(), b"before the boss");
     }
 
@@ -1551,6 +1586,10 @@ mod tests {
                 .with_process_provider(processes.clone());
             let result = quickload(&ctx, request).unwrap();
             assert_eq!(fs::read(fixture.save_file()).unwrap(), b"before the boss");
+            assert_eq!(
+                result.maybe_loading,
+                request.quit_out_first && !result.quit_out
+            );
             assert!(result.restore.safety_backup.is_some());
             (result.quit_out, processes.reads())
         };

@@ -105,7 +105,7 @@ Expected:
 - Backup creates a new snapshot.
 - Plan restore shows destination, file count, warnings, and blocking conditions.
 - Restore is disabled until the restore confirmation checkbox is checked and the plan has no blocking warnings.
-- With a quitout key set under **Settings → Practice & hotkeys**, pressing it in game goes to the title screen, with a sound and an Activity line. At the title screen it plays the error sound. With **Quickload quits out first** on, the quickload key in game quits out and then loads.
+- With a quitout key set under **Settings → Practice & hotkeys**, pressing it in game goes to the title screen, with a sound and an Activity line. At the title screen it plays the error sound. With **Quickload quits out first** on, the quickload key in game quits out and then loads. Pressing it within a second of the quitout key still puts you at the quicksave after Continue. At the title screen it loads and mentions loading screens.
 
 ## Useful Overrides
 

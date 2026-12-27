@@ -348,6 +348,7 @@ fn quitout_explains_a_game_it_cannot_reach() {
     fixture.json(&["quicksave", "ds3"]);
     let loaded = fixture.json(&["quickload", "ds3", "--quit-out"]);
     assert_eq!(loaded["quit_out"], false);
+    assert_eq!(loaded["maybe_loading"], false);
 }
 
 #[test]

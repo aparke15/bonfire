@@ -223,6 +223,8 @@ From the command line: `savectl characters elden-ring` lists the slots, and `sav
 
 The defaults are **F5** for quicksave and **F9** for quickload. [Instant quitout](#instant-quitout) has no key until you give it one. Change them in **Settings** using names like `F6`, `Ctrl+F9` or `Alt+Shift+KeyQ`.
 
+Numpad keys work together with **Ctrl** or **Alt**, with Num Lock on: hold **Ctrl** and press the numpad's **5** to record `Ctrl+Numpad5`. On Linux, Bonfire can't tell the numpad's keys from the main row's, so it records `Ctrl+5`; click **Use numpad** next to it.
+
 Hotkeys act on the only supported game that's running. Use **Hotkey target** in the game header to choose where they go when none is running. When several games are running, the target must be one of them. The hotkey pill at the left of the status bar shows which game the keys will act on. Hover over it for registration details.
 
 While the app runs it takes these keys for itself, so other programs won't see them. Pick keys your game and other software don't need.

@@ -24,6 +24,8 @@ tokio = { version = "1", features = ["rt"] }
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.27"
+# The same version as eframe's, for its Windows message hook.
+winit = { version = "0.30", default-features = false }
 winreg = "0.52"
 # Same major version as global-hotkey's, so it isn't built twice.
 windows-sys = { version = "0.59", features = [

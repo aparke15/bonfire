@@ -102,6 +102,7 @@ Expected:
 
 - Detected supported games appear in the left pane.
 - Selecting a game shows snapshots for that game.
+- Under **Settings → Practice & hotkeys**, recording Ctrl and the numpad's 5 gives `Ctrl+Numpad5`, which works in game while the main row's Ctrl+5 does nothing. The numpad's 5 alone isn't recorded.
 - Backup creates a new snapshot.
 - Plan restore shows destination, file count, warnings, and blocking conditions.
 - Restore is disabled until the restore confirmation checkbox is checked and the plan has no blocking warnings.

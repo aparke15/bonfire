@@ -51,19 +51,10 @@ pub(crate) fn write_json(path: &Utf8Path, value: &impl Serialize) -> anyhow::Res
     crate::atomic::atomic_write(path, &serde_json::to_vec_pretty(value)?)
 }
 
-/// Removes the sidecar at `path`, if there is one.
-pub(crate) fn remove(path: &Utf8Path) -> anyhow::Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            Err(error).with_context(|| format!("failed to remove {path}"))
-        }
-        _ => Ok(()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::atomic::remove_if_exists;
     use serde::Deserialize;
 
     #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -91,8 +82,8 @@ mod tests {
         assert_eq!(read::<Example>(&path).unwrap(), Some(example));
         assert!(!dir.join("example.json.partial").exists());
 
-        remove(&path).unwrap();
-        remove(&path).unwrap();
+        remove_if_exists(&path).unwrap();
+        remove_if_exists(&path).unwrap();
         assert_eq!(read::<Example>(&path).unwrap(), None);
     }
 

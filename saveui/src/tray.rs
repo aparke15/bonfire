@@ -112,6 +112,10 @@ mod linux {
         hub: Sender<HubCommand>,
         shared: Shared,
     ) -> Option<ksni::blocking::Handle<impl ksni::Tray>> {
+        // ksni reports a tray host that is missing or comes and goes, but not
+        // one that is already there.
+        let tray_available = shared.tray_available.clone();
+        tray_available.store(true, Ordering::SeqCst);
         Tray(Targets {
             window,
             hub,
@@ -119,7 +123,10 @@ mod linux {
         })
         .assume_sni_available(true)
         .spawn()
-        .map_err(|error| eprintln!("tray unavailable: {error}"))
+        .map_err(|error| {
+            tray_available.store(false, Ordering::SeqCst);
+            eprintln!("tray unavailable: {error}");
+        })
         .ok()
     }
 }

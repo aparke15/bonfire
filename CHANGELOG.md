@@ -24,6 +24,7 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 - Esc in a snapshot's label only cancels the rename, and Esc in the filter only clears it. Both also closed the details panel, which took the first Esc from the filter.
 - Renaming a snapshot with F2 always starts from its label. With the details panel closed and the snapshot's row filtered out, the field opened empty and clicking away erased the label.
 - Deleting, moving or restoring several snapshots at once keeps the window right when one of them fails, because a file in its folder is open, for example. The ones already done stayed in the table as they were, without an Undo, and trying again failed on them. The table now shows them where they went, with an Undo for just those, and the error for the rest.
+- On Linux, closing the window keeps Bonfire running in a tray that was already there when it started. Bonfire only noticed a tray that appeared later, so on KDE, for example, closing the window quit it, and starting in the tray opened a window. Starting in the tray also works with **Closing keeps the app running in the tray** turned off.
 
 ## [0.1.0-beta.5] - 2026-12-22
 

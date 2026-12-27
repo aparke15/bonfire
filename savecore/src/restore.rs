@@ -425,6 +425,12 @@ fn set_aside(target: &Utf8Path) -> anyhow::Result<Aside> {
 fn copy_aside(target: &Utf8Path) -> anyhow::Result<Utf8PathBuf> {
     let copy = temp_sibling(target, "old");
     fs::copy(target, &copy).with_context(|| format!("failed to copy {target} aside"))?;
+    // Putting it back renames it over the save, so it should survive a power
+    // loss. It's still a good copy when it can't be flushed (read-only).
+    let _ = fs::OpenOptions::new()
+        .write(true)
+        .open(&copy)
+        .and_then(|file| file.sync_all());
     Ok(copy)
 }
 

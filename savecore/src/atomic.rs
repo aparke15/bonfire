@@ -15,8 +15,13 @@ pub fn atomic_write(path: &Utf8Path, bytes: &[u8]) -> anyhow::Result<()> {
         fs::create_dir_all(parent).with_context(|| format!("failed to create {parent}"))?;
     }
     let partial = Utf8PathBuf::from(format!("{path}.partial"));
-    write_synced(&partial, bytes)?;
-    fs::rename(&partial, path).with_context(|| format!("failed to move {partial} into place"))
+    let written = write_synced(&partial, bytes).and_then(|()| {
+        fs::rename(&partial, path).with_context(|| format!("failed to move {partial} into place"))
+    });
+    if written.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    written
 }
 
 /// Writes `bytes` to `path` and flushes them to disk.
@@ -52,5 +57,18 @@ mod tests {
 
         assert_eq!(fs::read(&path).unwrap(), b"two");
         assert!(!temp.join("nested/file.json.partial").exists());
+    }
+
+    #[test]
+    fn a_failed_write_leaves_no_partial() {
+        let temp = crate::test_support::temp_dir();
+        let path = temp.join("file.json");
+        // A directory in the file's place makes the rename fail.
+        fs::create_dir_all(path.join("blocker")).unwrap();
+
+        let err = format!("{:#}", atomic_write(&path, b"one").unwrap_err());
+
+        assert!(err.contains("file.json.partial"), "{err}");
+        assert!(!temp.join("file.json.partial").exists());
     }
 }

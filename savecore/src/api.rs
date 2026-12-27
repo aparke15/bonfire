@@ -4,7 +4,9 @@
 use crate::{
     characters,
     context::Context,
-    folders, locations, process, quick, quitout, resolve, restore, retention,
+    folders, locations, process, quick,
+    quitout::{self, Quit},
+    resolve, restore, retention,
     snapshot::{self, LoadedSnapshot, SnapshotKind},
     store::{Location, SnapshotId, SnapshotStore, StoredSnapshot},
     take::{self, Details, Source, Taken},
@@ -45,10 +47,6 @@ pub fn detect_games(ctx: &Context) -> anyhow::Result<DetectGamesResult> {
 }
 
 pub fn backup_game(ctx: &Context, request: &BackupRequest) -> anyhow::Result<BackupResult> {
-    let request = &BackupRequest {
-        steam_id64: ctx.steam_id64_for(&request.game_slug, request.steam_id64.as_deref()),
-        ..request.clone()
-    };
     let game = ctx.game(&request.game_slug)?;
     let reading = take::read_save(
         ctx,
@@ -80,7 +78,7 @@ pub fn backup_game(ctx: &Context, request: &BackupRequest) -> anyhow::Result<Bac
 }
 
 pub fn plan_restore(ctx: &Context, request: &RestoreRequest) -> anyhow::Result<RestorePlanResult> {
-    restore::plan(ctx, &with_configured_account(ctx, request))
+    restore::plan(ctx, request)
 }
 
 /// Restores a snapshot. Blocking plan warnings abort before anything is
@@ -92,36 +90,13 @@ pub fn restore_game(
     dry_run: bool,
 ) -> anyhow::Result<RestoreResult> {
     let store = (!dry_run).then(|| ctx.lock_backup_root()).transpose()?;
-    restore::restore(
-        ctx,
-        store.as_ref(),
-        &with_configured_account(ctx, request),
-        None,
-    )
-}
-
-/// `request`, restoring into the configured Steam account when it names
-/// none.
-fn with_configured_account(ctx: &Context, request: &RestoreRequest) -> RestoreRequest {
-    RestoreRequest {
-        steam_id64: ctx.steam_id64_for(&request.game_slug, request.steam_id64.as_deref()),
-        ..request.clone()
-    }
-}
-
-/// `request`, acting on the configured Steam account when it names none.
-fn with_configured_quick_account(ctx: &Context, request: &QuickRequest) -> QuickRequest {
-    QuickRequest {
-        steam_id64: ctx.steam_id64_for(&request.game_slug, request.steam_id64.as_deref()),
-        ..request.clone()
-    }
+    restore::restore(ctx, store.as_ref(), request, None)
 }
 
 /// Snapshots the save files as a quicksave and makes it the current quick
 /// slot. Works while the game is running (the read waits for the files to
 /// settle). Older quicksaves beyond `[retention] quick` are pruned.
 pub fn quicksave(ctx: &Context, request: &QuickRequest) -> anyhow::Result<QuicksaveResult> {
-    let request = &with_configured_quick_account(ctx, request);
     let store = ctx.lock_backup_root()?;
     let game = ctx.game(&request.game_slug)?;
     let reading = take::read_save(
@@ -146,28 +121,29 @@ pub fn quicksave(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quicks
 /// With [`QuickRequest::quit_out_first`], a supported game with a character
 /// loaded is first quit to the title screen (see [`quitout`]), and the
 /// restore waits for the save the game writes on the way. Nothing is
-/// restored when that fails, since the game would overwrite it.
+/// restored when that fails, since the game would overwrite it. With no
+/// character loaded it restores at once and sets
+/// [`QuickloadResult::maybe_loading`].
 pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<QuickloadResult> {
-    let request = &with_configured_quick_account(ctx, request);
     let game = ctx.game(&request.game_slug)?;
     // The process table the quitout read, for the restore to go on with
     // when there was nothing to quit out of. After a quitout and its wait,
     // the restore reads it again.
     let mut processes = None;
-    let quit_out = if request.quit_out_first {
+    let quit = if request.quit_out_first {
         // Leave the game only when there's something to load.
         quick_slot(&ctx.snapshots(), &request.game_slug)?;
-        let mut quit_out = || {
+        let mut quit = || {
             let seen = ctx.processes().running_processes()?;
-            let quit_out = quitout::quit_and_wait(ctx, game, &seen)?;
-            if !quit_out {
+            let quit = quitout::quit_and_wait(ctx, game, &seen)?;
+            if quit != Quit::Done {
                 processes = Some(seen);
             }
-            anyhow::Ok(quit_out)
+            anyhow::Ok(quit)
         };
-        quit_out().context("couldn't quit to the title screen first, so nothing was loaded")?
+        quit().context("couldn't quit to the title screen first, so nothing was loaded")?
     } else {
-        false
+        Quit::NotNeeded
     };
     let store = ctx.lock_backup_root()?;
     let (snapshot_id, loaded) = quick_slot(&store, &request.game_slug)?;
@@ -177,7 +153,9 @@ pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quickl
         &RestoreRequest {
             game_slug: request.game_slug.clone(),
             snapshot: snapshot_id.to_string(),
-            steam_id64: request.steam_id64.clone().or(loaded.metadata.steam_id64),
+            steam_id64: ctx
+                .steam_id64_for(&request.game_slug, request.steam_id64.as_deref())
+                .or(loaded.metadata.steam_id64),
             allow_while_running: true,
         },
         processes,
@@ -195,7 +173,8 @@ pub fn quickload(ctx: &Context, request: &QuickRequest) -> anyhow::Result<Quickl
     Ok(QuickloadResult {
         snapshot_id: snapshot_id.to_string(),
         attempts,
-        quit_out,
+        quit_out: quit == Quit::Done,
+        maybe_loading: quit == Quit::NoCharacter,
         restore,
     })
 }
@@ -279,10 +258,6 @@ pub fn select_quick(
 /// snapshot of the game. Older auto snapshots beyond `[retention] auto` are
 /// pruned. [`crate::watch::AutoBackup`] calls this.
 pub fn auto_backup(ctx: &Context, request: &AutoBackupRequest) -> anyhow::Result<AutoBackupResult> {
-    let request = &AutoBackupRequest {
-        steam_id64: ctx.steam_id64_for(&request.game_slug, request.steam_id64.as_deref()),
-        ..request.clone()
-    };
     let game = ctx.game(&request.game_slug)?;
     let store = ctx.lock_backup_root()?;
     let reading = take::read_save(
@@ -363,10 +338,6 @@ pub fn list_characters(
     ctx: &Context,
     request: &CharactersRequest,
 ) -> anyhow::Result<CharactersResult> {
-    let request = &CharactersRequest {
-        steam_id64: ctx.steam_id64_for(&request.game_slug, request.steam_id64.as_deref()),
-        ..request.clone()
-    };
     characters::list(ctx, request)
 }
 
@@ -377,10 +348,6 @@ pub fn copy_character(
     ctx: &Context,
     request: &CopyCharacterRequest,
 ) -> anyhow::Result<CopyCharacterResult> {
-    let request = &CopyCharacterRequest {
-        steam_id64: ctx.steam_id64_for(&request.game_slug, request.steam_id64.as_deref()),
-        ..request.clone()
-    };
     let store = ctx.lock_backup_root()?;
     characters::copy(ctx, &store, request)
 }
@@ -983,6 +950,41 @@ mod tests {
         );
     }
 
+    /// The game is installed, but it hasn't made its save folder yet.
+    #[test]
+    fn restore_on_a_new_pc_uses_the_snapshots_account() {
+        let fixture = Fixture::ds3();
+        let id = backup(&fixture).snapshot_id.unwrap();
+        fs::remove_dir_all(&fixture.save_dir).unwrap();
+
+        let result = restore_game(&fixture.ctx(), &restore_request(&id), false).unwrap();
+
+        assert_eq!(destination(&result.plan), Some(fixture.save_dir.as_path()));
+        assert_eq!(fs::read(fixture.save_file()).unwrap(), b"fake save");
+    }
+
+    #[test]
+    fn restore_without_any_known_account_is_refused() {
+        let fixture = Fixture::ds3();
+        let id = backup(&fixture).snapshot_id.unwrap();
+        let metadata = fixture.backup_root.join(&id).join("metadata.json");
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&metadata).unwrap()).unwrap();
+        json["steam_id64"] = serde_json::Value::Null;
+        fs::write(&metadata, json.to_string()).unwrap();
+        fs::remove_dir_all(&fixture.save_dir).unwrap();
+
+        let plan = plan_restore(&fixture.ctx(), &restore_request(&id)).unwrap();
+        assert_eq!(
+            plan.blocking_warnings,
+            [RestorePlanWarning::NoRestoreTargetResolved]
+        );
+        assert_eq!(destination(&plan), None);
+        restore_game(&fixture.ctx(), &restore_request(&id), false).unwrap_err();
+        let folders = fs::read_dir(fixture.save_dir.parent().unwrap()).unwrap();
+        assert_eq!(folders.count(), 0);
+    }
+
     #[test]
     fn explicit_steam_id_for_new_account_creates_the_directory() {
         let fixture = Fixture::ds3();
@@ -1498,7 +1500,37 @@ mod tests {
         let result = quickload(&quitout_ctx(&fixture, &memory), &quit_out_first()).unwrap();
 
         assert!(!result.quit_out);
+        // A loading screen would look the same.
+        assert!(result.maybe_loading);
         assert!(memory.game().writes.is_empty());
+        assert_eq!(fs::read(fixture.save_file()).unwrap(), b"before the boss");
+    }
+
+    /// The character is gone at once, the game's save comes a little later.
+    #[test]
+    fn quickload_right_after_a_quitout_waits_for_the_save() {
+        use quitout::fake::{FakeGame, FakeMemory};
+        use std::{thread, time::Duration};
+        let fixture = Fixture::ds3();
+        quicksave_with(&fixture, b"before the boss");
+        let mut game = FakeGame::ds3(true);
+        game.unload_on_write = Some(FakeGame::ds3_player());
+        let policy = quitout::QuitoutPolicy {
+            poll: Duration::from_millis(5),
+            quiet: Duration::from_millis(50),
+            ..quitout::QuitoutPolicy::default()
+        };
+        let ctx = quitout_ctx(&fixture, &FakeMemory::new(game)).with_quitout_policy(policy);
+
+        assert!(quitout(&ctx, "ds3").unwrap().quit_out);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(200));
+                fs::write(fixture.save_file(), b"saved on the way out").unwrap();
+            });
+            quickload(&ctx, &quit_out_first()).unwrap();
+        });
+
         assert_eq!(fs::read(fixture.save_file()).unwrap(), b"before the boss");
     }
 
@@ -1516,6 +1548,10 @@ mod tests {
                 .with_process_provider(processes.clone());
             let result = quickload(&ctx, request).unwrap();
             assert_eq!(fs::read(fixture.save_file()).unwrap(), b"before the boss");
+            assert_eq!(
+                result.maybe_loading,
+                request.quit_out_first && !result.quit_out
+            );
             assert!(result.restore.safety_backup.is_some());
             (result.quit_out, processes.reads())
         };

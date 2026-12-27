@@ -16,7 +16,16 @@ use crate::{
 };
 use camino::Utf8PathBuf;
 use eframe::egui::{self, RichText};
-use savecore::types::DetectGame;
+use savecore::{resolve, types::DetectGame};
+
+/// The save folder backups of `game` read, for Steam account `chosen`.
+fn save_dir<'a>(game: &'a DetectGame, chosen: Option<&str>) -> Option<&'a str> {
+    let candidates = game
+        .save_candidates
+        .iter()
+        .filter(|candidate| chosen.is_none() || candidate.steam_id64.as_deref() == chosen);
+    resolve::select_best_candidate(candidates).map(|candidate| candidate.path.as_str())
+}
 
 impl SaveUiApp {
     pub(super) fn game_view(&mut self, ui: &mut egui::Ui) {
@@ -30,14 +39,7 @@ impl SaveUiApp {
         };
         let settings = self.settings();
         let chosen = self.deps.hub.configured_steam_id64(&game.slug);
-        let save_dir = game
-            .save_candidates
-            .iter()
-            .find(|candidate| {
-                candidate.exists
-                    && (chosen.is_none() || candidate.steam_id64.as_deref() == chosen.as_deref())
-            })
-            .map(|candidate| candidate.path.as_str());
+        let save_dir = save_dir(&game, chosen.as_deref());
         ui.push_id(&game.slug, |ui| {
             self.game_header(ui, &game, &settings, chosen.as_deref(), save_dir);
         });
@@ -370,5 +372,32 @@ fn steam_account_options<'a>(ui: &mut egui::Ui, accounts: &[&'a str], pick: &mut
     }
     if ui.selectable_value(pick, None, "automatic").clicked() {
         ui.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use savecore::{api, test_support::Fixture, types::BackupRequest};
+
+    #[test]
+    fn the_header_shows_the_folder_backups_read() {
+        let fixture = Fixture::ds3();
+        let other = "76561198000000001";
+        fixture.add_steam_account(other, b"other save");
+        let ctx = fixture.ctx();
+        let game = &api::detect_games(&ctx).unwrap().games[0];
+        let backed_up = |account: Option<&str>| {
+            let request = BackupRequest {
+                game_slug: "ds3".into(),
+                steam_id64: account.map(str::to_string),
+                ..Default::default()
+            };
+            api::backup_game(&ctx, &request).unwrap().source_save_path
+        };
+
+        for account in [None, Some(other)] {
+            assert_eq!(save_dir(game, account), Some(&*backed_up(account)));
+        }
     }
 }

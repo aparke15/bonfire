@@ -480,6 +480,12 @@ fn run(cli: Cli) -> Result<()> {
                 println!("quit out to the title screen");
             }
             print_restore(&result.restore);
+            if result.maybe_loading {
+                println!(
+                    "no character was loaded; if the game was on a loading screen, \
+                     quit out and quickload again"
+                );
+            }
             println!("attempt {}", result.attempts);
         }
         Cmd::Quitout { game_slug } => {

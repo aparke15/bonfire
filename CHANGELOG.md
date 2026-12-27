@@ -4,11 +4,27 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Changed
+- The desktop app uses less CPU in the tray: with its window closed it checks which games are running every 10 seconds instead of every 2. Hotkeys and quick actions still check at the moment you use them, and auto-backup checks as before. The warning that a game started as administrator hides hotkeys can come up to 10 seconds after it starts.
+
 ### Fixed
+- Pressing a key that is already a hotkey while **Settings → Practice & hotkeys** waits for a new one records it. Pressing **F9** there to swap the keys quickloaded instead, replacing the live save. Hotkeys now rest until the key is chosen and let go.
+- With **Quickload quits out first** on, quickload pressed right after the quitout key waits for the save the game writes on the way out. It loaded at once, and the game's save then replaced the checkpoint. When no character is loaded, the message now says what to do if the game was on a loading screen, which Bonfire can't tell from the title screen: the game carries on there and overwrites the loaded save. In `--json` output, `quickload` has a `maybe_loading` field.
+- On KDE, GNOME and Hyprland under Wayland, turning hotkeys off or clearing the quitout key takes effect at once. The desktop's shortcuts kept working until Bonfire was restarted.
 - A restore, quickload or character copy never deletes the safety snapshot it has just taken. With the clock behind the safety snapshots already kept (after a dead CMOS battery, for example), retention took the new one for the oldest and removed it, so the replaced save was lost. Retention also spares the snapshot being restored or copied from, so it is still there if writing the save fails.
+- Restoring before the game has made its save folder, as on a new PC, goes to the snapshot's own Steam account. It used to write into a folder literally named `{steamId64Hex}` and report success. If the snapshot has no account recorded, the restore is refused.
+- With two Steam accounts' saves and none picked, the game's header, **Open save folder** and **Copy save path** use the folder that backups read.
+- The Characters tab and `savectl characters` read and write the game's own save file when copies of it, such as `ER0000 - Copy.sl2`, are in the same folder. They used to pick the copy.
+- A snapshot of a save that hasn't changed since the last snapshot gets the same location. It used to get the most-played character's.
 - Copying a character with both `ER0000.sl2` and Seamless Co-op's `ER0000.co2` in the live save (or Dark Souls III's pair) can no longer overwrite a character you didn't pick. **Into your save** listed the slots of the `.sl2` while the copy went to the `.co2`. It now always lists the file the copy writes to, and changing the file clears **Replace**. When the live save has no such file, **Copy character** is disabled instead of failing.
 - A power loss just after a write can no longer leave a snapshot's `metadata.json`, `config.toml` or the quick slot empty. Bonfire now flushes these files to disk before they replace the old ones, as it already did for archives and restored saves.
+- A mistake in `config.toml` or `games.json` no longer turns auto-backup off or resets the app's own settings. One value Bonfire couldn't use, such as `quick = "ten"` under `[retention]`, brought back the default hotkeys, theme and other `[app]` settings until it was fixed, and auto-backup stayed off even after that. The app now keeps its settings and running auto-backups, and **Refresh** after fixing the file starts what couldn't start.
+- **Start on login** starts the version of Bonfire you last ran. After an update to a new folder it kept starting the old version, which then also opened in place of the new one, or nothing if the old folder was gone.
 - Changing the retention counts, the backup folder or a game's Steam account now reaches auto-backup at once. An auto-backup that was already running kept the settings it started with, so it could delete auto snapshots the new count keeps, write to the old folder, or never back up the account you picked.
+- Enter and Space do one thing at a time in the game view. Pressed on a button reached with Tab, they also made the selected snapshot the quick slot or closed its details, so **Quickload** could load a snapshot the card didn't show. Enter after typing in the filter or a snapshot's label made the selected snapshot the quick slot too. They now act on the table only when no button or text field has the keyboard.
+- Esc in a snapshot's label only cancels the rename, and Esc in the filter only clears it. Both also closed the details panel, which took the first Esc from the filter.
+- Renaming a snapshot with F2 always starts from its label. With the details panel closed and the snapshot's row filtered out, the field opened empty and clicking away erased the label.
+- Deleting, moving or restoring several snapshots at once keeps the window right when one of them fails, because a file in its folder is open, for example. The ones already done stayed in the table as they were, without an Undo, and trying again failed on them. The table now shows them where they went, with an Undo for just those, and the error for the rest.
 
 ## [0.1.0-beta.5] - 2026-12-22
 

@@ -14,6 +14,29 @@ use eframe::egui;
 use savecore::types::{DetectGame, QuickSelection, SnapshotSummary};
 use std::collections::HashMap;
 
+/// The widget that had the keyboard when the last frame ended.
+///
+/// egui takes the focus away from it before the next frame is drawn when Esc
+/// is pressed, and a text field gives it up while it draws itself when Enter
+/// is. So by the time a shortcut is checked, the focus no longer says who
+/// the key was for.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct LastFocus {
+    pub widget: Option<egui::Id>,
+    /// It is a text field.
+    pub text: bool,
+}
+
+impl LastFocus {
+    /// What has the keyboard now. Call it once the frame is drawn.
+    pub fn now(ctx: &egui::Context) -> Self {
+        Self {
+            widget: ctx.memory(|memory| memory.focused()),
+            text: ctx.text_edit_focused(),
+        }
+    }
+}
+
 impl SaveUiApp {
     /// The configured quicksave, quickload and quitout keys. The window
     /// never takes them: the global hotkeys own them.
@@ -31,6 +54,7 @@ impl SaveUiApp {
         !self.modal_open()
             && self.rename.is_none()
             && !ctx.text_edit_focused()
+            && !self.last_focus.text
             && !egui::Popup::is_any_open(ctx)
     }
 
@@ -41,7 +65,7 @@ impl SaveUiApp {
             return;
         }
         let reserved = self.reserved_keys();
-        for command in ctx.input_mut(|input| take_commands(input, Scope::Game, &reserved)) {
+        for command in ctx.input_mut(|input| take_commands(input, Scope::Game, &reserved, false)) {
             match command {
                 KeyCommand::SwitchGame(index) => {
                     if let Some(slug) = self.games.get(index).map(|game| game.slug.clone()) {
@@ -139,7 +163,8 @@ impl SaveUiApp {
             return false;
         }
         let reserved = self.reserved_keys();
-        let commands = ui.input_mut(|input| take_commands(input, Scope::Table, &reserved));
+        let focused = self.last_focus.widget.is_some();
+        let commands = ui.input_mut(|input| take_commands(input, Scope::Table, &reserved, focused));
         if commands.is_empty() {
             return false;
         }

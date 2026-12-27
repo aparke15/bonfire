@@ -738,7 +738,7 @@ impl SaveUiApp {
         &mut self,
         game: &str,
         action: &Organize,
-        result: Outcome<Organized>,
+        result: Outcome<(Organized, Option<String>)>,
     ) {
         let same_game = self.selected_game.as_deref() == Some(game);
         let waited = same_game
@@ -749,6 +749,10 @@ impl SaveUiApp {
         if waited && result.is_ok() {
             self.dialog = None;
         }
+        let (result, stopped) = match result {
+            Ok((organized, stopped)) => (Ok(organized), stopped),
+            Err(error) => (Err(error), None),
+        };
         let message = match result {
             Ok(Organized::Folder {
                 selected_folder,
@@ -770,6 +774,11 @@ impl SaveUiApp {
                 let previous = self.toasts.take_pending_moves(&ids);
                 self.toasts
                     .push_undo(build_move_toast(game, previous, folder.as_deref()));
+                if let Organize::Move { ids: wanted, .. } = action {
+                    for id in wanted.iter().filter(|id| !ids.contains(id)) {
+                        self.toasts.discard_pending_move(id);
+                    }
+                }
                 message
             }
             Ok(Organized::MovedBack {
@@ -909,12 +918,19 @@ impl SaveUiApp {
                     dialog.error = Some(error.clone());
                 }
                 self.log_error(error);
+                // The snapshots may have changed outside the window.
+                if same_game {
+                    self.reload_snapshots();
+                }
                 return;
             }
         };
         self.deps
             .hub
             .log(LogLevel::Info, format!("{game}: {message}"));
+        if let Some(error) = stopped {
+            self.log_error(error);
+        }
         if same_game {
             self.reload_snapshots();
         }

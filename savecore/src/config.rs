@@ -105,6 +105,13 @@ impl Environment {
         env
     }
 
+    /// Where `config.toml` is when no explicit config path is given. The file
+    /// may not exist yet.
+    pub fn config_path(&self) -> Option<Utf8PathBuf> {
+        let dir = self.config_dir.as_ref()?;
+        Some(dir.join(CONFIG_FILE_NAME))
+    }
+
     /// The value of an environment variable. Names are case-insensitive on
     /// Windows, as they are there.
     pub fn var(&self, name: &str) -> Option<&str> {
@@ -485,11 +492,7 @@ pub fn resolve_settings(
     let config_path = overrides
         .config_path
         .map(|path| absolutize(&path, env.current_dir.as_deref()))
-        .or_else(|| {
-            env.config_dir
-                .as_ref()
-                .map(|dir| dir.join(CONFIG_FILE_NAME))
-        });
+        .or_else(|| env.config_path());
     let loaded = match &config_path {
         Some(path) if path.is_file() => Some(ConfigDocument::load(path)?.core()?),
         _ => None,

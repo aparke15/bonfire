@@ -183,11 +183,19 @@ fn template_with_steam_app(template: &str, steam_app: Option<&SteamApp>) -> Opti
     )
 }
 
-pub fn select_best_candidate(
-    candidates: &[ResolvedSaveCandidate],
-) -> Option<&ResolvedSaveCandidate> {
+/// Whether `candidate`'s path still has its Steam account token, because no
+/// account was given and no account folder exists yet.
+pub(crate) fn needs_account(candidate: &ResolvedSaveCandidate) -> bool {
+    SteamIdToken::find(&candidate.path).is_some()
+}
+
+/// The existing save directory that backups read: the one with the most
+/// kinds of save file.
+pub fn select_best_candidate<'a>(
+    candidates: impl IntoIterator<Item = &'a ResolvedSaveCandidate>,
+) -> Option<&'a ResolvedSaveCandidate> {
     candidates
-        .iter()
+        .into_iter()
         .filter(|candidate| candidate.exists)
         .max_by_key(|candidate| candidate.matched_patterns.len())
 }

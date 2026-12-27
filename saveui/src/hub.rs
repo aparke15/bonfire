@@ -588,6 +588,11 @@ impl Worker {
                 if running {
                     message.push_str(". Load your character from the title screen now");
                 }
+                if result.maybe_loading {
+                    message.push_str(
+                        ". If the game was on a loading screen, quit out and quickload again",
+                    );
+                }
                 Ok(QuickOutcome {
                     game,
                     message,
@@ -1138,7 +1143,18 @@ mod tests {
                 "{}",
                 outcome.message
             );
+            assert!(!outcome.message.contains("loading screen"));
             assert_eq!(memory.game().writes.len(), 1);
+
+            // Now no character is loaded, as on a loading screen.
+            let outcome = worker.run_quick(QuickAction::Quickload, None).unwrap();
+            assert!(
+                outcome.message.ends_with(
+                    "now. If the game was on a loading screen, quit out and quickload again"
+                ),
+                "{}",
+                outcome.message
+            );
         }
 
         /// One press reaches the hub through two listeners. The second copy

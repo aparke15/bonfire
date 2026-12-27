@@ -285,7 +285,12 @@ pub(super) fn format_hotkey(
     if matches!(key, egui::Key::Escape | egui::Key::Clear) || is_modifier_key(key) {
         return None;
     }
-    let key_name = hotkey_key_name(key).or_else(|| physical_key.and_then(hotkey_key_name))?;
+    // By position, only the numpad has a Plus key: the main row's is Equals.
+    let key_name = if physical_key == Some(egui::Key::Plus) {
+        numpad::allowed_with(modifiers).then_some("NumpadAdd")?
+    } else {
+        hotkey_key_name(key).or_else(|| physical_key.and_then(hotkey_key_name))?
+    };
     let mut parts = modifier_names(modifiers);
     parts.push(key_name);
     Some(parts.join("+"))
@@ -310,16 +315,31 @@ enum CaptureOutcome {
 
 /// Consumes a single non-repeat key press while a hotkey recorder is
 /// listening. `numpad` is the numpad key just pressed, where that is known.
-fn capture_recorded_hotkey(ctx: &egui::Context, numpad: Option<&str>) -> CaptureOutcome {
+fn capture_recorded_hotkey(ctx: &egui::Context, numpad: Option<numpad::Press>) -> CaptureOutcome {
     ctx.input_mut(|input| {
         if let Some(numpad) = numpad {
+            // As they were at the press: a quick tap, such as a macro key's,
+            // lets go of them within the frame.
+            let modifiers = input
+                .events
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    egui::Event::Key {
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => Some(*modifiers),
+                    _ => None,
+                })
+                .unwrap_or(input.modifiers);
             // egui calls it a main-row key.
             input.events.retain(|event| {
                 !matches!(event, egui::Event::Key { key, pressed: true, .. } if *key != egui::Key::Escape)
             });
-            if numpad::allowed_with(input.modifiers) {
-                let mut parts = modifier_names(input.modifiers);
-                parts.push(numpad);
+            if !numpad.repeat && numpad::allowed_with(modifiers) {
+                let mut parts = modifier_names(modifiers);
+                parts.push(numpad.key);
                 return CaptureOutcome::Captured(parts.join("+"));
             }
         }
@@ -1218,6 +1238,12 @@ mod tests {
                 "Ctrl+Shift+Equal",
             ),
             (
+                egui::Modifiers::CTRL,
+                egui::Key::Plus,
+                Some(egui::Key::Plus),
+                "Ctrl+NumpadAdd",
+            ),
+            (
                 egui::Modifiers::NONE,
                 egui::Key::Backtick,
                 None,
@@ -1267,6 +1293,9 @@ mod tests {
                 None
             );
         }
+        // The numpad's plus, alone.
+        let plus = egui::Key::Plus;
+        assert_eq!(format_hotkey(egui::Modifiers::NONE, plus, Some(plus)), None);
         // The numpad's 5 without Num Lock.
         assert_eq!(
             format_hotkey(
@@ -1428,7 +1457,7 @@ mod tests {
         let (mut window, _) = Window::open();
         // The main-row key egui reports; it has none for the multiply key.
         let press = |window: &mut Window, vk, key: Option<egui::Key>, modifiers| {
-            numpad::see(WM_KEYDOWN, vk);
+            numpad::see(WM_KEYDOWN, vk, 0);
             let event = |pressed| {
                 key.map(|key| egui::Event::Key {
                     key,
@@ -1449,7 +1478,7 @@ mod tests {
         };
         let five = Some(egui::Key::Num5);
         // Pressed before the recorder listens: not recorded.
-        numpad::see(WM_KEYDOWN, VK_NUMPAD5);
+        numpad::see(WM_KEYDOWN, VK_NUMPAD5, 0);
         window.app.open_settings_section(SettingsSection::Practice);
         window.settle();
         let mut record = |vk, key, modifiers| {
@@ -1479,6 +1508,36 @@ mod tests {
             record(VK_NUMPAD5, five, egui::Modifiers::NONE),
             (true, "F5".into())
         );
+
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: ctrl,
+        };
+        let recorded = |window: &mut Window| {
+            let form = window.app.settings_form.as_mut().unwrap();
+            let binding = form.hotkey_mut(HotkeySlot::Quicksave).clone();
+            (form.is_recording(), binding)
+        };
+        // Still recording. The key was already down: not a new press.
+        numpad::see(WM_KEYDOWN, VK_NUMPAD5, 1 << 30);
+        window.frame(vec![
+            egui::Event::ModifiersChanged(ctrl),
+            key(egui::Key::Num5, true),
+        ]);
+        assert_eq!(recorded(&mut window), (true, "F5".into()));
+        window.frame(vec![key(egui::Key::Num5, false)]);
+        // Pressed and let go within one frame, as macro keys do.
+        numpad::see(WM_KEYDOWN, VK_NUMPAD5, 0);
+        window.frame(vec![
+            egui::Event::ModifiersChanged(ctrl),
+            key(egui::Key::Num5, true),
+            key(egui::Key::Num5, false),
+            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+        ]);
+        assert_eq!(recorded(&mut window), (false, "Ctrl+Numpad5".into()));
     }
 
     #[test]

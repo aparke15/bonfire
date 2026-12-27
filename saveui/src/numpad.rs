@@ -28,6 +28,14 @@ const COUNTERPARTS: &[(&str, &str)] = &[
     ("NumpadDecimal", "Period"),
 ];
 
+/// A press of a numpad key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Press {
+    pub key: &'static str,
+    /// Sent because the key is still held.
+    pub repeat: bool,
+}
+
 /// Whether a numpad key can be a hotkey with these modifiers held.
 pub fn allowed_with(modifiers: egui::Modifiers) -> bool {
     modifiers.ctrl || modifiers.alt || modifiers.mac_cmd
@@ -52,13 +60,13 @@ pub use windows::{take, watch};
 
 /// The numpad key pressed since the last call: never known here.
 #[cfg(not(windows))]
-pub fn take() -> Option<&'static str> {
+pub fn take() -> Option<Press> {
     None
 }
 
 #[cfg(windows)]
 mod windows {
-    use super::COUNTERPARTS;
+    use super::{COUNTERPARTS, Press};
     use std::cell::Cell;
     use windows_sys::Win32::UI::{
         Input::KeyboardAndMouse::*,
@@ -69,7 +77,7 @@ mod windows {
     thread_local! {
         /// The numpad key pressed last. The messages and the window's frames
         /// are handled on the same thread.
-        static PRESSED: Cell<Option<&'static str>> = const { Cell::new(None) };
+        static PRESSED: Cell<Option<Press>> = const { Cell::new(None) };
     }
 
     /// Notes each numpad key the app's windows get.
@@ -78,21 +86,25 @@ mod windows {
             // SAFETY: winit passes a pointer to the MSG it is about to
             // dispatch.
             let message = unsafe { &*message.cast::<MSG>() };
-            see(message.message, message.wParam as u16);
+            see(message.message, message.wParam as u16, message.lParam);
             false // winit handles it as usual
         });
     }
 
-    pub fn see(message: u32, vk: u16) {
+    pub fn see(message: u32, vk: u16, lparam: isize) {
         if matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN)
             && let Some(key) = name(vk)
         {
-            PRESSED.set(Some(key));
+            PRESSED.set(Some(Press {
+                key,
+                // Bit 30: the key was already down.
+                repeat: lparam & (1 << 30) != 0,
+            }));
         }
     }
 
     /// The numpad key pressed since the last call.
-    pub fn take() -> Option<&'static str> {
+    pub fn take() -> Option<Press> {
         PRESSED.take()
     }
 
@@ -142,7 +154,7 @@ mod windows {
                 };
                 assert_ne!(posted, 0);
                 event_loop.pump_app_events(Some(std::time::Duration::ZERO), &mut Idle);
-                take()
+                take().map(|press| press.key)
             };
             assert_eq!(press(VK_NUMPAD5), Some("Numpad5"));
             assert_eq!(press(VK_5), None);

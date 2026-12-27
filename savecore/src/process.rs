@@ -164,21 +164,30 @@ fn non_empty(name: &str) -> Option<String> {
 #[cfg(not(target_os = "windows"))]
 mod platform {
     use super::{ProcessInfo, non_empty};
-    use anyhow::Context as _;
-    use std::{fs, io, path::Path};
+    use anyhow::{Context as _, ensure};
+    use std::{fs, path::Path};
 
     pub fn running_processes() -> anyhow::Result<Vec<ProcessInfo>> {
-        from_proc_root(Path::new("/proc")).context("failed to read the process list")
+        from_proc_root(Path::new("/proc"))
+            .context("failed to read the list of running programs from /proc")
     }
 
-    pub(super) fn from_proc_root(root: &Path) -> io::Result<Vec<ProcessInfo>> {
-        Ok(fs::read_dir(root)?
-            .filter_map(Result::ok)
-            .filter_map(|entry| {
-                let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
-                from_proc_dir(pid, &entry.path())
-            })
-            .collect())
+    /// Skips a process that exits or can't be read, but fails when the list
+    /// itself can't be read to its end.
+    pub(super) fn from_proc_root(root: &Path) -> anyhow::Result<Vec<ProcessInfo>> {
+        let mut processes = Vec::new();
+        for entry in fs::read_dir(root)? {
+            // An error here ends the list early; it isn't about one process.
+            let entry = entry?;
+            let pid = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse().ok());
+            processes.extend(pid.and_then(|pid| from_proc_dir(pid, &entry.path())));
+        }
+        // A mounted /proc lists at least this process, even with `hidepid`.
+        ensure!(!processes.is_empty(), "it is empty; is it mounted?");
+        Ok(processes)
     }
 
     fn from_proc_dir(pid: u32, dir: &Path) -> Option<ProcessInfo> {
@@ -629,6 +638,26 @@ mod tests {
         assert!(processes[0].matches("Game/eldenring.exe"));
         assert_eq!(processes[0].display_name(), "eldenring.exe");
         assert_eq!(processes[0].comm.as_deref(), Some("eldenring.exe"));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn proc_reader_fails_without_a_process_list() {
+        let root = crate::test_support::temp_dir();
+        // An unmounted /proc is an empty folder.
+        assert!(platform::from_proc_root(root.as_std_path()).is_err());
+        assert!(platform::from_proc_root(root.join("missing").as_std_path()).is_err());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn proc_list_has_this_process() {
+        let processes = PlatformProcessProvider.running_processes().unwrap();
+        assert!(
+            processes
+                .iter()
+                .any(|process| process.pid == std::process::id())
+        );
     }
 
     /// The real list, read twice so the second answer comes from the cache.

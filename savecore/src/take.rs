@@ -126,7 +126,8 @@ pub(crate) fn read_save<'a>(
 }
 
 /// Picks the save directory to back up from: the existing candidate with
-/// the most save files. Returns it and all candidates.
+/// the most save files, for the configured Steam account when `steam_id64`
+/// names none. Returns it and all candidates.
 pub(crate) fn resolve_source(
     ctx: &Context,
     game: &Game<'_>,
@@ -140,8 +141,13 @@ pub(crate) fn resolve_source(
             manifest.steam_appid().unwrap_or_default()
         );
     }
-    let candidates =
-        resolve::resolve_save_candidates(manifest, game.steam_app, steam_id64, ctx.environment())?;
+    let steam_id64 = ctx.steam_id64_for(&manifest.slug, steam_id64);
+    let candidates = resolve::resolve_save_candidates(
+        manifest,
+        game.steam_app,
+        steam_id64.as_deref(),
+        ctx.environment(),
+    )?;
     let Some(selected) = resolve::select_best_candidate(&candidates) else {
         let attempted = candidates
             .iter()

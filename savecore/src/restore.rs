@@ -43,7 +43,8 @@ pub(crate) fn plan(ctx: &Context, request: &RestoreRequest) -> anyhow::Result<Re
     Ok(plan_inner(ctx, request, None)?.result)
 }
 
-/// Plans the restore. `processes` is the process table when the caller has
+/// Plans the restore, into the configured Steam account when the request
+/// names none. `processes` is the process table when the caller has
 /// just read it; otherwise it is read here.
 fn plan_inner<'a>(
     ctx: &'a Context,
@@ -73,10 +74,11 @@ fn plan_inner<'a>(
         warnings.push(RestorePlanWarning::SnapshotAppearsIncompatible);
     }
 
+    let steam_id64 = ctx.steam_id64_for(&manifest.slug, request.steam_id64.as_deref());
     let resolve_for = |steam_id64: Option<&str>| {
         resolve::resolve_save_candidates(manifest, game.steam_app, steam_id64, ctx.environment())
     };
-    let mut candidates = resolve_for(request.steam_id64.as_deref())?;
+    let mut candidates = resolve_for(steam_id64.as_deref())?;
     // Without an account folder, as on a new PC, the snapshot's own account
     // is the one to restore into.
     if snapshot.metadata.steam_id64.is_some()
@@ -92,7 +94,7 @@ fn plan_inner<'a>(
         > 1
     {
         warnings.push(RestorePlanWarning::MultipleCandidateTargets);
-        if request.steam_id64.is_none() {
+        if steam_id64.is_none() {
             warnings.push(RestorePlanWarning::AmbiguousSteamId);
         }
     }

@@ -163,6 +163,7 @@ impl AutoBackup {
                 attempt(AutoTrigger::Started);
 
                 let mut was_running = game_running;
+                let mut check_failed = false;
                 let mut next_poll = Instant::now() + options.poll_interval;
                 let mut last_change: Option<Instant> = None;
                 loop {
@@ -194,7 +195,9 @@ impl AutoBackup {
                     }
                     if now >= next_poll {
                         next_poll = now + options.poll_interval;
-                        match running(&ctx) {
+                        let checked = running(&ctx);
+                        let failed_before = std::mem::replace(&mut check_failed, checked.is_err());
+                        match checked {
                             Ok(true) if !was_running => {
                                 was_running = true;
                                 send(AutoBackupEvent::GameStarted);
@@ -207,6 +210,8 @@ impl AutoBackup {
                                 attempt(AutoTrigger::GameExited);
                             }
                             Ok(_) => {}
+                            // Once until it works again, not on every poll.
+                            Err(_) if failed_before => {}
                             Err(error) => send(AutoBackupEvent::Error {
                                 message: format!("process check: {error:#}"),
                             }),
@@ -265,7 +270,13 @@ mod tests {
         snapshot::SnapshotKind,
         test_support::{Fixture, SharedProcesses},
     };
-    use std::fs;
+    use std::{
+        fs,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
 
     const WAIT: Duration = Duration::from_secs(10);
 
@@ -397,6 +408,54 @@ mod tests {
         wait_for(&events, |event| {
             matches!(event, AutoBackupEvent::GameStarted).then_some(())
         });
+    }
+
+    #[test]
+    fn a_failing_process_check_is_reported_once_until_it_works_again() {
+        /// Fails while the flag is set.
+        struct Flaky(Arc<AtomicBool>, SharedProcesses);
+        impl crate::process::ProcessProvider for Flaky {
+            fn running_processes(&self) -> anyhow::Result<Vec<crate::process::ProcessInfo>> {
+                anyhow::ensure!(!self.0.load(Ordering::SeqCst), "no process list");
+                self.1.running_processes()
+            }
+        }
+        let fixture = Fixture::ds3();
+        let failing = Arc::new(AtomicBool::new(false));
+        let processes = SharedProcesses::running("DarkSoulsIII.exe");
+        let ctx = fixture
+            .ctx()
+            .with_process_provider(Flaky(failing.clone(), processes.clone()));
+        let (_service, events) = AutoBackup::start(ctx, "ds3", fast()).unwrap();
+        wait_for(&events, backup_from(AutoTrigger::Started));
+
+        for turn in 0..2 {
+            failing.store(true, Ordering::SeqCst);
+            // About ten polls.
+            thread::sleep(Duration::from_millis(200));
+            // The game stops or starts, to show the check works again.
+            if turn == 0 {
+                processes.set(Vec::new());
+            } else {
+                processes.set_running("DarkSoulsIII.exe");
+            }
+            failing.store(false, Ordering::SeqCst);
+            let mut errors = 0;
+            loop {
+                match events.recv_timeout(WAIT).unwrap() {
+                    AutoBackupEvent::Error { message } => {
+                        assert!(message.contains("no process list"), "{message}");
+                        errors += 1;
+                    }
+                    AutoBackupEvent::GameExited | AutoBackupEvent::GameStarted => break,
+                    _ => {}
+                }
+            }
+            assert_eq!(errors, 1);
+            if turn == 0 {
+                wait_for(&events, backup_from(AutoTrigger::GameExited));
+            }
+        }
     }
 
     #[test]

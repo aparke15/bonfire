@@ -381,6 +381,11 @@ pub struct QuickloadResult {
     /// Whether the game was quit to the title screen first
     /// ([`QuickRequest::quit_out_first`]).
     pub quit_out: bool,
+    /// Set when quitting out first found no character loaded. The game was
+    /// at the title screen or on a loading screen, which look the same to
+    /// Bonfire. On a loading screen it carries on with the save it had and
+    /// overwrites the restored one.
+    pub maybe_loading: bool,
     pub restore: RestoreResult,
 }
 

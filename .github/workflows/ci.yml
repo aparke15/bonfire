@@ -3,7 +3,11 @@ name: CI
 on:
   push:
     branches: [main]
+    # No code or test reads these files. If CI becomes a required check, remove
+    # both filters: a skipped workflow leaves a required check pending.
+    paths-ignore: ["**.md", "docs/**", "LICENSE-*"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**", "LICENSE-*"]
 
 permissions:
   contents: read
@@ -25,8 +29,50 @@ env:
 # clippy lints don't break CI unannounced; bump both together.
 
 jobs:
+  # A merge to main usually has exactly the files its pull request's CI already
+  # passed with. Then there's nothing new to test. Merges that change
+  # dependencies or CI still run, to refresh the cache pull requests read, and
+  # so does everything if this job can't tell.
+  tested:
+    name: already tested
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      skip: ${{ steps.compare.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          run() { echo "Running CI: $1"; exit 0; }
+          head=$(git rev-parse -q --verify 'HEAD^2') || run "not a merge commit"
+          [[ "$(git rev-parse 'HEAD^{tree}')" == "$(git rev-parse "$head^{tree}")" ]] ||
+            run "the merge differs from the pull request"
+          git diff --quiet 'HEAD^1' HEAD -- Cargo.lock Cargo.toml '*/Cargo.toml' .github ||
+            run "dependencies or CI changed"
+          passed=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$head&event=pull_request&status=success" --jq .total_count) ||
+            run "couldn't look up the pull request's CI"
+          [[ "$passed" -gt 0 ]] || run "the pull request's CI didn't pass"
+          for os in Linux Windows; do
+            caches=$(gh api "repos/$REPO/actions/caches?ref=refs/heads/main&key=v0-rust-check-$os" --jq .total_count) ||
+              run "couldn't look up the caches"
+            [[ "$caches" -gt 0 ]] || run "main has no $os cache"
+          done
+          echo "Skipping CI: it passed on the pull request with the same files"
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+
   fmt:
     name: rustfmt
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -37,6 +83,8 @@ jobs:
 
   check:
     name: clippy and tests (${{ matrix.os }})
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' }}
     strategy:
       fail-fast: false
       matrix:

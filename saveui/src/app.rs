@@ -10,6 +10,7 @@ use crate::{
     theme::{self, ThemeColors},
     theme_settings::ThemeSettings,
 };
+use anyhow::Context as _;
 use eframe::egui;
 use savecore::{
     config::ConfigDocument,
@@ -45,6 +46,8 @@ mod snapshot_table;
 mod snapshots;
 mod toasts;
 mod trash;
+#[cfg(test)]
+mod window_tests;
 use characters::CharacterRead;
 
 pub struct AppDeps {
@@ -163,6 +166,8 @@ pub struct SaveUiApp {
     table_rows: snapshot_table::RowCache,
     /// The label being edited in its table cell.
     rename: Option<selection::InlineRename>,
+    /// Who the keys pressed since the last frame were for.
+    last_focus: keys::LastFocus,
     /// A snapshot the table keeps in view after the keyboard moved to it.
     follow: Option<String>,
     /// The M key asked for the Move to menu at the selected row.
@@ -196,14 +201,21 @@ pub struct SaveUiApp {
 
 impl SaveUiApp {
     pub fn new(cc: &eframe::CreationContext<'_>, deps: AppDeps) -> Self {
-        *deps.shared.ctx.lock().unwrap() = Some(cc.egui_ctx.clone());
-        follow_system_theme(&cc.egui_ctx, &deps.shared);
         #[cfg(windows)]
         let tray = crate::tray::build(
             deps.window_sender.clone(),
             deps.hub.sender(),
             deps.shared.clone(),
         );
+        let app = Self::without_tray(&cc.egui_ctx, deps);
+        #[cfg(windows)]
+        let app = Self { _tray: tray, ..app };
+        app
+    }
+
+    fn without_tray(ctx: &egui::Context, deps: AppDeps) -> Self {
+        *deps.shared.ctx.lock().unwrap() = Some(ctx.clone());
+        follow_system_theme(ctx, &deps.shared);
         let (active_game, filter) = {
             let settings = deps.hub.settings.lock().unwrap();
             (settings.active_game.clone(), settings.snapshot_kinds)
@@ -250,6 +262,7 @@ impl SaveUiApp {
             table_order: Vec::new(),
             table_rows: Default::default(),
             rename: None,
+            last_focus: Default::default(),
             follow: None,
             open_move_menu: false,
             details_open: false,
@@ -271,9 +284,9 @@ impl SaveUiApp {
             toasts: toasts::Toasts::default(),
             game_art: crate::game_art::GameArtCache::new(shared_for_art),
             #[cfg(windows)]
-            _tray: tray,
+            _tray: None,
         };
-        app.show_theme(&cc.egui_ctx);
+        app.show_theme(ctx);
         let first_refresh = if app.deps.fresh_context {
             Job::Detect
         } else {
@@ -504,11 +517,8 @@ impl SaveUiApp {
     }
 
     fn config_path(&self) -> anyhow::Result<camino::Utf8PathBuf> {
-        self.core_settings
-            .as_ref()
-            .and_then(|settings| settings.config_path.clone())
-            .map(camino::Utf8PathBuf::from)
-            .ok_or_else(|| anyhow::anyhow!("the config file location isn't known yet"))
+        let path = self.deps.hub.config_path();
+        path.context("no config file location is available on this system")
     }
 
     fn handle_window_commands(&mut self, ctx: &egui::Context) {
@@ -521,6 +531,7 @@ impl SaveUiApp {
         for command in commands {
             match command {
                 WindowCommand::Show => {
+                    self.deps.hub.set_window_shown(true);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -532,6 +543,10 @@ impl SaveUiApp {
             }
         }
 
+        // The hotkeys go on working without the window.
+        if ctx.input(|input| input.viewport().close_requested()) {
+            self.stop_recording();
+        }
         // Windows can hide the window and keep the event loop (and with it
         // the tray and hotkeys) running. Linux closes it instead; `run`
         // decides there whether the process stays.
@@ -543,6 +558,7 @@ impl SaveUiApp {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.deps.hub.set_window_shown(false);
         }
     }
 
@@ -771,10 +787,12 @@ impl eframe::App for SaveUiApp {
             View::Game => self.game_view(ui),
             View::Settings => self.settings_view(ui),
         });
+        self.pause_hotkeys_while_recording(root.ctx());
         self.show_folder_dialog(root.ctx());
         self.show_restore_dialog(root.ctx());
         self.show_backup_dialog(root.ctx());
         self.show_toasts(root.ctx());
+        self.last_focus = keys::LastFocus::now(root.ctx());
     }
 }
 

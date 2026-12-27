@@ -60,8 +60,9 @@ fn character_files<'a>(format: SaveFormat, names: impl Iterator<Item = &'a str>)
         .collect()
 }
 
-/// `wanted`, or the main save file (`.sl2` before `.co2`), among `files`.
-fn pick_file(files: &[String], wanted: Option<&str>) -> anyhow::Result<String> {
+/// `wanted`, or the main save file, among `files`: the player's own copies
+/// ("ER0000 - Copy.sl2") are taken only when the game's file isn't there.
+fn pick_file(format: SaveFormat, files: &[String], wanted: Option<&str>) -> anyhow::Result<String> {
     if let Some(wanted) = wanted {
         return files
             .iter()
@@ -71,9 +72,14 @@ fn pick_file(files: &[String], wanted: Option<&str>) -> anyhow::Result<String> {
                 format!("there is no {wanted} here (found: {})", list_or_none(files))
             });
     }
-    files
+    detect::main_files(format)
         .iter()
-        .find(|file| file.to_ascii_lowercase().ends_with(".sl2"))
+        .find_map(|main| files.iter().find(|file| file.eq_ignore_ascii_case(main)))
+        .or_else(|| {
+            files
+                .iter()
+                .find(|file| file.to_ascii_lowercase().ends_with(".sl2"))
+        })
         .or_else(|| files.first())
         .cloned()
         .context("no character save file found")
@@ -148,7 +154,7 @@ fn live_file(
         bail!("no save files matching {} in {dir}", patterns.join(", "));
     }
     let files = character_files(format, names.iter().map(String::as_str));
-    let file = pick_file(&files, wanted)?;
+    let file = pick_file(format, &files, wanted)?;
     // Patterns match file names, so this one matches `file` and nothing
     // else, but a file of the same name in a subfolder.
     let name = file.rsplit('/').next().unwrap_or(&file);
@@ -189,7 +195,7 @@ fn snapshot_file(
         format,
         loaded.metadata.files.iter().map(|file| file.path.as_str()),
     );
-    let file = pick_file(&files, wanted)?;
+    let file = pick_file(format, &files, wanted)?;
     let mut entries = archive::read_entries(&loaded.archive_path, &[file.as_str()])?;
     let (_, bytes) = entries
         .pop()
@@ -272,12 +278,13 @@ pub(crate) fn copy(
             (found.file, found.bytes)
         }
         None => {
-            let file = pick_file(&live_files, request.from_file.as_deref())?;
+            let file = pick_file(format, &live_files, request.from_file.as_deref())?;
             let bytes = live_bytes(&live, &file)?;
             (file, bytes)
         }
     };
     let target_file = pick_file(
+        format,
         &live_files,
         Some(request.to_file.as_deref().unwrap_or(&source_file)),
     )
@@ -936,6 +943,41 @@ mod tests {
             api::list_characters(&ctx, &list).unwrap()
         });
         assert_eq!(names(&listed)[0].as_deref(), Some("Runner"));
+    }
+
+    #[test]
+    fn the_games_own_file_comes_before_the_players_copies() {
+        let character = |name| Character {
+            slot: 0,
+            name,
+            level: 1,
+            fill: 7,
+        };
+        let fixture = Fixture::elden_ring(&fake::save(ME, &[character("Main")]));
+        let copy = fake::save(ME, &[character("Old")]);
+        fs::create_dir_all(fixture.save_dir.join("Backup")).unwrap();
+        // Both sort before `ER0000.sl2`.
+        let copies = ["Backup/ER0000.sl2", "ER0000 - Copy.sl2"];
+        for name in copies {
+            fs::write(fixture.save_dir.join(name), &copy).unwrap();
+        }
+        let ctx = fixture.ctx();
+        let listed = list(&ctx);
+        assert_eq!(listed.file, "ER0000.sl2");
+        assert_eq!(names(&listed)[0].as_deref(), Some("Main"));
+
+        let request = CopyCharacterRequest {
+            game_slug: "elden-ring".into(),
+            from_slot: 1,
+            to_slot: 2,
+            ..Default::default()
+        };
+        api::copy_character(&ctx, &request).unwrap();
+
+        assert_eq!(names(&list(&ctx))[1].as_deref(), Some("Main"));
+        for name in copies {
+            assert_eq!(fs::read(fixture.save_dir.join(name)).unwrap(), copy);
+        }
     }
 
     #[test]

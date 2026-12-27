@@ -8,6 +8,14 @@ resolver = "2"
 version = "0.1.0-beta.5"
 rust-version = "1.95"
 
+# For timing a change while working on it: release's optimizations without LTO,
+# and incremental, so an edit rebuilds in seconds. Shipped builds use release.
+[profile.bench-fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

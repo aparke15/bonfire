@@ -137,6 +137,8 @@ It has no key until you give it one: under **Settings → Practice & hotkeys**, 
 
 **Quickload quits out first**, in the same place, turns the practice loop into one key. In game, quickload quits to the title screen, waits until the game has finished writing its save, then loads your quick slot. Continue, and you're back at your checkpoint. At the title screen it loads at once, as before. When the quitout fails, nothing is loaded.
 
+A loading screen looks the same to Bonfire as the title screen, so quickload loads there too and the message reminds you: if the game was on a loading screen, quit out and quickload again, because the game carries on with the save it had.
+
 - **Play offline.** Bonfire refuses a game running with Easy Anti-Cheat, because writing to its memory could put your account at risk. In Elden Ring, start the game without Easy Anti-Cheat to use it. The game is then offline.
 - **A game update** can move what Bonfire looks for. Quitout then says it couldn't find part of the game and that the version isn't supported yet. Everything else keeps working.
 - **Windows**: if the game runs as administrator, Bonfire has to as well (see [Windows](#windows)).

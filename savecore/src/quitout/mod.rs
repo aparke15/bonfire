@@ -76,6 +76,15 @@ pub(crate) struct Resolved {
     in_game_global: u64,
     /// The in-game field's offset, for the game's version.
     in_game_offset: u64,
+    /// The last quitout [`quit`] made, whose save may still be coming.
+    last_quit: Option<LastQuit>,
+}
+
+/// When a quitout was requested, and the save files as they were then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LastQuit {
+    at: Instant,
+    saves: SaveWatch,
 }
 
 /// The last game resolved; the context's clones share it.
@@ -93,31 +102,53 @@ pub(crate) fn quit(ctx: &Context, game: Game<'_>) -> anyhow::Result<bool> {
     if !attached.in_game()? {
         return Ok(false);
     }
+    let saves = SaveWatch::new(ctx, game).ok();
     attached.request()?;
+    if let Some(resolved) = ctx.quitout_cache().lock().unwrap().as_mut() {
+        let at = Instant::now();
+        resolved.last_quit = saves.map(|saves| LastQuit { at, saves });
+    }
     Ok(true)
+}
+
+/// What [`quit_and_wait`] found the game doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Quit {
+    /// The game isn't running, or quitout doesn't support it.
+    NotNeeded,
+    /// No character was loaded. That is the title screen or a loading
+    /// screen: the two look the same from here.
+    NoCharacter,
+    /// It quit out, and the game has written its save.
+    Done,
 }
 
 /// For a quickload: quits out when the game is supported, running (in
 /// `processes`, the process table the caller has just read) and has a
 /// character loaded, then waits for the title screen and the save the game
-/// writes on the way. Returns whether it quit out; otherwise there was
-/// nothing to wait for.
+/// writes on the way. That save is also waited for when [`quit`] has just
+/// made the game leave.
 pub(crate) fn quit_and_wait(
     ctx: &Context,
     game: Game<'_>,
     processes: &[ProcessInfo],
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Quit> {
     let Some(spec) = games::spec(&game.manifest.slug) else {
-        return Ok(false);
+        return Ok(Quit::NotNeeded);
     };
     let Some(pid) = running_pid(game, processes) else {
-        return Ok(false);
+        return Ok(Quit::NotNeeded);
     };
     let attached = Attached::new(ctx, game, spec, pid)?;
-    if !attached.in_game()? {
-        return Ok(false);
-    }
     let policy = ctx.quitout_policy();
+    if !attached.in_game()? {
+        if let Some(LastQuit { at, saves }) = &attached.resolved.last_quit
+            && at.elapsed() < policy.settle_timeout
+        {
+            saves.wait_until_written(policy, *at);
+        }
+        return Ok(Quit::NoCharacter);
+    }
     let saves = SaveWatch::new(ctx, game)?;
     attached.request()?;
 
@@ -132,8 +163,8 @@ pub(crate) fn quit_and_wait(
         }
         thread::sleep(policy.poll);
     }
-    saves.wait_until_written(policy);
-    Ok(true)
+    saves.wait_until_written(policy, Instant::now());
+    Ok(Quit::Done)
 }
 
 fn running_pid(game: Game<'_>, processes: &[ProcessInfo]) -> Option<u32> {
@@ -307,6 +338,7 @@ fn resolve(
         flag_global,
         in_game_global,
         in_game_offset,
+        last_quit: None,
     })
 }
 
@@ -382,6 +414,7 @@ fn locate(global: &Global, code: &[(u64, Vec<u8>)], image: &Image) -> Option<u64
 }
 
 /// The game's save files, watched for the write a quitout makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct SaveWatch {
     dirs: Vec<Utf8PathBuf>,
     patterns: Vec<String>,
@@ -429,11 +462,11 @@ impl SaveWatch {
     }
 
     /// Returns once the save files have been quiet for `policy.quiet`, after
-    /// the game wrote them or `policy.save_grace` passed without it.
-    fn wait_until_written(&self, policy: QuitoutPolicy) {
-        let at_title = Instant::now();
+    /// the game wrote them or `policy.save_grace` passed since `at_title`
+    /// without it.
+    fn wait_until_written(&self, policy: QuitoutPolicy, at_title: Instant) {
         let mut last = self.fingerprint();
-        let mut last_change = at_title;
+        let mut last_change = Instant::now();
         let mut written = last != self.before;
         loop {
             let quiet = last_change.elapsed() >= policy.quiet;
@@ -722,8 +755,13 @@ mod tests {
         let error = format!("{:#}", quit(&ctx, ctx.game("ac6").unwrap()).unwrap_err());
         assert!(error.contains("isn't available"), "{error}");
         // A quickload just goes ahead.
-        assert!(!quit_and_wait(&ctx, ctx.game("ds3").unwrap(), &[]).unwrap());
-        assert!(!quit_and_wait(&ctx, ctx.game("ac6").unwrap(), &running("eldenring.exe")).unwrap());
+        for (slug, processes) in [("ds3", vec![]), ("ac6", running("eldenring.exe"))] {
+            let game = ctx.game(slug).unwrap();
+            assert_eq!(
+                quit_and_wait(&ctx, game, &processes).unwrap(),
+                Quit::NotNeeded
+            );
+        }
     }
 
     fn running(exe: &str) -> Vec<ProcessInfo> {
@@ -789,12 +827,13 @@ mod tests {
         let watch = SaveWatch::new(&ctx, ctx.game("ds3").unwrap()).unwrap();
         assert!(!watch.dirs.is_empty());
         let started = Instant::now();
-        watch.wait_until_written(QuitoutPolicy {
+        let policy = QuitoutPolicy {
             poll: Duration::from_millis(5),
             quiet: Duration::from_millis(10),
             save_grace: Duration::from_millis(60),
             ..QuitoutPolicy::default()
-        });
+        };
+        watch.wait_until_written(policy, started);
         assert!(started.elapsed() >= Duration::from_millis(60));
     }
 }

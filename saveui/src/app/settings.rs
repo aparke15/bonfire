@@ -341,6 +341,34 @@ fn capture_recorded_hotkey(ctx: &egui::Context) -> CaptureOutcome {
 }
 
 impl SaveUiApp {
+    /// Lets go of the hotkeys while a recorder waits for a key, so pressing
+    /// one that is already bound is recorded instead of carried out. Call it
+    /// once Settings is drawn.
+    pub(super) fn pause_hotkeys_while_recording(&self, ctx: &egui::Context) {
+        let mut hotkeys = self.deps.hotkeys.borrow_mut();
+        let form = self.settings_form.as_ref();
+        let recording = form.is_some_and(SettingsForm::is_recording);
+        let (focused, held) = ctx.input(|input| (input.focused, !input.keys_down.is_empty()));
+        // The key just recorded must be let go first: taking the hotkeys back
+        // while it is held would count as pressing it.
+        if focused && (recording || hotkeys.is_paused() && held) {
+            hotkeys.pause();
+        } else if hotkeys.is_paused() {
+            hotkeys.apply(&self.settings());
+        }
+    }
+
+    /// Stops waiting for a key and takes the hotkeys back.
+    pub(super) fn stop_recording(&mut self) {
+        if let Some(form) = &mut self.settings_form {
+            form.recording = None;
+        }
+        let mut hotkeys = self.deps.hotkeys.borrow_mut();
+        if hotkeys.is_paused() {
+            hotkeys.apply(&self.settings());
+        }
+    }
+
     /// Opens Settings from the Game view.
     pub(super) fn open_settings(&mut self) {
         self.open_settings_section(SettingsSection::default());
@@ -1109,6 +1137,7 @@ impl SaveUiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::window_tests::Window;
     use savecore::test_support::{TestDir, temp_dir};
     use std::fs;
 
@@ -1342,5 +1371,42 @@ mod tests {
         assert!(!form.is_dirty());
         assert!(form.app.sounds);
         assert!(form.core.is_err());
+    }
+
+    #[test]
+    fn hotkeys_pause_until_a_recorded_key_is_let_go() {
+        let (mut window, _) = Window::open();
+        let hotkeys = window.app.deps.hotkeys.clone();
+        let paused = || hotkeys.borrow().is_paused();
+        let f9 = |pressed| egui::Event::Key {
+            key: egui::Key::F9,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        window.app.open_settings_section(SettingsSection::Practice);
+        window.settle();
+        assert!(!paused());
+
+        let record = |window: &mut Window| {
+            let form = window.app.settings_form.as_mut().unwrap();
+            form.recording = Some(HotkeySlot::Quicksave);
+            window.settle();
+            assert!(paused());
+        };
+        record(&mut window);
+        window.frame(vec![f9(true)]);
+        let form = window.app.settings_form.as_mut().unwrap();
+        assert!(!form.is_recording());
+        assert_eq!(form.hotkey_mut(HotkeySlot::Quicksave), "F9");
+        assert!(paused(), "F9 is still held");
+        window.frame(vec![f9(false)]);
+        assert!(!paused());
+
+        record(&mut window);
+        window.app.stop_recording();
+        window.settle();
+        assert!(!paused());
     }
 }

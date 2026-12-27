@@ -46,6 +46,7 @@ impl ProcessInfo {
     /// compared folder by folder (either slash, any case). Without a known
     /// path it falls back to the file name.
     pub fn matches(&self, hint: &str) -> bool {
+        let hint = hint.trim_end_matches(['/', '\\']);
         if !self.has_name(basename(hint)) {
             return false;
         }
@@ -60,7 +61,12 @@ impl ProcessInfo {
     }
 
     fn has_name(&self, wanted: &str) -> bool {
-        if self.names().any(|name| name.eq_ignore_ascii_case(wanted)) {
+        // Any case, as in `path_ends_with`: names needn't be ASCII.
+        let same = |name: &str| {
+            name.eq_ignore_ascii_case(wanted)
+                || (!wanted.is_ascii() && name.to_lowercase() == wanted.to_lowercase())
+        };
+        if self.names().any(same) {
             return true;
         }
         // comm is truncated to 15 bytes; compare prefixes for longer names.
@@ -258,7 +264,7 @@ mod platform {
     }
 
     /// Fills `list` with the process list and returns its length in bytes.
-    fn query(list: &mut Vec<u64>) -> anyhow::Result<usize> {
+    pub(super) fn query(list: &mut Vec<u64>) -> anyhow::Result<usize> {
         // Processes start between calls, so the size asked for can be too
         // small by the next one.
         for _ in 0..8 {
@@ -457,6 +463,21 @@ mod tests {
         assert!(named(1, "eldenring.exe").matches(r"C:\Games\ELDEN RING\Game\eldenring.exe"));
     }
 
+    #[test]
+    fn hints_with_folders_match_accented_names_in_any_case_and_a_trailing_slash() {
+        let process = ProcessInfo {
+            pid: 1,
+            comm: Some("élan.exe".into()),
+            path: Some(r"D:\Games\élan\élan.exe".into()),
+            ..Default::default()
+        };
+        assert!(process.matches("Élan/ÉLAN.exe"));
+        assert!(process.matches("ÉLAN.exe"));
+        assert!(process.matches("élan/élan.exe/"));
+        assert!(!process.matches("other/élan.exe"));
+        assert!(!process.matches("/"));
+    }
+
     /// Dark Souls II and Scholar of the First Sin both run `DarkSoulsII.exe`.
     #[test]
     fn hints_with_folders_tell_apart_games_sharing_an_exe_name() {
@@ -537,6 +558,17 @@ mod tests {
         assert!(own.matches(&format!("{folder}/{name}")));
         assert!(!own.matches(&format!("not-{folder}/{name}")));
         assert!(processes.len() > 1);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_list_grows_when_it_is_too_small() {
+        let mut list = vec![0u64; 1024];
+        let len = platform::query(&mut list).unwrap();
+        assert!(list.len() > 1024);
+        let processes = platform::parse(&platform::as_bytes(&list)[..len]).unwrap();
+        let own = std::process::id();
+        assert!(processes.iter().any(|process| process.pid == own));
     }
 
     /// Builds a `SystemProcessInformation` list in `list`, as the kernel

@@ -12,6 +12,7 @@
 
 use crate::{
     archive,
+    atomic::write_synced,
     context::{Context, Game},
     process::{self, ProcessInfo},
     resolve,
@@ -23,7 +24,7 @@ use crate::{
 };
 use anyhow::{Context as _, bail};
 use camino::{Utf8Path, Utf8PathBuf};
-use std::{fs, io::Write};
+use std::fs;
 
 /// Starts the notes of a safety snapshot. Before 0.1.0-beta.2 this text was
 /// the label, which retention still treats as automatic.
@@ -435,6 +436,12 @@ fn set_aside(target: &Utf8Path) -> anyhow::Result<Aside> {
 fn copy_aside(target: &Utf8Path) -> anyhow::Result<Utf8PathBuf> {
     let copy = temp_sibling(target, "old");
     fs::copy(target, &copy).with_context(|| format!("failed to copy {target} aside"))?;
+    // Putting it back renames it over the save, so it should survive a power
+    // loss. It's still a good copy when it can't be flushed (read-only).
+    let _ = fs::OpenOptions::new()
+        .write(true)
+        .open(&copy)
+        .and_then(|file| file.sync_all());
     Ok(copy)
 }
 
@@ -449,14 +456,6 @@ fn replace_file(source: &Utf8Path, target: &Utf8Path) -> anyhow::Result<()> {
         format!("failed to replace {target} (rename failed too: {rename_error})")
     })?;
     remove_if_exists(source)
-}
-
-fn write_synced(path: &Utf8Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let mut file = fs::File::create(path).with_context(|| format!("failed to write {path}"))?;
-    file.write_all(bytes)
-        .with_context(|| format!("failed to write {path}"))?;
-    file.sync_all()
-        .with_context(|| format!("failed to flush {path}"))
 }
 
 fn remove_if_exists(path: &Utf8Path) -> anyhow::Result<()> {

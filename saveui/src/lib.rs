@@ -24,6 +24,7 @@ mod jobs;
 #[cfg(windows)]
 mod keyhook;
 pub mod notify;
+mod numpad;
 #[cfg(test)]
 mod test_support;
 pub mod theme;
@@ -250,6 +251,8 @@ fn open_window(
             .with_min_inner_size([760.0, 480.0])
             .with_icon(icon)
             .with_visible(visible),
+        #[cfg(windows)]
+        event_loop_builder: Some(Box::new(numpad::watch)),
         ..Default::default()
     };
     let deps = app::AppDeps {

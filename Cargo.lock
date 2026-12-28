@@ -3118,6 +3118,7 @@ dependencies = [
  "tokio",
  "tray-icon",
  "windows-sys 0.59.0",
+ "winit",
  "winreg 0.52.0",
 ]
 

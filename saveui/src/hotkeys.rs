@@ -370,11 +370,15 @@ mod portal {
                     "ALT" | "OPTION" => "ALT".to_string(),
                     "SHIFT" => "SHIFT".to_string(),
                     "SUPER" | "META" | "CMD" | "COMMAND" => "LOGO".to_string(),
-                    _ => part
-                        .strip_prefix("Key")
-                        .or_else(|| part.strip_prefix("Digit"))
-                        .map(str::to_ascii_lowercase)
-                        .unwrap_or_else(|| part.to_string()),
+                    _ => {
+                        if let Some(key) = part.strip_prefix("Numpad") {
+                            return format!("KP_{key}");
+                        }
+                        part.strip_prefix("Key")
+                            .or_else(|| part.strip_prefix("Digit"))
+                            .map(str::to_ascii_lowercase)
+                            .unwrap_or_else(|| part.to_string())
+                    }
                 }
             })
             .collect::<Vec<_>>()
@@ -388,6 +392,8 @@ mod portal {
             assert_eq!(super::trigger("F5"), "F5");
             assert_eq!(super::trigger("Ctrl+Shift+KeyQ"), "CTRL+SHIFT+q");
             assert_eq!(super::trigger("super+Digit1"), "LOGO+1");
+            assert_eq!(super::trigger("Ctrl+Numpad5"), "CTRL+KP_5");
+            assert_eq!(super::trigger("Ctrl+NumpadAdd"), "CTRL+KP_Add");
         }
     }
 }

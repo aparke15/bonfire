@@ -4,6 +4,10 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.1.0-beta.6] - 2026-12-28
+
+Fixes for saves, character copies, hotkeys, auto-backup, settings and the Linux tray, plus hotkeys on the numpad.
+
 ### Changed
 - The desktop app uses less CPU in the tray: with its window closed it checks which games are running every 10 seconds instead of every 2. Hotkeys and quick actions still check at the moment you use them, and auto-backup checks as before. The warning that a game started as administrator hides hotkeys can come up to 10 seconds after it starts.
 

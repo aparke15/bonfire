@@ -5,7 +5,7 @@ resolver = "2"
 
 [workspace.package]
 # One version for every crate; release tags must be `v<this>`.
-version = "0.1.0-beta.5"
+version = "0.1.0-beta.6"
 rust-version = "1.95"
 
 # For timing a change while working on it: release's optimizations without LTO,

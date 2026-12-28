@@ -111,7 +111,7 @@ impl ProcessProvider for CountedProcesses {
 pub fn process_named(exe: &str) -> ProcessInfo {
     ProcessInfo {
         pid: 4242,
-        exe_name: Some(exe.into()),
+        path: Some(exe.into()),
         ..Default::default()
     }
 }

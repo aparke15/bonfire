@@ -1,7 +1,7 @@
 name: Tag and release
 
-# Run from the Actions tab, on main. Commits the version to main, tags that
-# commit, then has release.yml build and publish the tag as a pre-release.
+# Run from the Actions tab, on main. Runs the tests, builds the new version,
+# and only then pushes its commit and tag to main and publishes a pre-release.
 
 on:
   workflow_dispatch:
@@ -19,11 +19,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  tag:
-    name: set version and tag
+  prepare:
+    name: set version
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     outputs:
       tag: ${{ steps.check.outputs.tag }}
     steps:
@@ -33,6 +31,8 @@ jobs:
           echo "::error::Run this workflow on main, not $GITHUB_REF_NAME."
           exit 1
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - name: Check the version
         id: check
         env:
@@ -46,7 +46,7 @@ jobs:
             exit 1
           fi
           if [[ -n "$(git ls-remote origin "refs/tags/v$version")" ]]; then
-            echo "::error::Tag v$version already exists. If its build failed, use 'Re-run failed jobs' on that run."
+            echo "::error::Tag v$version already exists."
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -69,7 +69,7 @@ jobs:
             }
           fi
           git diff
-      - name: Commit, tag and push
+      - name: Commit and tag
         env:
           TAG: ${{ steps.check.outputs.tag }}
           VERSION: ${{ steps.check.outputs.version }}
@@ -80,15 +80,24 @@ jobs:
           # Nothing to commit if a pull request already set the version.
           git diff --quiet || git commit -am "Release $VERSION"
           git tag -a "$TAG" -m "Bonfire $VERSION"
-          # Both or neither: this fails if main has moved on.
-          git push --atomic origin HEAD:refs/heads/main "refs/tags/$TAG"
+          # Pushed by release.yml once the builds pass.
+          git bundle create release.bundle "$TAG" "^$GITHUB_SHA"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-commit
+          path: release.bundle
+          if-no-files-found: error
 
-  # Called directly because a tag pushed with GITHUB_TOKEN starts no workflows.
+  # Tests the commit this was run on; the release only changes its version.
+  tests:
+    needs: prepare
+    uses: ./.github/workflows/tests.yml
+
   release:
-    needs: tag
+    needs: [prepare, tests]
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml
     with:
-      tag: ${{ needs.tag.outputs.tag }}
+      tag: ${{ needs.prepare.outputs.tag }}
       prerelease: true

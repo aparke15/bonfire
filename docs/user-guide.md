@@ -294,7 +294,7 @@ After every quicksave, quickload and quitout the app shows a notification and pl
 | Quitout | One soft note sliding down |
 | Anything that failed | The same low note twice |
 
-The sounds are Bonfire's own, so they don't change with the Windows sound scheme or the desktop's sound theme. Their volume follows Bonfire's entry in the system's volume mixer. Notifications and sounds can each be turned off under **Settings → Notifications**; **Play a sound** covers all four.
+The sounds are Bonfire's own, so they don't change with the Windows sound scheme or the desktop's sound theme. On Windows their volume follows Bonfire's entry in the volume mixer. Notifications and sounds can each be turned off under **Settings → Notifications**; **Play a sound** covers all four.
 
 On Linux the sounds are played by the first of `paplay`, `pw-play`, `canberra-gtk-play` and `aplay` that works. Most desktops have at least one. Without any of them there is no sound.
 

@@ -132,6 +132,7 @@ mod linux {
             Mutex,
             atomic::{AtomicUsize, Ordering},
         },
+        time::{Duration, Instant},
     };
 
     /// Programs that play a WAV file, with the arguments that come before
@@ -149,7 +150,8 @@ mod linux {
     static PLAYER: AtomicUsize = AtomicUsize::new(0);
 
     /// Plays the sound and returns when it has finished, or when no player
-    /// could play it.
+    /// could play it. Each player is given up on after [`DEADLINE`], so this
+    /// always returns.
     pub fn play(sound: Sound) {
         let Some(path) = file(sound) else { return };
         for (index, (program, args)) in PLAYERS
@@ -157,17 +159,44 @@ mod linux {
             .enumerate()
             .skip(PLAYER.load(Ordering::Relaxed))
         {
-            let played = Command::new(program)
-                .args(*args)
-                .arg(&path)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success());
-            if played {
+            if played(Command::new(program).args(*args).arg(&path)) {
                 PLAYER.store(index, Ordering::Relaxed);
                 return;
+            }
+        }
+    }
+
+    /// How long a player gets. The sounds last a third of a second; one that
+    /// is still running after this is waiting for something, such as
+    /// `pw-play` for a PipeWire that isn't the sound server.
+    const DEADLINE: Duration = Duration::from_secs(3);
+
+    /// Runs the player and says whether it exited successfully. One that
+    /// can't be started, fails, or is still running at the [`DEADLINE`]
+    /// (it is killed then) didn't play.
+    fn played(player: &mut Command) -> bool {
+        let Ok(mut child) = player
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return false;
+        };
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return status.success(),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                // Out of time, or the wait itself failed.
+                _ => {
+                    let _ = child.kill();
+                    // Reaps it, so no zombie is left behind.
+                    let _ = child.wait();
+                    return false;
+                }
             }
         }
     }
@@ -198,10 +227,7 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        sync::{Arc, Mutex},
-        time::{Duration, Instant},
-    };
+    use std::time::{Duration, Instant};
 
     const RATE: u32 = 44_100;
 
@@ -278,30 +304,32 @@ mod tests {
 
     #[test]
     fn sounds_in_quick_succession_all_play_without_holding_up_the_sender() {
-        let played = Arc::new(Mutex::new(Vec::new()));
-        let record = played.clone();
+        // The stand-in player waits at a gate before each sound, as a real
+        // one is busy for the sound's length.
+        let (gate, at_gate) = std::sync::mpsc::channel::<()>();
+        let (record, played) = std::sync::mpsc::channel();
         let queue = play_in_turn(move |sound| {
-            std::thread::sleep(Duration::from_millis(150));
-            record.lock().unwrap().push(sound);
+            let _ = at_gate.recv();
+            record.send(sound).unwrap();
         });
-        let start = Instant::now();
+        // Asked for an hour from now, so these can't go stale however long
+        // this test is kept waiting: no clock decides its result.
+        let fresh = Instant::now() + Duration::from_secs(3600);
         for sound in Sound::ALL {
-            queue.send((sound, Instant::now())).unwrap();
+            queue.send((sound, fresh)).unwrap();
         }
-        // Not timing-sensitive in the failing direction: a slow machine only
-        // makes the 600 ms of "playing" longer.
-        assert!(start.elapsed() < Duration::from_millis(150));
         // One that has waited too long is skipped.
-        queue
-            .send((Sound::Failure, Instant::now().checked_sub(STALE).unwrap()))
-            .unwrap();
-        queue.send((Sound::Quitout, Instant::now())).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while played.lock().unwrap().len() < 5 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let stale = Instant::now().checked_sub(STALE).unwrap();
+        queue.send((Sound::Failure, stale)).unwrap();
+        queue.send((Sound::Quitout, fresh)).unwrap();
+        // Every send has returned, and nothing has played yet.
+        assert!(played.try_recv().is_err());
+
+        // Open the gate for good, and let the thread end after the last one.
+        drop(gate);
+        drop(queue);
         let mut expected = Sound::ALL.to_vec();
         expected.push(Sound::Quitout);
-        assert_eq!(*played.lock().unwrap(), expected);
+        assert_eq!(played.iter().collect::<Vec<_>>(), expected);
     }
 }

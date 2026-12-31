@@ -65,6 +65,7 @@ impl Default for Renderer {
 }
 
 impl Renderer {
+    /// Draws text with the fonts compiled in and no others.
     pub fn new() -> Self {
         Self {
             ctx: egui::Context::default(),
@@ -115,6 +116,14 @@ impl Renderer {
             height,
             bgra,
         }
+    }
+
+    /// Draws a character the app's fonts lack with one of the system's: a
+    /// notice can quote a label or a path, in any script.
+    pub fn with_system_fonts() -> Self {
+        let renderer = Self::new();
+        crate::fonts::add_system(&renderer.ctx);
+        renderer
     }
 
     /// `notice` at `scale` pixels per point, cropped to its outline.

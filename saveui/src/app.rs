@@ -209,6 +209,8 @@ impl SaveUiApp {
             deps.hub.sender(),
             deps.shared.clone(),
         );
+        // Not in `without_tray`: tests draw with the app's own fonts only.
+        crate::fonts::add_system(&cc.egui_ctx);
         let app = Self::without_tray(&cc.egui_ctx, deps);
         #[cfg(windows)]
         let app = Self { _tray: tray, ..app };

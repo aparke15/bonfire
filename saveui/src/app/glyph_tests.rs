@@ -1,7 +1,12 @@
-//! The window draws text with the fonts compiled into it and nothing else, so
-//! a character none of them has shows as an empty box. This reads the app's
-//! source and fails on such a character in a string or `char` literal. For a
-//! symbol the fonts lack, paint a glyph with [`crate::icons`] or use words.
+//! The app's own text has to draw with the fonts compiled into it: a
+//! character none of them has is left to whatever fonts the system has (see
+//! [`crate::fonts`]), and shows as an empty box on a machine without one.
+//! This reads the app's source and fails on such a character in a string or
+//! `char` literal. For a symbol the fonts lack, paint a glyph with
+//! [`crate::icons`] or use words.
+//!
+//! The test's window has the compiled-in fonts only, which is the point: on
+//! a machine with a font for the symbol, the real window would draw it.
 
 use super::window_tests::Window;
 use eframe::egui::FontId;
@@ -185,6 +190,23 @@ fn literal_characters_reads_literals_and_skips_comments() {
     );
 }
 
+/// If the test's window took fonts from the system, the test below would
+/// pass wherever one of them has the symbol. Both of these are in fonts that
+/// come with Windows and with most Linux desktops, and in none of the app's.
+#[test]
+fn the_tests_window_has_only_the_apps_own_fonts() {
+    let (window, _) = Window::open();
+    let font = FontId::proportional(14.0);
+    for character in ['\u{2715}', '\u{9a0e}'] {
+        assert!(
+            !window
+                .ctx()
+                .fonts_mut(|fonts| fonts.has_glyph(&font, character)),
+            "{character:?} came from a font of this machine"
+        );
+    }
+}
+
 #[test]
 fn the_fonts_have_every_character_in_the_apps_own_text() {
     let (window, _) = Window::open();
@@ -197,8 +219,8 @@ fn the_fonts_have_every_character_in_the_apps_own_text() {
     let font = FontId::proportional(14.0);
     let mut missing = Vec::new();
     for file in &files {
-        // This file's own test data.
-        if file.ends_with("glyph_tests.rs") {
+        // Characters these two look fonts up for, and never draw.
+        if file.ends_with("glyph_tests.rs") || file.ends_with("fonts.rs") {
             continue;
         }
         let source = fs::read_to_string(file).unwrap();

@@ -346,21 +346,23 @@ Linux support remains the most exercised path. Windows core support exists but h
 
 Every push to `main` and every pull request runs `.github/workflows/ci.yml`: rustfmt, then clippy with warnings denied and the test suite on Linux and Windows.
 
-To cut a pre-release, open **Actions > Tag and release > Run workflow** on GitHub, leave the branch on `main` and choose the version bump:
+To cut a release, open **Actions > Tag and release > Run workflow** on GitHub, leave the branch on `main` and choose the version bump:
 
 - **default** picks one of the next three from the `[Unreleased]` notes in `CHANGELOG.md`: patch if there are only `Fixed` or `Security` notes, major if there is a `Removed` section or a note says `BREAKING` (minor before 1.0), and minor otherwise.
 - **major**, **minor** and **patch** give the next beta. If the current beta already covers the bump, only its number goes up: from `0.1.0-beta.6`, minor and patch both give `0.1.0-beta.7`, and major gives `1.0.0-beta.1`. From `0.1.0`, patch gives `0.1.1-beta.1`.
 - **manual** uses the version you enter.
 
+**Beta release** is checked by default. Uncheck it for a full release: the version then has no `-beta.N` (from `0.1.0-beta.6`, minor and patch give `0.1.0`, and major gives `1.0.0`), and the release isn't marked as a pre-release.
+
 `.github/workflows/tag-and-release.yml` then:
 
 1. Runs the same tests as CI.
 2. Builds with that version set in the root `Cargo.toml` (`[workspace.package] version`, shared by every crate) and `Cargo.lock`, and the `[Unreleased]` notes in `CHANGELOG.md` moved under it.
-3. Pushes that commit and its tag to `main`, and publishes the pre-release.
+3. Pushes that commit and its tag to `main`, and publishes the release.
 
 If a test or build fails, nothing is pushed. If something else is merged to `main` while it runs, the push is refused; start a new run.
 
-To cut a full release, make those changes yourself, commit, then tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
+To release without that workflow, make those changes yourself, commit, then tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
 
 Either way, `.github/workflows/release.yml` checks that the tag is `v` plus that version, builds `savectl` and `saveui` in release mode, and publishes a GitHub Release (tags with a `-`, like `v1.0.0-beta.1`, are marked as pre-releases) with:
 

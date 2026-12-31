@@ -1,7 +1,7 @@
 name: Tag and release
 
 # Run from the Actions tab, on main. Runs the tests, builds the new version,
-# and only then pushes its commit and tag to main and publishes a pre-release.
+# and only then pushes its commit and tag to main and publishes the release.
 
 on:
   workflow_dispatch:
@@ -15,6 +15,11 @@ on:
       version:
         description: New version, for manual only, such as 0.1.0-beta.7
         type: string
+      # Temporary, until full releases are the norm.
+      beta:
+        description: Beta release (uncheck for a full release)
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -41,10 +46,13 @@ jobs:
       - name: Choose the version
         id: check
         env:
+          BETA: ${{ inputs.beta }}
           BUMP: ${{ inputs.bump }}
           INPUT: ${{ inputs.version }}
         run: |
           set -euo pipefail
+          flags=()
+          if [[ "$BETA" == true ]]; then flags+=(--beta); fi
           if [[ "$BUMP" == manual ]]; then
             if [[ -z "$INPUT" ]]; then
               echo "::error::Enter a version to use manual."
@@ -53,7 +61,7 @@ jobs:
           elif [[ -n "$INPUT" ]]; then
             echo "::error::A version was entered, but the bump is $BUMP. Choose manual, or clear the version."
             exit 1
-          elif ! INPUT=$(python3 scripts/next-version.py "$BUMP" 2> reason.txt); then
+          elif ! INPUT=$(python3 scripts/next-version.py "$BUMP" "${flags[@]}" 2> reason.txt); then
             echo "::error::$(cat reason.txt)"
             exit 1
           else
@@ -121,4 +129,4 @@ jobs:
     uses: ./.github/workflows/release.yml
     with:
       tag: ${{ needs.prepare.outputs.tag }}
-      prerelease: true
+      prerelease: ${{ inputs.beta }}

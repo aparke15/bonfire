@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Prints the next pre-release version, for tag-and-release.yml.
+"""Prints the next version, for tag-and-release.yml.
 
-    scripts/next-version.py default|major|minor|patch
+    scripts/next-version.py default|major|minor|patch [--beta]
 
-Every version is a beta. A bump the current beta already covers gives the next
-beta: from 0.1.0-beta.6, minor and patch give 0.1.0-beta.7, and major gives
-1.0.0-beta.1. From 0.1.0, patch gives 0.1.1-beta.1.
+A bump the current beta already covers keeps its version. From 0.1.0-beta.6,
+minor and patch give 0.1.0, or 0.1.0-beta.7 with --beta, and major gives 1.0.0,
+or 1.0.0-beta.1. From 0.1.0, patch gives 0.1.1, or 0.1.1-beta.1.
 
 `default` picks the bump from the [Unreleased] notes in CHANGELOG.md, and says
 why on stderr.
@@ -27,20 +27,21 @@ def current_version(cargo_toml):
     return version[1]
 
 
-def next_version(current, bump):
+def next_version(current, bump, beta):
     match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?", current)
     if not match:
         sys.exit(f"Can't bump {current}: it isn't like 0.1.0 or 0.1.0-beta.6. Enter the version by hand.")
     major, minor, patch = (int(part) for part in match.groups()[:3])
-    if match[4]:
-        covered = "patch" if patch else "minor" if minor else "major"
-        if BUMPS.index(bump) <= BUMPS.index(covered):
-            return f"{major}.{minor}.{patch}-beta.{int(match[4]) + 1}"
-    return {
-        "major": f"{major + 1}.0.0-beta.1",
-        "minor": f"{major}.{minor + 1}.0-beta.1",
-        "patch": f"{major}.{minor}.{patch + 1}-beta.1",
-    }[bump]
+    covered = "patch" if patch else "minor" if minor else "major"
+    if match[4] and BUMPS.index(bump) <= BUMPS.index(covered):
+        version, number = f"{major}.{minor}.{patch}", int(match[4]) + 1
+    else:
+        version, number = {
+            "major": f"{major + 1}.0.0",
+            "minor": f"{major}.{minor + 1}.0",
+            "patch": f"{major}.{minor}.{patch + 1}",
+        }[bump], 1
+    return f"{version}-beta.{number}" if beta else version
 
 
 def guess_bump(current, changelog):
@@ -60,14 +61,16 @@ def guess_bump(current, changelog):
 
 
 def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in ["default", *BUMPS]:
+    args = sys.argv[1:]
+    beta = "--beta" in args[1:]
+    if len(args) != 1 + beta or args[0] not in ["default", *BUMPS]:
         sys.exit(__doc__)
-    bump = sys.argv[1]
+    bump = args[0]
     current = current_version((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     reason = "chosen by hand"
     if bump == "default":
         bump, reason = guess_bump(current, (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
-    version = next_version(current, bump)
+    version = next_version(current, bump, beta)
     print(f"{current} -> {version} ({bump}: {reason})", file=sys.stderr)
     print(version)
 

@@ -4,6 +4,9 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+- On Windows, a small notice shows in the top right corner of the screen after each quicksave, quickload and quitout, over the game: *Quicksaved*, *Loaded "Margit"*, *Quit out*, or what failed and why. Until now the only feedback in a fullscreen game was a sound, because Windows holds notifications back there. The notice never takes the focus or a click from the game and goes away by itself. It can't show over a game in exclusive fullscreen; borderless and windowed work. **Settings → Notifications → Show what happened over the game** turns it off (`overlay` under `[app]`).
+
 ## [0.1.0-beta.6] - 2026-12-28
 
 Fixes for saves, character copies, hotkeys, auto-backup, settings and the Linux tray, plus hotkeys on the numpad.

@@ -107,6 +107,7 @@ Expected:
 - Plan restore shows destination, file count, warnings, and blocking conditions.
 - Restore is disabled until the restore confirmation checkbox is checked and the plan has no blocking warnings.
 - With a quitout key set under **Settings → Practice & hotkeys**, pressing it in game goes to the title screen, with a sound and an Activity line. At the title screen it plays the error sound. With **Quickload quits out first** on, the quickload key in game quits out and then loads. Pressing it within a second of the quitout key still puts you at the quicksave after Continue. At the title screen it loads and mentions loading screens.
+- With Bonfire closed to the tray and the game in borderless or windowed mode, each quicksave, quickload and quitout key shows a small notice in the top right corner of the game's screen for about two seconds: *Quicksaved*, *Loaded "<label>"*, *Quit out*. The game keeps the focus (it doesn't pause, minimize or lose the mouse), and clicking where the notice is reaches the game. A failure, such as the quitout key at the title screen, is outlined in red, gives the reason and stays about four seconds. A second key press while one shows replaces it. It isn't in the taskbar or Alt+Tab. With **Settings → Notifications → Show what happened over the game** off, none shows.
 
 ## Useful Overrides
 

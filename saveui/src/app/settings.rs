@@ -7,7 +7,7 @@ use crate::{
     autostart, file_manager,
     hub::{HubCommand, LogLevel},
     jobs::Job,
-    numpad, theme,
+    numpad, overlay, theme,
     theme_settings::{ThemeChange, ThemeSettings, Themes},
 };
 use eframe::egui::{self, RichText};
@@ -1023,6 +1023,13 @@ impl SaveUiApp {
             &mut form.app.sounds,
             "Play a sound too (fullscreen games hide notifications)",
         );
+        if overlay::SUPPORTED {
+            ui.checkbox(&mut form.app.overlay, "Show what happened over the game")
+                .on_hover_text(
+                    "A small notice in the top right corner of the screen for a moment. \
+                     It can't show over a game in exclusive fullscreen.",
+                );
+        }
     }
 
     fn section_window(&mut self, ui: &mut egui::Ui) {
@@ -1362,7 +1369,7 @@ mod tests {
 
         let app = form.app.clone();
         let retention = form.core.as_ref().unwrap().retention;
-        let changes: [fn(&mut SettingsForm); 14] = [
+        let changes: [fn(&mut SettingsForm); 15] = [
             |form| form.steam_root_override = "/tmp/steam".into(),
             |form| form.core.as_mut().unwrap().retention.quick = 42,
             |form| form.app.hotkeys_enabled = false,
@@ -1372,6 +1379,7 @@ mod tests {
             |form| form.app.quickload_quits_out = true,
             |form| form.app.notifications = false,
             |form| form.app.sounds = false,
+            |form| form.app.overlay = false,
             |form| form.app.close_to_tray = false,
             |form| form.app.start_minimized = true,
             |form| form.app.start_on_login = true,

@@ -93,6 +93,9 @@ pub struct AppSettings {
     /// A short sound after each quicksave / quickload, for feedback while a
     /// fullscreen game hides notifications.
     pub sounds: bool,
+    /// A notice over the game after each quicksave, quickload and quitout
+    /// (see [`crate::overlay`]).
+    pub overlay: bool,
     /// Closing the window keeps the app running in the tray.
     pub close_to_tray: bool,
     pub start_minimized: bool,
@@ -136,6 +139,7 @@ impl Default for AppSettings {
             quickload_quits_out: false,
             notifications: true,
             sounds: true,
+            overlay: true,
             close_to_tray: true,
             start_minimized: false,
             start_on_login: false,
@@ -175,6 +179,7 @@ pub fn app_settings(doc: &ConfigDocument) -> AppSettings {
         quickload_quits_out: bool_or("quickload_quits_out", defaults.quickload_quits_out),
         notifications: bool_or("notifications", defaults.notifications),
         sounds: bool_or("sounds", defaults.sounds),
+        overlay: bool_or("overlay", defaults.overlay),
         close_to_tray: bool_or("close_to_tray", defaults.close_to_tray),
         start_minimized: bool_or("start_minimized", defaults.start_minimized),
         start_on_login: bool_or("start_on_login", defaults.start_on_login),
@@ -418,6 +423,7 @@ pub fn set_app_settings(doc: &mut ConfigDocument, settings: &AppSettings) -> any
     set_value(app, "quickload_quits_out", settings.quickload_quits_out);
     set_value(app, "notifications", settings.notifications);
     set_value(app, "sounds", settings.sounds);
+    set_value(app, "overlay", settings.overlay);
     set_value(app, "close_to_tray", settings.close_to_tray);
     set_value(app, "start_minimized", settings.start_minimized);
     set_value(app, "start_on_login", settings.start_on_login);
@@ -516,6 +522,8 @@ mod tests {
         let mut doc = ConfigDocument::load(&path).unwrap();
         let mut settings = app_settings(&doc);
         settings.sounds = false;
+        assert!(settings.overlay);
+        settings.overlay = false;
         settings.auto_backup = vec!["ds3".into()];
         settings.active_game = Some("ds3".into());
         assert!(!settings.quickload_hint_dismissed);
@@ -529,6 +537,7 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("# my settings\n"), "{text}");
         assert!(text.contains("sounds = false # beep\n"), "{text}");
+        assert!(text.contains("overlay = false\n"), "{text}");
         assert_eq!(
             app_settings(&ConfigDocument::load(&path).unwrap()),
             settings

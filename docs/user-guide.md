@@ -287,6 +287,16 @@ Under **Settings → Appearance**, **Show game art** (on by default) controls wh
 
 After every quicksave and quickload the app shows a notification and plays a short sound: the default beep when it worked, the error sound when it didn't. Windows holds notifications back while a fullscreen game runs (they wait in the notification center), so in-game the sound is what tells you it worked. Both can be turned off in **Settings**. On Linux the sound needs `canberra-gtk-play` (libcanberra), which most desktops have.
 
+### The notice over the game
+
+On Windows a small notice also shows over the game, in the top right corner of the screen, after every quicksave, quickload and quitout. It says what happened: *Quicksaved*, *Loaded "Margit"* (the quick slot's label, or its location if it has no label), *Quit out*. When something failed it is outlined in red and gives the reason, and stays four seconds instead of a second and a half. A new one replaces the one showing.
+
+The notice goes on the screen of the window in front, which is the game when you press a hotkey in it. It never takes the keyboard or the mouse from the game: clicks go through it, and it isn't in the taskbar or Alt+Tab. It works with Bonfire closed to the tray, and uses the colors of your theme.
+
+It can't show over a game in **exclusive fullscreen**, which draws over every other window. Set the game to borderless or windowed to see it. In exclusive fullscreen the sound still tells you whether it worked.
+
+**Settings → Notifications → Show what happened over the game** turns it off (`overlay = false` under `[app]`). Linux doesn't have the notice yet, and the setting isn't shown there.
+
 ## The activity log
 
 The **Activity** pane lists what the app did. Drag over it to select lines and press **Ctrl+C**, or choose **Copy** (or right-click, **Copy all**) to copy all of it. The app also writes the log to `saveui.log` (**Show log file** opens its folder):

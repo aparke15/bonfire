@@ -25,6 +25,7 @@ mod jobs;
 mod keyhook;
 pub mod notify;
 mod numpad;
+pub mod overlay;
 #[cfg(test)]
 mod test_support;
 pub mod theme;
@@ -95,13 +96,23 @@ struct Runtime {
 }
 
 pub fn run() -> anyhow::Result<()> {
+    run_in(savecore::Environment::from_process)
+}
+
+/// [`run`] on the host `read_environment` describes, asked again whenever
+/// the settings are reread. With a made-up one the app has config, data and save
+/// folders of its own, apart from an installed copy's (see the `sandbox`
+/// example).
+pub fn run_in(
+    read_environment: impl Fn() -> savecore::Environment + Send + 'static,
+) -> anyhow::Result<()> {
     let minimized_flag = std::env::args().any(|arg| arg == autostart::MINIMIZED_FLAG);
     let (window_sender, window_commands) = mpsc::channel();
     let shared = Shared::default();
 
     // Built once, for the instance lock and the settings here and then as the
     // hub's first context.
-    let environment = savecore::Environment::from_process();
+    let environment = read_environment();
     let _instance = match &environment.data_dir {
         Some(dir) => {
             let sender = window_sender.clone();
@@ -135,7 +146,7 @@ pub fn run() -> anyhow::Result<()> {
         settings.clone(),
         config_path,
         context,
-        Box::new(|| Context::load(SettingsOverrides::default())),
+        Box::new(move || Context::load_with(SettingsOverrides::default(), &read_environment())),
     );
     let log_path = environment.data_dir.map(|dir| dir.join(LOG_FILE_NAME));
     if let Some(path) = &log_path {

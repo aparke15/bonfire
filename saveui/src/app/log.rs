@@ -5,6 +5,7 @@ use super::SaveUiApp;
 use crate::{
     file_manager,
     hub::{Hub, LogEntry, LogLevel},
+    icons::{self, Icon, Tone},
     theme,
 };
 use eframe::egui::{self, RichText};
@@ -53,6 +54,8 @@ impl SaveUiApp {
             } else {
                 ""
             };
+            // "F5 · F9 for Elden Ring", or "F5 · F9 · No target".
+            let to = if target.is_some() { "for" } else { "·" };
             let quitout = settings.quitout_key.trim();
             let quitout = if quitout.is_empty() {
                 String::new()
@@ -61,7 +64,7 @@ impl SaveUiApp {
             };
             (
                 format!(
-                    "{} · {}{quitout} → {name}{issue}",
+                    "{} · {}{quitout} {to} {name}{issue}",
                     settings.quicksave_key, settings.quickload_key
                 ),
                 target.is_none() || !issue.is_empty(),
@@ -86,14 +89,14 @@ impl SaveUiApp {
             .exact_size(24.0)
             .show(root, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let activity = if self.activity_open {
-                        "Activity ▾"
+                    let chevron = if self.activity_open {
+                        Icon::ChevronDown
                     } else {
-                        "Activity ▴"
+                        Icon::ChevronUp
                     };
                     if ui
                         .add(
-                            egui::Button::new(activity)
+                            egui::Button::new(("Activity", icons::atom(chevron)))
                                 .small()
                                 .selected(self.activity_open),
                         )
@@ -103,8 +106,17 @@ impl SaveUiApp {
                         self.activity_open = !self.activity_open;
                     }
                     if unread > 0 {
-                        ui.colored_label(colors.warn, format!("⚠ {unread}"))
-                            .on_hover_text(format!("Unread warnings: {unread}"));
+                        // Right to left: the count, then the glyph before it.
+                        ui.scope(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            let count = ui.colored_label(colors.warn, unread.to_string());
+                            let (rect, glyph) = ui
+                                .allocate_exact_size(egui::Vec2::splat(14.0), egui::Sense::hover());
+                            icons::paint_toned(ui, rect, Icon::Warning, Tone::Warn);
+                            count
+                                .union(glyph)
+                                .on_hover_text(format!("Unread warnings: {unread}"));
+                        });
                     }
                     if busy {
                         ui.add(egui::Spinner::new().size(14.0))

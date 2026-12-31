@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     hub::LogLevel,
+    icons::{Icon, IconButton},
     jobs::{Job, Organize, Outcome},
     theme,
 };
@@ -360,12 +361,12 @@ impl ToastQueue {
                                 {
                                     show_clicked = Some(toast.id);
                                 }
-                                let dismiss_label = if is_error { "Dismiss" } else { "✕" };
-                                if ui
-                                    .small_button(dismiss_label)
-                                    .on_hover_text("Dismiss")
-                                    .clicked()
-                                {
+                                let dismiss = if is_error {
+                                    ui.small_button("Dismiss").on_hover_text("Dismiss")
+                                } else {
+                                    ui.add(IconButton::new(Icon::Close, "Dismiss"))
+                                };
+                                if dismiss.clicked() {
                                     dismiss_clicked = Some(toast.id);
                                 }
                             });

@@ -4,6 +4,9 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Fixed
+- Symbols in the window no longer show as empty boxes: the close buttons of **Settings**, toasts and the filter, the arrow on the **Activity** button and the unread warnings count in the status bar. The hotkey pill reads `F5 · F9 for Elden Ring` and the empty Trash names **the Trash section of Settings**, where both had an arrow that showed as a box.
+
 ## [0.1.0-beta.6] - 2026-12-28
 
 Fixes for saves, character copies, hotkeys, auto-backup, settings and the Linux tray, plus hotkeys on the numpad.

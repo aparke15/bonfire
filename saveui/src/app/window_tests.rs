@@ -54,6 +54,11 @@ impl Window {
         (window, ids)
     }
 
+    /// The window's egui context, with the fonts it draws text in.
+    pub(super) fn ctx(&self) -> &egui::Context {
+        &self.ctx
+    }
+
     /// Draws one frame, as eframe does.
     pub(super) fn frame(&mut self, events: Vec<Event>) {
         let input = egui::RawInput {

@@ -12,7 +12,7 @@ use crate::{
     app_config::{self, AppSettings},
     file_manager,
     hub::LogLevel,
-    icons::{self, Icon, Tone},
+    icons::{self, Icon, IconButton, Tone},
     jobs::{Job, Organize},
     theme,
 };
@@ -231,8 +231,7 @@ impl SaveUiApp {
             }
             if !self.text_filter.is_empty()
                 && ui
-                    .add(egui::Button::new("✕").frame(false))
-                    .on_hover_text("Clear filter (Esc)")
+                    .add(IconButton::new(Icon::Close, "Clear filter").tooltip("Clear filter (Esc)"))
                     .clicked()
             {
                 self.text_filter.clear();

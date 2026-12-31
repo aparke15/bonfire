@@ -76,8 +76,9 @@ impl SaveUiApp {
                 ui,
                 Icon::Trash,
                 "Trash is empty",
-                note.as_deref()
-                    .unwrap_or("Deleted snapshots are kept according to Settings → Trash."),
+                note.as_deref().unwrap_or(
+                    "Deleted snapshots are kept according to the Trash section of Settings.",
+                ),
                 |ui| {
                     ui.add_enabled(!self.modal_open(), egui::Button::new("All snapshots"))
                         .clicked()

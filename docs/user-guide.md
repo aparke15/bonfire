@@ -289,7 +289,7 @@ Under **Settings → Appearance**, **Show game art** (on by default) controls wh
 
 ## Notifications and sounds
 
-After every quicksave, quickload and quitout the app shows a notification and plays a short, quiet sound. Windows holds notifications back while a fullscreen game runs (they wait in the notification center), so in-game the sound is what tells you what happened. Each action has its own:
+After every quicksave, quickload and quitout the app shows a notification and plays a short, quiet sound. Windows holds notifications back while a fullscreen game runs (they wait in the notification center), so in-game the sound tells you what happened, and on Windows so does [the notice over the game](#the-notice-over-the-game). Each action has its own sound:
 
 | Sound | What you hear |
 | --- | --- |
@@ -301,6 +301,16 @@ After every quicksave, quickload and quitout the app shows a notification and pl
 The sounds are Bonfire's own, so they don't change with the Windows sound scheme or the desktop's sound theme. On Windows their volume follows Bonfire's entry in the volume mixer. Notifications and sounds can each be turned off under **Settings → Notifications**; **Play a sound** covers all four.
 
 On Linux the sounds are played by the first of `paplay`, `pw-play`, `canberra-gtk-play` and `aplay` that works. Most desktops have at least one. Without any of them there is no sound.
+
+### The notice over the game
+
+On Windows a small notice also shows over the game, in the top right corner of the screen, after every quicksave, quickload and quitout. It says what happened: *Quicksaved*, *Loaded "Margit"* (the quick slot's label, or its location if it has no label), *Quit out*. When something failed it is outlined in red and gives the reason, and stays four seconds instead of a second and a half. A new one replaces the one showing.
+
+The notice goes on the screen of the window in front, which is the game when you press a hotkey in it. It never takes the keyboard or the mouse from the game: clicks go through it, and it isn't in the taskbar or Alt+Tab. It works with Bonfire closed to the tray, and uses the colors of your theme.
+
+It can't show over a game in **exclusive fullscreen**, which draws over every other window. Set the game to borderless or windowed to see it. In exclusive fullscreen the sound still tells you what happened.
+
+**Settings → Notifications → Show what happened over the game** turns it off (`overlay = false` under `[app]`). Linux doesn't have the notice yet, and the setting isn't shown there.
 
 ## The activity log
 

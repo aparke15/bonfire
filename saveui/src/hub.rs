@@ -7,7 +7,9 @@ use crate::{
     app_config::{self, AppSettings},
     elevation,
     focus::Gate,
+    icons::{Icon, marker_for_game},
     notify,
+    overlay::{self, Notice},
 };
 use camino::Utf8PathBuf;
 use savecore::{
@@ -482,6 +484,9 @@ fn auto_settings(ctx: &Context, game: &str) -> Settings {
 struct QuickOutcome {
     game: String,
     message: String,
+    /// What the overlay says: a headline, and what to do next if anything.
+    headline: String,
+    advice: Option<&'static str>,
     quickload_attempts: Option<(String, u32)>,
 }
 
@@ -588,6 +593,9 @@ impl Worker {
         if settings.sounds {
             notify::sound(action.sound(outcome.is_ok()));
         }
+        if settings.overlay {
+            overlay::show(notice(action, &outcome, &settings));
+        }
         match outcome {
             Ok(result) => {
                 self.hub.log(LogLevel::Info, &result.message);
@@ -622,6 +630,8 @@ impl Worker {
                 Ok(QuickOutcome {
                     game,
                     message: format!("{name}: quicksaved ({})", result.backup.display_id()),
+                    headline: "Quicksaved".into(),
+                    advice: None,
                     quickload_attempts: None,
                 })
             }
@@ -649,9 +659,23 @@ impl Worker {
                         ". If the game was on a loading screen, quit out and quickload again",
                     );
                 }
+                // The snapshot's label, or else where it was made.
+                let snapshot = &result.restore.plan.snapshot;
+                let named = [&snapshot.label, &snapshot.location]
+                    .into_iter()
+                    .flatten()
+                    .map(|name| name.trim())
+                    .find(|name| !name.is_empty());
                 Ok(QuickOutcome {
                     game,
                     message,
+                    headline: match named {
+                        Some(name) => format!("Loaded \"{name}\""),
+                        None => "Quickloaded".into(),
+                    },
+                    advice: result
+                        .maybe_loading
+                        .then_some("On a loading screen? Quit out and quickload again"),
                     quickload_attempts: Some((result.snapshot_id, result.attempts)),
                 })
             }
@@ -665,6 +689,8 @@ impl Worker {
                 Ok(QuickOutcome {
                     game,
                     message: format!("{name}: quit out to the title screen"),
+                    headline: "Quit out".into(),
+                    advice: None,
                     quickload_attempts: None,
                 })
             }
@@ -904,6 +930,31 @@ impl Worker {
                 }
             }
         }
+    }
+}
+
+/// What the overlay shows for a quick action that ended in `outcome`.
+fn notice(
+    action: QuickAction,
+    outcome: &anyhow::Result<QuickOutcome>,
+    settings: &AppSettings,
+) -> Notice {
+    let colors = overlay::colors(settings);
+    match outcome {
+        Ok(result) => Notice {
+            icon: marker_for_game(&result.game),
+            failed: false,
+            headline: result.headline.clone(),
+            detail: result.advice.map(str::to_string),
+            colors,
+        },
+        Err(error) => Notice {
+            icon: Icon::Warning,
+            failed: true,
+            headline: format!("{} failed", action.label()),
+            detail: Some(format!("{error:#}")),
+            colors,
+        },
     }
 }
 
@@ -1237,6 +1288,53 @@ mod tests {
                 .unwrap_err();
             assert!(error.to_string().contains("no character loaded"), "{error}");
             assert!(memory.game().writes.is_empty());
+        }
+
+        #[test]
+        fn the_overlay_says_what_happened() {
+            let mut game = FakeGame::ds3(true);
+            game.unload_on_write = Some(FakeGame::ds3_player());
+            let (fixture, _memory, hub) = quitout_setup(game);
+            let settings = AppSettings {
+                theme: "ember".into(),
+                ..AppSettings::default()
+            };
+            let worker = Worker::new(hub.clone());
+            let shown = |action| notice(action, &worker.quick_on_target(action), &settings);
+
+            // Nothing to load yet: the failure and its reason.
+            let failed = shown(QuickAction::Quickload);
+            assert!(failed.failed);
+            assert_eq!(failed.icon, Icon::Warning);
+            assert_eq!(failed.headline, "Quickload failed");
+            assert!(failed.detail.is_some_and(|reason| !reason.is_empty()));
+
+            let saved = shown(QuickAction::Quicksave);
+            assert_eq!(saved.headline, "Quicksaved");
+            assert_eq!(saved.icon, Icon::Bonfire);
+            assert_eq!(saved.detail, None);
+            assert!(!saved.failed);
+            assert_eq!(saved.colors, overlay::colors(&settings));
+
+            // The quick slot by its label, once it has one.
+            let loaded = worker.quick_on_target(QuickAction::Quickload).unwrap();
+            assert_eq!(loaded.headline, "Quickloaded");
+            let (snapshot, _) = loaded.quickload_attempts.unwrap();
+            api::label_snapshot(&fixture.ctx(), &snapshot, Some("Vordt")).unwrap();
+            assert_eq!(shown(QuickAction::Quickload).headline, "Loaded \"Vordt\"");
+
+            assert_eq!(shown(QuickAction::Quitout).headline, "Quit out");
+
+            // No character is loaded now, as on a loading screen.
+            hub.settings.lock().unwrap().quickload_quits_out = true;
+            let loaded = shown(QuickAction::Quickload);
+            assert_eq!(loaded.headline, "Loaded \"Vordt\"");
+            assert!(
+                loaded
+                    .detail
+                    .is_some_and(|advice| advice.contains("loading screen"))
+            );
+            assert!(!loaded.failed);
         }
 
         #[test]

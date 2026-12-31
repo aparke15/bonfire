@@ -85,6 +85,19 @@ impl Icon {
     ];
 }
 
+/// Which marker glyph represents the quick slot for `game_slug`: one that
+/// suggests the game's rest point, or a flame for a game without its own.
+pub fn marker_for_game(game_slug: &str) -> Icon {
+    match game_slug {
+        "ds1r" | "ds2" | "ds2-sotfs" | "ds3" => Icon::Bonfire,
+        "elden-ring" | "nightreign" => Icon::Grace,
+        "sekiro" => Icon::Idol,
+        "lies-of-p" => Icon::Lantern,
+        "ac6" => Icon::Checkpoint,
+        _ => Icon::Flame,
+    }
+}
+
 /// Which theme token a glyph is painted in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -514,6 +527,25 @@ mod tests {
     use super::*;
     use crate::test_support;
     use eframe::egui;
+
+    #[test]
+    fn each_game_has_its_marker_and_others_get_a_flame() {
+        for (slug, marker) in [
+            ("ds1r", Icon::Bonfire),
+            ("ds2", Icon::Bonfire),
+            ("ds2-sotfs", Icon::Bonfire),
+            ("ds3", Icon::Bonfire),
+            ("elden-ring", Icon::Grace),
+            ("nightreign", Icon::Grace),
+            ("sekiro", Icon::Idol),
+            ("lies-of-p", Icon::Lantern),
+            ("ac6", Icon::Checkpoint),
+            ("my-own-game", Icon::Flame),
+            ("", Icon::Flame),
+        ] {
+            assert_eq!(marker_for_game(slug), marker, "{slug}");
+        }
+    }
 
     fn run(pixels_per_point: f32, add: impl FnMut(&mut Ui)) -> egui::FullOutput {
         let ctx = egui::Context::default();

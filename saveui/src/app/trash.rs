@@ -3,13 +3,13 @@
 
 use super::{
     FolderView, SaveUiApp,
-    checkpoint_card::marker_for_game,
     dialogs::Dialog,
     empty_state,
     format::snapshot_name,
     snapshot_menu::WAIT,
     snapshot_table::{Sort, TableEvent, TrashAction, TrashTable},
 };
+use crate::icons::marker_for_game;
 use crate::{
     icons::Icon,
     jobs::{Job, Organize},

@@ -2,12 +2,12 @@
 
 use super::{
     FolderView, KindFilter, SaveUiApp,
-    checkpoint_card::marker_for_game,
     dialogs::Dialog,
     empty_state,
     snapshot_menu::{MenuContext, WAIT},
     snapshot_table::{self, QuickSlotState, RowsInput, SnapshotTable, Sort, TableEvent},
 };
+use crate::icons::marker_for_game;
 use crate::{
     app_config::{self, AppSettings},
     file_manager,

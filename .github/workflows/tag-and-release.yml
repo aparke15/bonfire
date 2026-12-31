@@ -6,9 +6,14 @@ name: Tag and release
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: New version, such as 0.1.0-beta.7
+      bump:
+        description: Version bump (default picks one from the changelog)
         required: true
+        default: default
+        type: choice
+        options: [default, major, minor, patch, manual]
+      version:
+        description: New version, for manual only, such as 0.1.0-beta.7
         type: string
 
 permissions:
@@ -33,12 +38,28 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - name: Check the version
+      - name: Choose the version
         id: check
         env:
+          BUMP: ${{ inputs.bump }}
           INPUT: ${{ inputs.version }}
         run: |
           set -euo pipefail
+          if [[ "$BUMP" == manual ]]; then
+            if [[ -z "$INPUT" ]]; then
+              echo "::error::Enter a version to use manual."
+              exit 1
+            fi
+          elif [[ -n "$INPUT" ]]; then
+            echo "::error::A version was entered, but the bump is $BUMP. Choose manual, or clear the version."
+            exit 1
+          elif ! INPUT=$(python3 scripts/next-version.py "$BUMP" 2> reason.txt); then
+            echo "::error::$(cat reason.txt)"
+            exit 1
+          else
+            tee -a "$GITHUB_STEP_SUMMARY" < reason.txt
+          fi
+          rm -f reason.txt
           version=${INPUT#v}
           number='(0|[1-9][0-9]*)'
           if [[ ! "$version" =~ ^$number\.$number\.$number(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then

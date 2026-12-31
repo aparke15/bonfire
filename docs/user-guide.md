@@ -227,15 +227,19 @@ The defaults are **F5** for quicksave and **F9** for quickload. [Instant quitout
 
 Numpad keys work together with **Ctrl** or **Alt**, with Num Lock on: hold **Ctrl** and press the numpad's **5** to record `Ctrl+Numpad5`. On Linux, Bonfire can't tell the numpad's keys from the main row's, so it records `Ctrl+5`; click **Use numpad** next to it. The numpad's `*` can't be recorded there, nor its decimal key where that types a comma. The numpad's **Enter** always counts as the main **Enter**.
 
-Hotkeys act on the only supported game that's running. Use **Hotkey target** in the game header to choose where they go when none is running. When several games are running, the target must be one of them. The hotkey pill at the left of the status bar shows which game the keys will act on. Hover over it for registration details.
+The keys are hotkeys only while a supported game is running. With no game running Bonfire lets go of them: **F5** refreshes a browser page as usual, and Bonfire does nothing when it's pressed. On Windows the game's window must also be in front, so the keys go back to other programs as soon as you switch away from the game, and come back when you return to it. On Linux they are Bonfire's in every window for as long as a game runs.
 
-While the app runs it takes these keys for itself, so other programs won't see them. Pick keys your game and other software don't need.
+Bonfire checks which games are running every 2 seconds while its window is open and every 10 seconds from the tray, so the keys can take up to that long to start working after a game starts. After the last game exits on Linux, the keys can stay Bonfire's for as long; pressed then, they do nothing.
+
+Hotkeys act on the only supported game that's running. When several games are running, turn on **Hotkey target** in the game header for the one they should act on. The tray menu's **Quicksave** and **Quickload** also work with no game running, and act on the hotkey target then. The hotkey pill at the left of the status bar shows which game the keys will act on, or **waiting for a game** when none is running. Hover over it for registration details. Another program that already holds one of the keys only shows there once a game has been in front, because Bonfire doesn't ask for the keys before that.
+
+While a game runs (on Windows, while it's in front), other programs won't see these keys. Pick keys your game doesn't need.
 
 ### Linux and Wayland
 
 - **X11 desktops**: hotkeys work everywhere.
 - **Wayland desktops**: the app listens for its keys through XWayland. Proton games run under XWayland, so the keys work while the game has focus. That's the case that matters, and it was tested on sway.
-- On Wayland the app also offers the shortcuts to your desktop's shortcut service where one exists:
+- On Wayland the app also offers the shortcuts to your desktop's shortcut service where one exists. That service keeps the keys for the whole session and can't hand them back, so with no game running they stay taken from other programs there; Bonfire only does nothing when they're pressed.
   - **KDE and GNOME** may ask you to confirm the shortcuts the first time.
   - **Hyprland** ignores the suggested keys; bind them yourself in `hyprland.conf`:
     ```
@@ -249,7 +253,7 @@ While the app runs it takes these keys for itself, so other programs won't see t
 
 ### Windows
 
-Hotkeys work while any game has focus, including Dark Souls III and Sekiro, which block ordinary hotkeys: the app also watches the keyboard directly.
+Hotkeys work while a supported game has focus, including Dark Souls III and Sekiro, which block ordinary hotkeys: the app also watches the keyboard directly. With any other window in front, including Bonfire's own, the keys belong to that window.
 
 The exception is a game that runs as administrator, which it also does when Steam does. Windows hides its key presses from programs that aren't administrator. Bonfire shows a warning icon beside the game with a **hotkeys blocked** tooltip and records the warning in Activity. Either start Steam and the game normally, or right-click Bonfire and choose **Run as administrator**. A copy already running in the tray quits and the new one takes over.
 
@@ -257,7 +261,7 @@ If a key press arrives through more than one of these, it still counts once.
 
 ## The tray icon
 
-Closing the window keeps the app running in the tray, so hotkeys and auto-backup keep working. Left-click the icon to bring the window back; its menu also has **Quicksave**, **Quickload** and **Quit**.
+Closing the window keeps the app running in the tray, so hotkeys and auto-backup keep working. Left-click the icon to bring the window back; its menu also has **Quicksave**, **Quickload** and **Quit**. Unlike the hotkeys, the menu works with no game running.
 
 - **Windows** puts new tray icons in the hidden overflow area behind the **^** arrow. Drag the icon onto the taskbar to keep it visible, or turn it on under **Settings → Personalization → Taskbar → Other system tray icons**.
 - **Linux** needs a tray: KDE has one, waybar needs its `tray` module, and GNOME needs the AppIndicator extension. Without a tray, closing the window quits the app.
@@ -347,7 +351,7 @@ Add `--json` to any command for machine-readable output. The README has the full
 - **Quickload didn't take.** You were probably past the point where the game writes its save. Quit to the title screen, quickload, then continue.
 - **Quitout does nothing.** It acts only while a character is loaded, so not at the title screen or on a loading screen. Activity says why it didn't. On Linux, see [Instant quitout](#instant-quitout) for allowing access to the game's memory.
 - **"The game is running" when restoring.** Quit to the title screen and use quickload. Or tick that the game is at the title screen, or close the game first.
-- **Hotkeys do nothing.** Check the hotkey pill at the left of the status bar. If another program already uses the key, pick another in **Settings**. If the game shows **hotkeys blocked**, see [Windows](#windows). On Wayland, see [Linux and Wayland](#linux-and-wayland).
+- **Hotkeys do nothing.** They work only while a supported game is running and, on Windows, in front; a game that has just started can take up to 10 seconds to be noticed. Check the hotkey pill at the left of the status bar. If another program already uses the key, pick another in **Settings**. If the game shows **hotkeys blocked**, see [Windows](#windows). On Wayland, see [Linux and Wayland](#linux-and-wayland).
 - **A save from another Steam account.** The Restore dialog warns about it. The game may refuse to load a save that belongs to a different account.
 
 Problems and requests: open an issue on the project's GitHub page. Include `saveui.log` and what `savectl detect` and `savectl show-config` print, which you can trim of anything personal.

@@ -346,12 +346,11 @@ Linux support remains the most exercised path. Windows core support exists but h
 
 Every push to `main` and every pull request runs `.github/workflows/ci.yml`: rustfmt, then clippy with warnings denied and the test suite on Linux and Windows.
 
-To cut a release:
+To cut a pre-release, open **Actions > Tag and release > Run workflow** on GitHub, leave the branch on `main` and enter the new version, such as `0.1.0-beta.7`. `.github/workflows/tag-and-release.yml` sets that version in the root `Cargo.toml` (`[workspace.package] version`, shared by every crate) and `Cargo.lock`, moves the `[Unreleased]` notes in `CHANGELOG.md` under it, commits that to `main`, tags the commit, and publishes it as a pre-release. It doesn't run the tests, so check that CI passed on `main` first. If a build fails after the tag is pushed, use **Re-run failed jobs** on that run.
 
-1. Set the version in the root `Cargo.toml` (`[workspace.package] version`, shared by every crate) and move the `[Unreleased]` notes in `CHANGELOG.md` under that version.
-2. Commit, then tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
+To cut a full release, make those changes yourself, commit, then tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
 
-`.github/workflows/release.yml` then checks that the tag is `v` plus that version, builds `savectl` and `saveui` in release mode, and publishes a GitHub Release (tags with a `-`, like `v1.0.0-beta.1`, are marked as pre-releases) with:
+Either way, `.github/workflows/release.yml` checks that the tag is `v` plus that version, builds `savectl` and `saveui` in release mode, and publishes a GitHub Release (tags with a `-`, like `v1.0.0-beta.1`, are marked as pre-releases) with:
 
 - `bonfire-<tag>-x86_64-unknown-linux-gnu.tar.gz`: both programs, `install.sh` (per-user install with an app-menu entry and icon), the user guide, readme, changelog and licenses.
 - `bonfire-<tag>-x86_64-pc-windows-msvc.zip`: both programs (with the app icon embedded), the same documents.

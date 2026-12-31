@@ -1,14 +1,27 @@
 name: Release
 
+# Runs for a pushed tag, or for the tag that tag-and-release.yml just made.
+# In a called run `github.ref` is the caller's branch, so use `inputs.tag`.
+
 on:
   push:
     tags: ["v*"]
+  workflow_call:
+    inputs:
+      tag:
+        description: Existing tag to build and publish
+        required: true
+        type: string
+      prerelease:
+        description: Publish as a pre-release even if the tag has no "-"
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -24,10 +37,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          ref: ${{ inputs.tag }}
           persist-credentials: false
       - name: Compare
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
@@ -50,10 +64,11 @@ jobs:
             os: windows-latest
     runs-on: ${{ matrix.os }}
     env:
-      PACKAGE: bonfire-${{ github.ref_name }}-${{ matrix.target }}
+      PACKAGE: bonfire-${{ inputs.tag || github.ref_name }}-${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          ref: ${{ inputs.tag }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.95.0
         with:
@@ -134,10 +149,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          PRERELEASE: ${{ inputs.prerelease }}
         run: |
           set -euo pipefail
           flags=(--verify-tag --title "$TAG" --generate-notes)
           # Tags like v1.0.0-beta.1 are published as pre-releases.
-          if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+          if [[ "$TAG" == *-* || "$PRERELEASE" == true ]]; then flags+=(--prerelease); fi
           gh release create "$TAG" "${flags[@]}" dist/*

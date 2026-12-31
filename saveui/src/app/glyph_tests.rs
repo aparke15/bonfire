@@ -113,9 +113,11 @@ fn literal_characters(source: &str) -> Vec<Found> {
                 });
             }
             // A raw string, unless the `r` is part of an identifier.
-            'r' if !source[..source.char_indices().nth(i).map_or(0, |(at, _)| at)]
-                .trim_end_matches('b')
-                .ends_with(|c: char| c.is_alphanumeric() || c == '_')
+            'r' if !chars[..i]
+                .iter()
+                .rev()
+                .find(|c| **c != 'b')
+                .is_some_and(|c| c.is_alphanumeric() || *c == '_')
                 && chars[i + 1..].iter().find(|c| **c != '#') == Some(&'"') =>
             {
                 let hashes = chars[i + 1..].iter().take_while(|c| **c == '#').count();

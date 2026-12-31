@@ -144,6 +144,37 @@ mod tests {
         assert_eq!(asked, vec!["\u{4e00}"; characters.chars().count()]);
     }
 
+    /// Nothing else in the tests reaches DirectWrite or fontconfig: they
+    /// draw with the app's own fonts. This asks the system for real, since
+    /// a crash there would take the app down the first time such a name is
+    /// shown. Which fonts a machine has is its own business, so it only has
+    /// to answer, and says what it found. That goes straight to the standard
+    /// error, which a passing test's `eprintln!` doesn't reach.
+    #[test]
+    fn the_system_answers_when_asked_for_a_font() {
+        use std::io::Write;
+        let system = Arc::new(OnDemand::default());
+        let han_first = HanFontFirst(system.clone());
+        let mut found = String::from("system fonts found:\n");
+        // A Chinese character, kana, Hangul, an East Asian bracket, Thai and
+        // an emoji.
+        for character in "\u{9a0e}\u{306e}\u{d55c}\u{300c}\u{e01}\u{1f525}".chars() {
+            let cluster = character.to_string();
+            let request = FallbackRequest {
+                cluster: &cluster,
+                family: &FontFamily::Proportional,
+            };
+            let name = |font: Option<FontInsert>| font.map_or("nothing".into(), |font| font.name);
+            found += &format!(
+                "  U+{:04X}: {}; as written with Chinese characters: {}\n",
+                u32::from(character),
+                name(system.font_for(&request)),
+                name(han_first.font_for(&request)),
+            );
+        }
+        std::io::stderr().write_all(found.as_bytes()).unwrap();
+    }
+
     #[test]
     fn other_characters_are_left_to_the_system() {
         // Latin, Cyrillic, Thai, Arabic, an arrow, an emoji, and Chinese

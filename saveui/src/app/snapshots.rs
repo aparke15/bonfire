@@ -2,17 +2,17 @@
 
 use super::{
     FolderView, KindFilter, SaveUiApp,
-    checkpoint_card::marker_for_game,
     dialogs::Dialog,
     empty_state,
     snapshot_menu::{MenuContext, WAIT},
     snapshot_table::{self, QuickSlotState, RowsInput, SnapshotTable, Sort, TableEvent},
 };
+use crate::icons::marker_for_game;
 use crate::{
     app_config::{self, AppSettings},
     file_manager,
     hub::LogLevel,
-    icons::{self, Icon, Tone},
+    icons::{self, Icon, IconButton, Tone},
     jobs::{Job, Organize},
     theme,
 };
@@ -231,8 +231,7 @@ impl SaveUiApp {
             }
             if !self.text_filter.is_empty()
                 && ui
-                    .add(egui::Button::new("✕").frame(false))
-                    .on_hover_text("Clear filter (Esc)")
+                    .add(IconButton::new(Icon::Close, "Clear filter").tooltip("Clear filter (Esc)"))
                     .clicked()
             {
                 self.text_filter.clear();

@@ -34,6 +34,8 @@ mod dialogs;
 mod empty_state;
 mod format;
 mod game;
+#[cfg(test)]
+mod glyph_tests;
 mod keys;
 mod log;
 mod navigator;

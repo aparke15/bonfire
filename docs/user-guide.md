@@ -133,7 +133,7 @@ Every quickload first keeps the save it replaces as a *safety* snapshot, unless 
 
 Instant quitout sends the game straight to the title screen, without the quit menu and its wait. Bonfire sets the game's own quit request in its memory, which is what the quit menu does. It works in Dark Souls Remastered, Dark Souls II, Scholar of the First Sin, Dark Souls III, Sekiro and Elden Ring, but not in Armored Core VI, Nightreign or Lies of P.
 
-It has no key until you give it one: under **Settings → Practice & hotkeys**, record a key in the **Quitout** row, and **Clear** removes it again. While a character is loaded, the key quits out and you get the usual sound and notification. At the title screen or on a loading screen it does nothing and plays the error sound.
+It has no key until you give it one: under **Settings → Practice & hotkeys**, record a key in the **Quitout** row, and **Clear** removes it again. While a character is loaded, the key quits out and you get a notification and the quitout sound, one soft note sliding down. At the title screen or on a loading screen it does nothing and plays the failure sound.
 
 **Quickload quits out first**, in the same place, turns the practice loop into one key. In game, quickload quits to the title screen, waits until the game has finished writing its save, then loads your quick slot. Continue, and you're back at your checkpoint. At the title screen it loads at once, as before. When the quitout fails, nothing is loaded.
 
@@ -285,7 +285,18 @@ Under **Settings → Appearance**, **Show game art** (on by default) controls wh
 
 ## Notifications and sounds
 
-After every quicksave and quickload the app shows a notification and plays a short sound: the default beep when it worked, the error sound when it didn't. Windows holds notifications back while a fullscreen game runs (they wait in the notification center), so in-game the sound is what tells you it worked. Both can be turned off in **Settings**. On Linux the sound needs `canberra-gtk-play` (libcanberra), which most desktops have.
+After every quicksave, quickload and quitout the app shows a notification and plays a short, quiet sound. Windows holds notifications back while a fullscreen game runs (they wait in the notification center), so in-game the sound tells you what happened, and on Windows so does [the notice over the game](#the-notice-over-the-game). Each action has its own sound:
+
+| Sound | What you hear |
+| --- | --- |
+| Quicksave | Two bright notes going up |
+| Quickload | Three bright notes going down |
+| Quitout | One soft note sliding down |
+| Anything that failed | The same low note twice |
+
+The sounds are Bonfire's own, so they don't change with the Windows sound scheme or the desktop's sound theme. On Windows their volume follows Bonfire's entry in the volume mixer. Notifications and sounds can each be turned off under **Settings → Notifications**; **Play a sound** covers all four.
+
+On Linux the sounds are played by the first of `paplay`, `pw-play`, `canberra-gtk-play` and `aplay` that works. Most desktops have at least one. Without any of them there is no sound.
 
 ### The notice over the game
 
@@ -293,7 +304,7 @@ On Windows a small notice also shows over the game, in the top right corner of t
 
 The notice goes on the screen of the window in front, which is the game when you press a hotkey in it. It never takes the keyboard or the mouse from the game: clicks go through it, and it isn't in the taskbar or Alt+Tab. It works with Bonfire closed to the tray, and uses the colors of your theme.
 
-It can't show over a game in **exclusive fullscreen**, which draws over every other window. Set the game to borderless or windowed to see it. In exclusive fullscreen the sound still tells you whether it worked.
+It can't show over a game in **exclusive fullscreen**, which draws over every other window. Set the game to borderless or windowed to see it. In exclusive fullscreen the sound still tells you what happened.
 
 **Settings → Notifications → Show what happened over the game** turns it off (`overlay = false` under `[app]`). Linux doesn't have the notice yet, and the setting isn't shown there.
 

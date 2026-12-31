@@ -3,13 +3,13 @@
 
 use super::{
     FolderView, SaveUiApp,
-    checkpoint_card::marker_for_game,
     dialogs::Dialog,
     empty_state,
     format::snapshot_name,
     snapshot_menu::WAIT,
     snapshot_table::{Sort, TableEvent, TrashAction, TrashTable},
 };
+use crate::icons::marker_for_game;
 use crate::{
     icons::Icon,
     jobs::{Job, Organize},
@@ -76,8 +76,9 @@ impl SaveUiApp {
                 ui,
                 Icon::Trash,
                 "Trash is empty",
-                note.as_deref()
-                    .unwrap_or("Deleted snapshots are kept according to Settings → Trash."),
+                note.as_deref().unwrap_or(
+                    "Deleted snapshots are kept according to the Trash section of Settings.",
+                ),
                 |ui| {
                     ui.add_enabled(!self.modal_open(), egui::Button::new("All snapshots"))
                         .clicked()

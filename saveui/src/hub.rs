@@ -4,10 +4,9 @@
 //! of this keeps working while the window is closed.
 
 use crate::{
-    app::checkpoint_card::marker_for_game,
     app_config::{self, AppSettings},
     elevation,
-    icons::Icon,
+    icons::{Icon, marker_for_game},
     notify,
     overlay::{self, Notice},
 };
@@ -65,6 +64,16 @@ impl QuickAction {
             Self::Quicksave => "Quicksave",
             Self::Quickload => "Quickload",
             Self::Quitout => "Quitout",
+        }
+    }
+
+    /// The sound for how the action went.
+    fn sound(self, worked: bool) -> notify::Sound {
+        match (worked, self) {
+            (false, _) => notify::Sound::Failure,
+            (true, Self::Quicksave) => notify::Sound::Quicksave,
+            (true, Self::Quickload) => notify::Sound::Quickload,
+            (true, Self::Quitout) => notify::Sound::Quitout,
         }
     }
 }
@@ -538,7 +547,7 @@ impl Worker {
         let settings = self.settings();
         let notifications = settings.notifications;
         if settings.sounds {
-            notify::sound(outcome.is_ok());
+            notify::sound(action.sound(outcome.is_ok()));
         }
         if settings.overlay {
             overlay::show(notice(action, &outcome, &settings));
@@ -626,7 +635,7 @@ impl Worker {
                 })
             }
             QuickAction::Quitout => {
-                // Pressed with nothing to quit: say so with the error sound.
+                // Pressed with nothing to quit: say so with the failure sound.
                 if !api::quitout(&ctx, &game)?.quit_out {
                     anyhow::bail!(
                         "{name} has no character loaded (title screen or loading); nothing to quit"

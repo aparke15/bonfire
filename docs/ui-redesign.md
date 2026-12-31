@@ -34,7 +34,7 @@ Nothing the app can do today is dropped. The "Where everything went" table at th
 │   Trash    3 │                                                        │              │
 │ ⚙            │                                                        │              │
 ├──────────────┴───────────────────────────────────────────────────────┴──────────────┤
-│ ● F5 · F9 → Elden Ring   14:32:07 Quicksaved Elden Ring            ⚠ 1   Activity ▴ │
+│ ● F5 · F9 for Elden Ring 14:32:07 Quicksaved Elden Ring            ⚠ 1   Activity ▴ │
 └────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -62,7 +62,7 @@ At narrow widths (the minimum window is 760 × 480): the details panel floats as
 - Only problems get colour (`warn`, `bad`).
 - 8 px grid, `item_spacing = (8, 6)`, 26 px table rows.
 - Every icon button has a tooltip and an accessibility label. The marker is never the only signal: its tooltip, the details panel and the card all say it is the quick slot.
-- Icons are painted with `egui::Painter` in a new `saveui/src/icons.rs` (folder-plus, flame, gear, refresh, warning, more, the per-game markers), not emoji, which render differently on Linux and Windows.
+- Icons are painted with `egui::Painter` in a new `saveui/src/icons.rs` (folder-plus, flame, gear, refresh, warning, more, the per-game markers), not emoji, which render differently on Linux and Windows. The window's fonts are the two compiled into it (Ubuntu-Light, and Hack for monospace text), so a symbol typed into text that they lack, such as `✕`, `→`, `▾` or `⚠`, shows as an empty box. The `✕`, `▾`, `▴`, `⋯` and `⚠` in this document stand for painted glyphs, and text in the window uses words where this document has an arrow. A test (`saveui/src/app/glyph_tests.rs`) fails on a character the fonts can't draw.
 
 ## Checkpoint card
 

@@ -4,12 +4,12 @@
 
 use super::{
     FolderView, GameTab, SaveUiApp, View,
-    checkpoint_card::marker_for_game,
     format::{kind_title, when},
     snapshot_menu::{Item, MenuContext, MenuTarget, State, item_action, snapshot_menu, state},
     snapshot_table::{QUICK_SLOT_TOOLTIP, incomplete_reason, size_label},
     snapshots::SnapshotAction,
 };
+use crate::icons::marker_for_game;
 use crate::{
     icons::{self, Icon, IconButton, Tone},
     jobs::Job,

@@ -6,6 +6,7 @@ use crate::{
     app_config::{self, AppSettings},
     autostart, file_manager,
     hub::{HubCommand, LogLevel},
+    icons::{Icon, IconButton},
     jobs::Job,
     numpad, overlay, theme,
     theme_settings::{ThemeChange, ThemeSettings, Themes},
@@ -731,11 +732,10 @@ impl SaveUiApp {
         ui.horizontal(|ui| {
             ui.heading("Settings");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let close = ui.button("✕").on_hover_text("Close settings (Esc)");
-                close.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Close settings")
-                });
-                close_clicked = close.clicked();
+                let close = IconButton::new(Icon::Close, "Close settings")
+                    .tooltip("Close settings (Esc)")
+                    .frame(true);
+                close_clicked = ui.add(close).clicked();
             });
         });
         close_clicked

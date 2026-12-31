@@ -4,6 +4,9 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Changed
+- Quicksave, quickload and quitout each play their own sound, and a failure a fourth, so in a fullscreen game you can hear which one happened: two notes up for a quicksave, three down for a quickload, one sliding down for a quitout, and the same low note twice when something failed. They used to share the system's default beep. The sounds are Bonfire's own and no longer depend on the Windows sound scheme or the Linux sound theme. On Linux they play through `paplay`, `pw-play`, `canberra-gtk-play` or `aplay`, whichever is there.
+
 ## [0.1.0-beta.6] - 2026-12-28
 
 Fixes for saves, character copies, hotkeys, auto-backup, settings and the Linux tray, plus hotkeys on the numpad.

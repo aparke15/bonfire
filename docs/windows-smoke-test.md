@@ -106,7 +106,9 @@ Expected:
 - Backup creates a new snapshot.
 - Plan restore shows destination, file count, warnings, and blocking conditions.
 - Restore is disabled until the restore confirmation checkbox is checked and the plan has no blocking warnings.
-- With a quitout key set under **Settings → Practice & hotkeys**, pressing it in game goes to the title screen, with a sound and an Activity line. At the title screen it plays the error sound. With **Quickload quits out first** on, the quickload key in game quits out and then loads. Pressing it within a second of the quitout key still puts you at the quicksave after Continue. At the title screen it loads and mentions loading screens.
+- With a quitout key set under **Settings → Practice & hotkeys**, pressing it in game goes to the title screen, with a sound and an Activity line. At the title screen it plays the failure sound. With **Quickload quits out first** on, the quickload key in game quits out and then loads. Pressing it within a second of the quitout key still puts you at the quicksave after Continue. At the title screen it loads and mentions loading screens.
+- With **Play a sound** on, quicksave plays two notes going up, quickload three notes going down, quitout one note sliding down, and a failure (quickload with no quicksave, or quitout at the title screen) the same low note twice. They are quiet next to the game but audible, and sound the same after changing the scheme under Windows **Sound → Sounds** to **No Sounds**. Quicksave followed at once by quickload plays both sounds in full, one after the other. With **Play a sound** off there is none.
+- `cargo run -p saveui --example sounds` plays the four a second apart, without a game.
 
 ## Useful Overrides
 

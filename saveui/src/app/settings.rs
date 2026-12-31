@@ -1026,8 +1026,9 @@ impl SaveUiApp {
         if overlay::SUPPORTED {
             ui.checkbox(&mut form.app.overlay, "Show what happened over the game")
                 .on_hover_text(
-                    "A small notice in the top right corner of the screen for a moment. \
-                     It can't show over a game in exclusive fullscreen.",
+                    "A band across the screen after a quicksave or quickload, and a small \
+                     notice in the top right corner for the rest. They can't show over a \
+                     game in exclusive fullscreen.",
                 );
         }
     }

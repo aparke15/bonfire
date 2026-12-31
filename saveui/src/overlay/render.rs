@@ -5,7 +5,7 @@
 //! filled in here, in software: the overlay's window has no graphics context,
 //! and a notice is a few thousand pixels.
 
-use super::Notice;
+use super::{Banner, Notice};
 use crate::{icons, theme::Tokens};
 use eframe::egui::{
     self, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, TextureId, Vec2,
@@ -54,6 +54,8 @@ impl Image {
 pub struct Renderer {
     ctx: egui::Context,
     textures: HashMap<TextureId, Texture>,
+    /// The banners' pictures, read when first shown.
+    banners: HashMap<Banner, image::RgbaImage>,
 }
 
 impl Default for Renderer {
@@ -67,6 +69,51 @@ impl Renderer {
         Self {
             ctx: egui::Context::default(),
             textures: HashMap::new(),
+            banners: HashMap::new(),
+        }
+    }
+
+    /// `banner` as a band `width` pixels wide and up to `height` high: the
+    /// picture scaled to that height (or less, to fit the width) in the
+    /// middle, and its outermost columns repeated to both edges, so the
+    /// band runs the whole way across.
+    pub fn banner(&mut self, banner: Banner, width: usize, height: usize) -> Image {
+        let picture = self.banners.entry(banner).or_insert_with(|| {
+            let png: &[u8] = match banner {
+                Banner::Saved => include_bytes!("../../assets/overlay/you-saved.png"),
+                Banner::Loaded => include_bytes!("../../assets/overlay/you-loaded.png"),
+            };
+            image::load_from_memory_with_format(png, image::ImageFormat::Png)
+                .expect("the banners are valid PNGs")
+                .into_rgba8()
+        });
+        let (full_width, full_height) = (picture.width() as f32, picture.height() as f32);
+        let scale = (height as f32 / full_height).min(width as f32 / full_width);
+        let scaled_width = ((full_width * scale).round() as usize).clamp(1, width.max(1));
+        let height = ((full_height * scale).round() as usize).max(1);
+        let scaled = image::imageops::resize(
+            picture,
+            scaled_width as u32,
+            height as u32,
+            image::imageops::FilterType::Triangle,
+        );
+        let left = (width.max(scaled_width) - scaled_width) / 2;
+        let width = width.max(scaled_width);
+        let mut bgra = Vec::with_capacity(width * height * 4);
+        for y in 0..height {
+            for x in 0..width {
+                let column = x.saturating_sub(left).min(scaled_width - 1);
+                let [red, green, blue, alpha] = scaled.get_pixel(column as u32, y as u32).0;
+                // The window takes colors already multiplied by the alpha.
+                let multiplied =
+                    |color: u8| ((u16::from(color) * u16::from(alpha) + 127) / 255) as u8;
+                bgra.extend([multiplied(blue), multiplied(green), multiplied(red), alpha]);
+            }
+        }
+        Image {
+            width,
+            height,
+            bgra,
         }
     }
 
@@ -397,6 +444,7 @@ mod tests {
 
     fn notice(headline: &str, detail: Option<&str>, failed: bool) -> Notice {
         Notice {
+            banner: None,
             icon: if failed { Icon::Warning } else { Icon::Bonfire },
             failed,
             headline: headline.into(),
@@ -491,6 +539,45 @@ mod tests {
         assert!(large.width.abs_diff(small.width * 2) <= 2);
         // Rendering again changes nothing: the fonts are kept, not redone.
         assert_eq!(renderer.render(&notice, 1.0), small);
+    }
+
+    #[test]
+    fn a_banner_is_a_band_across_the_whole_width_with_the_picture_in_the_middle() {
+        let mut renderer = Renderer::new();
+        for banner in [Banner::Saved, Banner::Loaded] {
+            let image = renderer.banner(banner, 1920, 173);
+            assert_eq!((image.width, image.height), (1920, 173));
+            assert_eq!(image.bgra.len(), 1920 * 173 * 4);
+            // See-through at the top and bottom, where the band fades out.
+            for y in [0, 172] {
+                assert!(image.pixel(960, y)[3] < 8, "{banner:?} row {y}");
+            }
+            // A dark, part see-through band from edge to edge in between.
+            for x in [0, 300, 1919] {
+                let [blue, green, red, alpha] = image.pixel(x, 86);
+                assert!((150..250).contains(&alpha), "{banner:?} {x}: {alpha}");
+                assert!(blue < 8 && green < 8 && red < 8, "{banner:?} {x}");
+            }
+            // Red lettering in the middle and none at the sides.
+            let red = |x: usize| {
+                (0..173)
+                    .filter(|&y| {
+                        let [blue, _, red, alpha] = image.pixel(x, y);
+                        alpha > 230 && red > 110 && blue < 60
+                    })
+                    .count()
+            };
+            assert!((700..1220).map(red).sum::<usize>() > 1000, "{banner:?}");
+            assert_eq!((0..400).chain(1520..1920).map(red).sum::<usize>(), 0);
+            // No color is brighter than its alpha allows.
+            for pixel in image.bgra.chunks_exact(4) {
+                assert!(pixel[..3].iter().all(|&color| color <= pixel[3]));
+            }
+        }
+        // A screen narrower than the picture's shape: it shrinks to fit.
+        let narrow = renderer.banner(Banner::Loaded, 400, 173);
+        assert_eq!(narrow.width, 400);
+        assert!(narrow.height < 110, "{}", narrow.height);
     }
 
     #[test]

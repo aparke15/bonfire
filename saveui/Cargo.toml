@@ -11,6 +11,10 @@ camino = "1.2.2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 directories = "6.0.0"
 eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
+# The same version as eframe's. This is what eframe's `system_fonts` feature
+# adds; depending on it directly lets the window and the overlay share one.
+# On Linux it loads libfontconfig at run time, so the build still links none.
+egui_system_font_provider = "0.37"
 global-hotkey = "0.10"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 notify-rust = "4.19"

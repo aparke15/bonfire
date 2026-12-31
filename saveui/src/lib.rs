@@ -16,6 +16,7 @@ mod color_scheme;
 mod elevation;
 mod file_manager;
 pub mod focus;
+mod fonts;
 pub mod game_art;
 pub mod hotkeys;
 pub mod hub;
@@ -268,6 +269,8 @@ fn open_window(
             .with_visible(visible),
         #[cfg(windows)]
         event_loop_builder: Some(Box::new(numpad::watch)),
+        // The window gets the app's own, shared with the overlay (`fonts`).
+        system_font_fallback: false,
         ..Default::default()
     };
     let deps = app::AppDeps {

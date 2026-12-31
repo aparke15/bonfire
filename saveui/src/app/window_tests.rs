@@ -54,7 +54,8 @@ impl Window {
         (window, ids)
     }
 
-    /// The window's egui context, with the fonts it draws text in.
+    /// The window's egui context, with the fonts compiled into the app and
+    /// none of the system's.
     pub(super) fn ctx(&self) -> &egui::Context {
         &self.ctx
     }

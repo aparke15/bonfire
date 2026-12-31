@@ -91,7 +91,7 @@ fn run(inbox: &Receiver<Notice>) {
     // SAFETY: plain Win32 call with a valid constant. It makes this thread
     // see real pixels on every monitor, whatever the rest of the process is.
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    let mut renderer = Renderer::new();
+    let mut renderer = Renderer::with_system_fonts();
     let mut showing: Option<Showing> = None;
     loop {
         let wait = showing.as_ref().map(Showing::next_step);

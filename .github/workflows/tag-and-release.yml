@@ -1,0 +1,103 @@
+name: Tag and release
+
+# Run from the Actions tab, on main. Runs the tests, builds the new version,
+# and only then pushes its commit and tag to main and publishes a pre-release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: New version, such as 0.1.0-beta.7
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tag-and-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: set version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - name: Require main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run this workflow on main, not $GITHUB_REF_NAME."
+          exit 1
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the version
+        id: check
+        env:
+          INPUT: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version=${INPUT#v}
+          number='(0|[1-9][0-9]*)'
+          if [[ ! "$version" =~ ^$number\.$number\.$number(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::'$INPUT' isn't a version like 0.1.0 or 0.1.0-beta.7."
+            exit 1
+          fi
+          if [[ -n "$(git ls-remote origin "refs/tags/v$version")" ]]; then
+            echo "::error::Tag v$version already exists."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - name: Set the version
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          sed -i '/^\[workspace.package\]/,/^\[/s/^version = ".*"/version = "'"$VERSION"'"/' Cargo.toml
+          # Updates only the workspace's own crates in Cargo.lock.
+          cargo update --workspace
+          # Left alone if the notes were already moved under this version.
+          if ! grep -qF "## [$VERSION]" CHANGELOG.md; then
+            sed -i "s/^## \[Unreleased\]\$/&\n\n## [$VERSION] - $(date -u +%F)/" CHANGELOG.md
+            grep -qF "## [$VERSION]" CHANGELOG.md || {
+              echo "::error::CHANGELOG.md has no [Unreleased] heading."
+              exit 1
+            }
+          fi
+          git diff
+      - name: Commit and tag
+        env:
+          TAG: ${{ steps.check.outputs.tag }}
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Nothing to commit if a pull request already set the version.
+          git diff --quiet || git commit -am "Release $VERSION"
+          git tag -a "$TAG" -m "Bonfire $VERSION"
+          # Pushed by release.yml once the builds pass.
+          git bundle create release.bundle "$TAG" "^$GITHUB_SHA"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-commit
+          path: release.bundle
+          if-no-files-found: error
+
+  # Tests the commit this was run on; the release only changes its version.
+  tests:
+    needs: prepare
+    uses: ./.github/workflows/tests.yml
+
+  release:
+    needs: [prepare, tests]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      prerelease: true

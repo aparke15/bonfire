@@ -6,6 +6,7 @@
 use crate::{
     app_config::{self, AppSettings},
     elevation,
+    focus::Gate,
     icons::{Icon, marker_for_game},
     notify,
     overlay::{self, Notice},
@@ -82,7 +83,11 @@ impl QuickAction {
 pub enum HubCommand {
     /// From a hotkey or the tray: acts on the target game. `at` is when the
     /// key was pressed; see [`HubCommand::quick`].
-    Quick { action: QuickAction, at: Instant },
+    Quick {
+        action: QuickAction,
+        at: Instant,
+        source: QuickSource,
+    },
     /// From the window: acts on a specific game.
     QuickFor { action: QuickAction, game: String },
     /// Settings changed on disk: rebuild the [`Context`], re-read options
@@ -92,12 +97,31 @@ pub enum HubCommand {
     Shutdown,
 }
 
+/// Where a [`HubCommand::Quick`] comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickSource {
+    /// A hotkey: does nothing unless a supported game is running.
+    Hotkey,
+    /// The tray menu: with no game running, acts on the hotkey target.
+    Tray,
+}
+
 impl HubCommand {
-    /// A hotkey or tray action happening now.
+    /// A tray action happening now.
     pub fn quick(action: QuickAction) -> Self {
         Self::Quick {
             action,
             at: Instant::now(),
+            source: QuickSource::Tray,
+        }
+    }
+
+    /// A hotkey pressed now.
+    pub fn hotkey(action: QuickAction) -> Self {
+        Self::Quick {
+            action,
+            at: Instant::now(),
+            source: QuickSource::Hotkey,
         }
     }
 }
@@ -224,6 +248,8 @@ pub struct Hub {
     /// Whether the window is closed to the tray (see [`Hub::set_window_shown`]).
     window_hidden: Arc<AtomicBool>,
     config_path: Arc<Option<Utf8PathBuf>>,
+    /// The running games' processes, for the hotkeys (see [`crate::focus`]).
+    pub gate: Arc<Gate>,
 }
 
 impl Hub {
@@ -275,6 +301,7 @@ impl Hub {
             context: Arc::new(Mutex::new(context)),
             window_hidden: Arc::default(),
             config_path: Arc::new(config_path),
+            gate: Arc::default(),
         };
         (hub, inbox)
     }
@@ -325,9 +352,13 @@ impl Hub {
         self.state.lock().unwrap().running.contains(game)
     }
 
-    /// The slug and blocked state of the target from the last running-game poll.
+    /// The slug and blocked state of the target from the last running-game
+    /// poll. None while no game runs: the hotkeys are off then.
     pub fn hotkey_target_slug(&self, active: Option<&str>) -> Option<(String, bool)> {
         let state = self.state.lock().unwrap();
+        if state.running.is_empty() {
+            return None;
+        }
         let slug = choose_target(&state.running, active).ok()?;
         let blocked = state.keys_hidden.contains(&slug);
         Some((slug, blocked))
@@ -503,7 +534,7 @@ impl Worker {
 
     fn handle(&mut self, command: HubCommand) {
         match command {
-            HubCommand::Quick { action, at } => {
+            HubCommand::Quick { action, at, source } => {
                 // Compares when the keys were pressed, not when the commands
                 // are handled: a duplicate waits here while the first one is
                 // carried out, often for longer than the window.
@@ -513,9 +544,21 @@ impl Worker {
                     return;
                 }
                 self.last_quick = Some((action, at));
-                self.quick(action, None);
+                // The keys are let go at the next poll after the last game
+                // exits. Until then they still arrive here, and must not
+                // fall back to the hotkey target as the tray does.
+                // The processes are read once, for this and for the target.
+                let running = self.running_games();
+                let none_running = !running.as_ref().is_ok_and(|games| !games.is_empty());
+                if source == QuickSource::Hotkey && none_running {
+                    self.last_running_check = None;
+                    return;
+                }
+                let active = self.settings().active_game;
+                let target = running.and_then(|games| choose_target(&games, active.as_deref()));
+                self.quick(action, target);
             }
-            HubCommand::QuickFor { action, game } => self.quick(action, Some(game)),
+            HubCommand::QuickFor { action, game } => self.quick(action, Ok(game)),
             HubCommand::ReloadSettings => self.reload(),
             HubCommand::Shutdown => {}
         }
@@ -525,7 +568,8 @@ impl Worker {
         self.hub.settings.lock().unwrap().clone()
     }
 
-    fn quick(&mut self, action: QuickAction, game: Option<String>) {
+    /// `game` is the game to act on, or why none could be chosen.
+    fn quick(&mut self, action: QuickAction, game: anyhow::Result<String>) {
         self.hub.update(|state| state.busy = true);
         let outcome = self.run_quick(action, game);
         self.hub.update(|state| {
@@ -569,13 +613,14 @@ impl Worker {
         }
     }
 
-    fn run_quick(&self, action: QuickAction, game: Option<String>) -> anyhow::Result<QuickOutcome> {
+    fn run_quick(
+        &self,
+        action: QuickAction,
+        game: anyhow::Result<String>,
+    ) -> anyhow::Result<QuickOutcome> {
         let ctx = self.hub.context().map_err(anyhow::Error::msg)?;
         let settings = self.settings();
-        let game = match game {
-            Some(game) => game,
-            None => target_game(&ctx, &settings)?,
-        };
+        let game = game?;
         let name = ctx.game(&game)?.manifest.name.clone();
         // The core applies the configured Steam account.
         let request = QuickRequest::new(game.clone());
@@ -652,6 +697,29 @@ impl Worker {
         }
     }
 
+    /// The supported games running right now, from a fresh look at the
+    /// processes.
+    fn running_games(&self) -> anyhow::Result<BTreeSet<String>> {
+        let ctx = self.hub.context().map_err(anyhow::Error::msg)?;
+        let activity = api::check_game_activity(&ctx, None)?;
+        let running = activity.games.into_iter();
+        Ok(running
+            .filter(|game| !game.running_processes.is_empty())
+            .map(|game| game.game_slug)
+            .collect())
+    }
+
+    /// As the tray does it: on the running game, else the active one.
+    #[cfg(test)]
+    fn quick_on_target(&self, action: QuickAction) -> anyhow::Result<QuickOutcome> {
+        let active = self.settings().active_game;
+        let target = self.running_games();
+        self.run_quick(
+            action,
+            target.and_then(|games| choose_target(&games, active.as_deref())),
+        )
+    }
+
     fn check_running(&mut self) {
         let poll = if self.hub.window_hidden.load(Ordering::Relaxed) {
             HIDDEN_RUNNING_POLL
@@ -666,12 +734,15 @@ impl Worker {
         }
         self.last_running_check = Some(Instant::now());
         let Ok(ctx) = self.hub.context() else {
+            // Nothing the hotkeys do would work.
+            self.hub.gate.set_games(BTreeSet::new());
             return;
         };
         let Ok(activity) = api::check_game_activity(&ctx, None) else {
             return;
         };
         let mut running = BTreeSet::new();
+        let mut pids = BTreeSet::new();
         let mut keys_hidden = BTreeSet::new();
         let mut newly_hidden = Vec::new();
         let before = self.hub.state.lock().unwrap().keys_hidden.clone();
@@ -686,8 +757,10 @@ impl Worker {
                 }
                 keys_hidden.insert(game.game_slug.clone());
             }
+            pids.extend(game.running_processes.iter().map(|process| process.pid));
             running.insert(game.game_slug);
         }
+        self.hub.gate.set_games(pids);
         let state = self.hub.state.lock().unwrap();
         let changed = state.running != running || state.keys_hidden != keys_hidden;
         drop(state);
@@ -860,19 +933,6 @@ impl Worker {
     }
 }
 
-/// The game hotkeys act on: the one supported game that is running, else
-/// the active game from settings.
-pub fn target_game(ctx: &Context, settings: &AppSettings) -> anyhow::Result<String> {
-    let activity = api::check_game_activity(ctx, None)?;
-    let running = activity
-        .games
-        .iter()
-        .filter(|game| !game.running_processes.is_empty())
-        .map(|game| game.game_slug.clone())
-        .collect::<BTreeSet<_>>();
-    choose_target(&running, settings.active_game.as_deref())
-}
-
 /// What the overlay shows for a quick action that ended in `outcome`.
 fn notice(
     action: QuickAction,
@@ -898,6 +958,8 @@ fn notice(
     }
 }
 
+/// The game a hotkey or the tray acts on: the one supported game that is
+/// running, else the active game from settings.
 fn choose_target(running: &BTreeSet<String>, active: Option<&str>) -> anyhow::Result<String> {
     if running.len() == 1 {
         return Ok(running.first().unwrap().clone());
@@ -1053,14 +1115,10 @@ mod tests {
         }
 
         #[test]
-        fn pill_uses_the_active_game_when_none_are_running() {
+        fn pill_has_no_target_when_none_are_running() {
             let Setup { hub, .. } = setup();
             assert_eq!(hub.hotkey_target(None), None);
-            assert_eq!(
-                hub.hotkey_target(Some("ds3")),
-                Some(("Dark Souls III".into(), false))
-            );
-            assert_eq!(hub.hotkey_target(Some("removed")), None);
+            assert_eq!(hub.hotkey_target(Some("ds3")), None);
         }
 
         #[test]
@@ -1103,7 +1161,7 @@ mod tests {
             setup.hub.settings.lock().unwrap().active_game = Some("elden-ring".into());
 
             let outcome = Worker::new(setup.hub.clone())
-                .run_quick(QuickAction::Quicksave, None)
+                .quick_on_target(QuickAction::Quicksave)
                 .unwrap();
 
             assert_eq!(outcome.game, "ds3");
@@ -1118,14 +1176,67 @@ mod tests {
         }
 
         #[test]
+        fn a_hotkey_does_nothing_with_no_game_running_and_the_tray_still_acts() {
+            let setup = setup();
+            {
+                let mut settings = setup.hub.settings.lock().unwrap();
+                settings.active_game = Some("ds3".into());
+                settings.notifications = false;
+                settings.sounds = false;
+            }
+            let mut worker = Worker::new(setup.hub.clone());
+            let later = |presses: u32| Instant::now() + DUPLICATE_WINDOW * 2 * presses;
+
+            // The poll hasn't noticed yet that the game exited, so the key
+            // is still the app's.
+            worker.last_running_check = Some(Instant::now());
+            worker.handle(HubCommand::hotkey(QuickAction::Quicksave));
+            assert_eq!(quicksaves(&setup), 0);
+            assert!(setup.hub.state.lock().unwrap().log.entries.is_empty());
+            assert!(worker.last_running_check.is_none(), "poll again at once");
+
+            worker.handle(HubCommand::Quick {
+                action: QuickAction::Quicksave,
+                at: later(1),
+                source: QuickSource::Tray,
+            });
+            assert_eq!(quicksaves(&setup), 1);
+
+            setup.processes.set_running(DS3_EXE);
+            worker.handle(HubCommand::Quick {
+                action: QuickAction::Quicksave,
+                at: later(2),
+                source: QuickSource::Hotkey,
+            });
+            assert_eq!(quicksaves(&setup), 2);
+        }
+
+        #[test]
+        fn the_poll_tells_the_hotkeys_which_processes_are_games() {
+            let setup = setup();
+            let mut worker = Worker::new(setup.hub.clone());
+            let check = |worker: &mut Worker| {
+                worker.last_running_check = None;
+                worker.check_running();
+                setup.hub.gate.games().len()
+            };
+
+            assert_eq!(check(&mut worker), 0);
+            setup.processes.set_running(DS3_EXE);
+            assert_eq!(check(&mut worker), 1);
+            setup.processes.set(Vec::new());
+            assert_eq!(check(&mut worker), 0);
+        }
+
+        #[test]
         fn run_quick_falls_back_to_the_active_game() {
             let setup = setup();
             let worker = Worker::new(setup.hub.clone());
-            let error = worker.run_quick(QuickAction::Quicksave, None).unwrap_err();
+            let error = worker.quick_on_target(QuickAction::Quicksave).unwrap_err();
             assert!(error.to_string().contains("no active game"), "{error}");
 
             setup.hub.settings.lock().unwrap().active_game = Some("ds3".into());
-            let outcome = worker.run_quick(QuickAction::Quicksave, None).unwrap();
+            let outcome = worker.quick_on_target(QuickAction::Quicksave).unwrap();
             assert_eq!(outcome.game, "ds3");
             assert!(
                 outcome.message.contains("quicksaved (ds3/"),
@@ -1161,7 +1272,7 @@ mod tests {
         fn quitout_reports_what_it_did() {
             let (_fixture, memory, hub) = quitout_setup(FakeGame::ds3(true));
             let outcome = Worker::new(hub)
-                .run_quick(QuickAction::Quitout, None)
+                .quick_on_target(QuickAction::Quitout)
                 .unwrap();
             assert_eq!(
                 outcome.message,
@@ -1173,7 +1284,7 @@ mod tests {
             // error sound.
             let (_fixture, memory, hub) = quitout_setup(FakeGame::ds3(false));
             let error = Worker::new(hub)
-                .run_quick(QuickAction::Quitout, None)
+                .quick_on_target(QuickAction::Quitout)
                 .unwrap_err();
             assert!(error.to_string().contains("no character loaded"), "{error}");
             assert!(memory.game().writes.is_empty());
@@ -1189,7 +1300,7 @@ mod tests {
                 ..AppSettings::default()
             };
             let worker = Worker::new(hub.clone());
-            let shown = |action| notice(action, &worker.run_quick(action, None), &settings);
+            let shown = |action| notice(action, &worker.quick_on_target(action), &settings);
 
             // Nothing to load yet: the failure and its reason.
             let failed = shown(QuickAction::Quickload);
@@ -1206,7 +1317,7 @@ mod tests {
             assert_eq!(saved.colors, overlay::colors(&settings));
 
             // The quick slot by its label, once it has one.
-            let loaded = worker.run_quick(QuickAction::Quickload, None).unwrap();
+            let loaded = worker.quick_on_target(QuickAction::Quickload).unwrap();
             assert_eq!(loaded.headline, "Quickloaded");
             let (snapshot, _) = loaded.quickload_attempts.unwrap();
             api::label_snapshot(&fixture.ctx(), &snapshot, Some("Vordt")).unwrap();
@@ -1235,7 +1346,7 @@ mod tests {
             let worker = Worker::new(hub.clone());
 
             // Off by default.
-            let outcome = worker.run_quick(QuickAction::Quickload, None).unwrap();
+            let outcome = worker.quick_on_target(QuickAction::Quickload).unwrap();
             assert!(
                 outcome.message.starts_with("Dark Souls III: loaded"),
                 "{}",
@@ -1244,7 +1355,7 @@ mod tests {
             assert!(memory.game().writes.is_empty());
 
             hub.settings.lock().unwrap().quickload_quits_out = true;
-            let outcome = worker.run_quick(QuickAction::Quickload, None).unwrap();
+            let outcome = worker.quick_on_target(QuickAction::Quickload).unwrap();
             assert!(
                 outcome
                     .message
@@ -1256,7 +1367,7 @@ mod tests {
             assert_eq!(memory.game().writes.len(), 1);
 
             // Now no character is loaded, as on a loading screen.
-            let outcome = worker.run_quick(QuickAction::Quickload, None).unwrap();
+            let outcome = worker.quick_on_target(QuickAction::Quickload).unwrap();
             assert!(
                 outcome.message.ends_with(
                     "now. If the game was on a loading screen, quit out and quickload again"
@@ -1286,12 +1397,13 @@ mod tests {
                 })
             };
             let (hub, inbox) = Hub::new(AppSettings::default(), loader);
-            hub.send(HubCommand::quick(QuickAction::Quicksave));
-            hub.send(HubCommand::quick(QuickAction::Quicksave));
+            hub.send(HubCommand::hotkey(QuickAction::Quicksave));
+            hub.send(HubCommand::hotkey(QuickAction::Quicksave));
             // A real second press, later.
             hub.send(HubCommand::Quick {
                 action: QuickAction::Quicksave,
                 at: Instant::now() + DUPLICATE_WINDOW * 2,
+                source: QuickSource::Hotkey,
             });
             hub.send(HubCommand::Shutdown);
             Worker::new(hub).run(inbox);
@@ -1536,6 +1648,7 @@ mod tests {
             worker.handle(HubCommand::Quick {
                 action: QuickAction::Quicksave,
                 at: Instant::now() + DUPLICATE_WINDOW * 2,
+                source: QuickSource::Hotkey,
             });
             let first = setup
                 .hub

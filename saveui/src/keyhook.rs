@@ -6,15 +6,21 @@
 //! before that, so the keys work in those games too. The hook never swallows
 //! keys; when both sources fire, the hub drops the duplicate.
 //!
+//! It sees the keys in every program, so it asks [`Gate`] at each press
+//! whether a game is in front, and does nothing otherwise.
+//!
 //! The hook procedure has no user data, so the bindings live in a static.
 //! It runs on its own thread with a message loop, and must return quickly:
 //! it only sends a command to the hub.
 
-use crate::hub::{HubCommand, QuickAction};
+use crate::{
+    focus::Gate,
+    hub::{HubCommand, QuickAction},
+};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use std::{
     collections::HashSet,
-    sync::{Mutex, Once, mpsc::Sender},
+    sync::{Arc, Mutex, Once, mpsc::Sender},
 };
 use windows_sys::Win32::{
     Foundation::{LPARAM, LRESULT, WPARAM},
@@ -38,6 +44,7 @@ struct Binding {
 
 struct State {
     hub: Sender<HubCommand>,
+    gate: Arc<Gate>,
     bindings: Vec<Binding>,
     /// Keys currently held, so auto-repeat doesn't fire again.
     held: HashSet<u32>,
@@ -49,7 +56,11 @@ static START: Once = Once::new();
 /// Replaces the bound keys, starting the hook on first use. Returns the keys
 /// the hook can't watch (it covers the common keys; those still work through
 /// `RegisterHotKey`).
-pub fn set_bindings(hub: Sender<HubCommand>, hotkeys: &[(HotKey, QuickAction)]) -> Vec<String> {
+pub fn set_bindings(
+    hub: Sender<HubCommand>,
+    gate: Arc<Gate>,
+    hotkeys: &[(HotKey, QuickAction)],
+) -> Vec<String> {
     let mut unsupported = Vec::new();
     let bindings = hotkeys
         .iter()
@@ -68,6 +79,7 @@ pub fn set_bindings(hub: Sender<HubCommand>, hotkeys: &[(HotKey, QuickAction)]) 
     let empty = bindings.is_empty();
     *STATE.lock().unwrap() = Some(State {
         hub,
+        gate,
         bindings,
         held: HashSet::new(),
     });
@@ -129,8 +141,9 @@ fn key_down(vk: u32) {
         .bindings
         .iter()
         .find(|binding| u32::from(binding.vk) == vk && binding.mods == current_mods())
+        && state.gate.pressed()
     {
-        let _ = state.hub.send(HubCommand::quick(binding.action));
+        let _ = state.hub.send(HubCommand::hotkey(binding.action));
     }
 }
 

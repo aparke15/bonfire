@@ -139,7 +139,7 @@ impl SaveUiApp {
                 ui,
                 "Hotkey target",
                 target,
-                "Use this game for hotkeys when none is running, or when this game is one of several running.",
+                "Hotkeys act on this game when it is one of several running. The tray menu acts on it when no game is running.",
             ) {
                 self.update_app_settings(|app| app.active_game = (!target).then(|| game.slug.clone()));
             }

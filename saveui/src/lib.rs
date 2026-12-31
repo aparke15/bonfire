@@ -15,6 +15,7 @@ pub mod autostart;
 mod color_scheme;
 mod elevation;
 mod file_manager;
+pub mod focus;
 pub mod game_art;
 pub mod hotkeys;
 pub mod hub;
@@ -175,7 +176,10 @@ pub fn run_in(
     #[cfg(target_os = "linux")]
     let _tray = tray::spawn(window_sender.clone(), hub.sender(), shared.clone());
 
-    let hotkeys = Rc::new(RefCell::new(hotkeys::Hotkeys::new(hub.sender())));
+    let hotkeys = Rc::new(RefCell::new(hotkeys::Hotkeys::new(
+        hub.sender(),
+        hub.gate.clone(),
+    )));
     hotkeys.borrow_mut().apply(&settings);
 
     let runtime = Runtime {

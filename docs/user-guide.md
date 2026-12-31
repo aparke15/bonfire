@@ -304,13 +304,19 @@ On Linux the sounds are played by the first of `paplay`, `pw-play`, `canberra-gt
 
 ### The notice over the game
 
-On Windows a small notice also shows over the game, in the top right corner of the screen, after every quicksave, quickload and quitout. It says what happened: *Quicksaved*, *Loaded "Margit"* (the quick slot's label, or its location if it has no label), *Quit out*. When something failed it is outlined in red and gives the reason, and stays four seconds instead of a second and a half. A new one replaces the one showing.
+On Windows Bonfire also shows what happened over the game, for a second and a half:
 
-The notice goes on the screen of the window in front, which is the game when you press a hotkey in it. It never takes the keyboard or the mouse from the game: clicks go through it, and it isn't in the taskbar or Alt+Tab. It works with Bonfire closed to the tray, and uses the colors of your theme.
+- A quicksave and a quickload put a dark band across the middle of the screen with **You saved** or **You loaded** in large red letters.
+- A quitout shows a small notice in the top right corner, *Quit out*. So does a quickload that has more to tell you: it names what was loaded and says what to do next.
+- Anything that failed shows the small notice outlined in red, with the reason. It stays four seconds.
 
-It can't show over a game in **exclusive fullscreen**, which draws over every other window. Set the game to borderless or windowed to see it. In exclusive fullscreen the sound still tells you what happened.
+A new one replaces the one showing.
 
-**Settings → Notifications → Show what happened over the game** turns it off (`overlay = false` under `[app]`). Linux doesn't have the notice yet, and the setting isn't shown there.
+They go on the screen of the window in front, which is the game when you press a hotkey in it. They never take the keyboard or the mouse from the game: clicks go through them, and they aren't in the taskbar or Alt+Tab. They work with Bonfire closed to the tray. The small notice uses the colors of your theme; the band always looks the same.
+
+None of this can show over a game in **exclusive fullscreen**, which draws over every other window. Set the game to borderless or windowed to see it. In exclusive fullscreen the sound still tells you what happened.
+
+**Settings → Notifications → Show what happened over the game** turns all of it off (`overlay = false` under `[app]`). Linux doesn't have it yet, and the setting isn't shown there.
 
 ## The activity log
 

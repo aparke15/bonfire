@@ -52,6 +52,8 @@ use windows_sys::Win32::{
 
 /// From the corner of the screen, in points.
 const MARGIN: f32 = 24.0;
+/// A banner's height, as a share of the screen's.
+const BANNER_HEIGHT: f32 = 0.16;
 const FADE_IN: Duration = Duration::from_millis(80);
 const FADE_OUT: Duration = Duration::from_millis(250);
 /// Between steps of a fade.
@@ -113,13 +115,25 @@ fn run(inbox: &Receiver<Notice>) {
         if let Some(notice) = notice {
             // The window in front is the game when a hotkey was pressed.
             let screen = Screen::in_front();
-            let image = renderer.render(&notice, screen.scale);
+            let (image, position) = match notice.banner {
+                Some(banner) => {
+                    let (width, height) = screen.banner_size();
+                    let image = renderer.banner(banner, width, height);
+                    let position = screen.middle(&image);
+                    (image, position)
+                }
+                None => {
+                    let image = renderer.render(&notice, screen.scale);
+                    let position = screen.corner(&image);
+                    (image, position)
+                }
+            };
             let window = match showing.take() {
                 Some(showing) => Some(showing.window),
                 None => Window::create(),
             };
             showing = window.and_then(|mut window| {
-                window.set_image(&image, screen.place(&image))?;
+                window.set_image(&image, position)?;
                 Some(Showing {
                     window,
                     since: Instant::now(),
@@ -228,11 +242,28 @@ impl Screen {
 
     /// Where `image`'s top left corner goes: the top right of the screen,
     /// which the games' own displays leave free.
-    fn place(&self, image: &Image) -> POINT {
+    fn corner(&self, image: &Image) -> POINT {
         let margin = (MARGIN * self.scale).round() as i32;
         POINT {
             x: self.bounds.right - margin - image.width as i32,
             y: self.bounds.top + margin,
+        }
+    }
+
+    /// The width and height in pixels a banner has on this screen: all the
+    /// way across, and [`BANNER_HEIGHT`] of the way down.
+    fn banner_size(&self) -> (usize, usize) {
+        let width = (self.bounds.right - self.bounds.left).max(1) as f32;
+        let height = (self.bounds.bottom - self.bounds.top).max(1) as f32;
+        (width as usize, (height * BANNER_HEIGHT).round() as usize)
+    }
+
+    /// Where a banner's top left corner goes: the left edge, halfway down.
+    fn middle(&self, image: &Image) -> POINT {
+        let height = self.bounds.bottom - self.bounds.top;
+        POINT {
+            x: self.bounds.left,
+            y: self.bounds.top + (height - image.height as i32) / 2,
         }
     }
 }
@@ -492,7 +523,7 @@ mod tests {
         };
         let screen = Screen::in_front();
         assert!(screen.scale >= 1.0);
-        if window.set_image(&image, screen.place(&image)).is_none() || !window.draw(255) {
+        if window.set_image(&image, screen.corner(&image)).is_none() || !window.draw(255) {
             return;
         }
         window.show();
@@ -502,7 +533,7 @@ mod tests {
     }
 
     #[test]
-    fn a_notice_goes_in_the_top_right_corner_of_its_screen() {
+    fn a_notice_goes_in_the_corner_of_its_screen_and_a_banner_across_the_middle() {
         // A second monitor above and to the right of the first, at 150%.
         let screen = Screen {
             bounds: RECT {
@@ -518,7 +549,17 @@ mod tests {
             height: 54,
             bgra: Vec::new(),
         };
-        let place = screen.place(&image);
+        let place = screen.corner(&image);
         assert_eq!((place.x, place.y), (3735 - 36 - 200, -1080 + 36));
+
+        // A banner runs across the same screen, halfway down it.
+        assert_eq!(screen.banner_size(), (1920, 173));
+        let banner = Image {
+            width: 1920,
+            height: 173,
+            bgra: Vec::new(),
+        };
+        let place = screen.middle(&banner);
+        assert_eq!((place.x, place.y), (1815, -1080 + (1080 - 173) / 2));
     }
 }

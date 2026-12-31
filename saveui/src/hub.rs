@@ -9,7 +9,7 @@ use crate::{
     focus::Gate,
     icons::{Icon, marker_for_game},
     notify,
-    overlay::{self, Notice},
+    overlay::{self, Banner, Notice},
 };
 use camino::Utf8PathBuf;
 use savecore::{
@@ -942,6 +942,12 @@ fn notice(
     let colors = overlay::colors(settings);
     match outcome {
         Ok(result) => Notice {
+            // A quickload with something to read keeps its text.
+            banner: match (action, result.advice) {
+                (QuickAction::Quicksave, _) => Some(Banner::Saved),
+                (QuickAction::Quickload, None) => Some(Banner::Loaded),
+                _ => None,
+            },
             icon: marker_for_game(&result.game),
             failed: false,
             headline: result.headline.clone(),
@@ -949,6 +955,7 @@ fn notice(
             colors,
         },
         Err(error) => Notice {
+            banner: None,
             icon: Icon::Warning,
             failed: true,
             headline: format!("{} failed", action.label()),
@@ -1307,10 +1314,12 @@ mod tests {
             assert!(failed.failed);
             assert_eq!(failed.icon, Icon::Warning);
             assert_eq!(failed.headline, "Quickload failed");
+            assert_eq!(failed.banner, None);
             assert!(failed.detail.is_some_and(|reason| !reason.is_empty()));
 
             let saved = shown(QuickAction::Quicksave);
             assert_eq!(saved.headline, "Quicksaved");
+            assert_eq!(saved.banner, Some(Banner::Saved));
             assert_eq!(saved.icon, Icon::Bonfire);
             assert_eq!(saved.detail, None);
             assert!(!saved.failed);
@@ -1321,14 +1330,19 @@ mod tests {
             assert_eq!(loaded.headline, "Quickloaded");
             let (snapshot, _) = loaded.quickload_attempts.unwrap();
             api::label_snapshot(&fixture.ctx(), &snapshot, Some("Vordt")).unwrap();
-            assert_eq!(shown(QuickAction::Quickload).headline, "Loaded \"Vordt\"");
+            let loaded = shown(QuickAction::Quickload);
+            assert_eq!(loaded.headline, "Loaded \"Vordt\"");
+            assert_eq!(loaded.banner, Some(Banner::Loaded));
 
-            assert_eq!(shown(QuickAction::Quitout).headline, "Quit out");
+            let quit = shown(QuickAction::Quitout);
+            assert_eq!(quit.headline, "Quit out");
+            assert_eq!(quit.banner, None);
 
             // No character is loaded now, as on a loading screen.
             hub.settings.lock().unwrap().quickload_quits_out = true;
             let loaded = shown(QuickAction::Quickload);
             assert_eq!(loaded.headline, "Loaded \"Vordt\"");
+            assert_eq!(loaded.banner, None);
             assert!(
                 loaded
                     .detail

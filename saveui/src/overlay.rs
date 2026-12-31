@@ -14,6 +14,9 @@
 //! [`render`] paints the notice with egui, so it has the app's fonts, theme
 //! and icons, and turns the result into pixels without a graphics context.
 //! It is the same on every system; only the window is missing elsewhere.
+//!
+//! A plain quicksave or quickload shows a [`Banner`] instead: a picture
+//! across the middle of the screen, in the same window.
 
 pub mod render;
 // Tests never put a notice on the screen, which leaves most of it unused.
@@ -37,9 +40,23 @@ const SHOWN_FOR: Duration = Duration::from_millis(1500);
 /// The same for a failure, which has a reason to read.
 const FAILURE_SHOWN_FOR: Duration = Duration::from_millis(4000);
 
+/// A picture that takes the place of a notice's text: a band across the
+/// middle of the screen with large lettering, for the two actions that
+/// happen all the time and need no more said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Banner {
+    /// "You saved".
+    Saved,
+    /// "You loaded".
+    Loaded,
+}
+
 /// What the overlay says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
+    /// Shown instead of everything below, across the middle of the screen.
+    /// Without one the notice is a small panel in the corner.
+    pub banner: Option<Banner>,
     /// The game's quick slot marker, or a warning for a failure.
     pub icon: Icon,
     /// Outlined in the error color, and shown for longer.
@@ -104,6 +121,7 @@ mod tests {
     #[test]
     fn a_failure_stays_longer_than_a_success() {
         let mut notice = Notice {
+            banner: None,
             icon: Icon::Flame,
             failed: false,
             headline: "Quicksaved".into(),

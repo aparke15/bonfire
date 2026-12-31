@@ -103,6 +103,10 @@ Expected:
 - Detected supported games appear in the left pane.
 - Selecting a game shows snapshots for that game.
 - Under **Settings → Practice & hotkeys**, recording Ctrl and the numpad's 5 gives `Ctrl+Numpad5`, which works in game while the main row's Ctrl+5 does nothing. The numpad's 5 alone isn't recorded.
+- With no supported game running, the status bar's hotkey pill ends in **waiting for a game**. The quicksave key pressed in another program reaches that program (**F5** refreshes a browser page) and adds no Activity line.
+- With a game running and its window in front, the quicksave key quicksaves. After Alt+Tab to another program, the key reaches that program and adds no Activity line. Back in the game it quicksaves again, right after the switch. The same holds in Dark Souls III or Sekiro, where the keyboard hook delivers the key.
+- With Bonfire closed to the tray, a game started afterwards gets its hotkeys within about 10 seconds. After the game exits, the keys reach other programs again.
+- The tray menu's **Quicksave** works with no game running, on the game marked **Hotkey target**.
 - Backup creates a new snapshot.
 - Plan restore shows destination, file count, warnings, and blocking conditions.
 - Restore is disabled until the restore confirmation checkbox is checked and the plan has no blocking warnings.

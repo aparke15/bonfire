@@ -22,7 +22,7 @@ impl SaveUiApp {
 
         let settings = self.settings();
         let target = self.deps.hub.hotkey_target(settings.active_game.as_deref());
-        let (busy, latest, unread, error) = {
+        let (busy, latest, unread, error, resting) = {
             let mut state = self.deps.hub.state.lock().unwrap();
             if state.log.take_first_error() {
                 self.activity_open = true;
@@ -32,6 +32,8 @@ impl SaveUiApp {
                 state.log.entries.last().cloned(),
                 state.log.unread_warnings,
                 state.log.pending_error.clone(),
+                // With no game running the hotkeys are off.
+                state.running.is_empty(),
             )
         };
         self.toasts.sync_hub_error(error);
@@ -41,11 +43,14 @@ impl SaveUiApp {
         let (keys, warn) = if !settings.hotkeys_enabled {
             ("Hotkeys off".into(), true)
         } else {
+            let none = if resting {
+                "waiting for a game"
+            } else {
+                "No target"
+            };
             let (name, blocked) = target
                 .as_ref()
-                .map_or(("No target", false), |(name, blocked)| {
-                    (name.as_str(), *blocked)
-                });
+                .map_or((none, false), |(name, blocked)| (name.as_str(), *blocked));
             let issue = if blocked {
                 " · blocked"
             } else if !hotkeys.fully_registered() {
@@ -64,10 +69,15 @@ impl SaveUiApp {
                     "{} · {}{quitout} → {name}{issue}",
                     settings.quicksave_key, settings.quickload_key
                 ),
-                target.is_none() || !issue.is_empty(),
+                target.is_none() && !resting || !issue.is_empty(),
             )
         };
-        let hotkey_details = hotkeys.details();
+        let hotkey_details = hotkey_tooltip(
+            &hotkeys.details(),
+            settings.hotkeys_enabled,
+            resting,
+            target.as_ref().map(|(name, _)| name.as_str()),
+        );
         drop(hotkeys);
         let (key_color, border_color) = if warn {
             (colors.warn, colors.warn)
@@ -172,6 +182,29 @@ impl SaveUiApp {
             root.ctx().request_repaint();
         }
     }
+}
+
+/// The hotkey chip's tooltip: what the keys are, then when they work.
+fn hotkey_tooltip(details: &str, enabled: bool, resting: bool, target: Option<&str>) -> String {
+    let when = if !enabled {
+        return details.to_owned();
+    } else if resting {
+        "No supported game is running, so other programs get these keys. \
+         They become hotkeys when a game starts."
+            .to_owned()
+    } else if let Some(game) = target {
+        if cfg!(windows) {
+            format!(
+                "They are hotkeys while {game}'s window is in front. \
+                 Other programs get them the rest of the time."
+            )
+        } else {
+            format!("They are hotkeys while {game} runs.")
+        }
+    } else {
+        "Several games are running. Turn on Hotkey target for the one to act on.".to_owned()
+    };
+    format!("{details}\n{when}")
 }
 
 fn activity_shortcut(ctx: &egui::Context) -> bool {

@@ -96,10 +96,20 @@ impl SaveUiApp {
                     (
                         None,
                         Tone::Good,
-                        "RUNNING: Hotkeys act on this game while it's the only one running.".into(),
+                        if cfg!(windows) {
+                            "RUNNING: Hotkeys act on this game while its window is in front \
+                             and it's the only one running."
+                        } else {
+                            "RUNNING: Hotkeys act on this game while it's the only one running."
+                        }
+                        .into(),
                     )
                 }),
-                is_hotkey_target.then(|| (Some(Icon::Check), Tone::Dim, "hotkey target".into())),
+                is_hotkey_target.then(|| {
+                    let when = "hotkey target: used when several games run, \
+                                and by the tray menu when none does";
+                    (Some(Icon::Check), Tone::Dim, when.into())
+                }),
                 is_watching.then(|| (Some(Icon::Refresh), Tone::Dim, "auto-backup".into())),
                 (!problems.is_empty())
                     .then(|| (Some(Icon::Warning), Tone::Warn, problems.join("\n"))),

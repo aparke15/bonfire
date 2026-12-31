@@ -12,98 +12,149 @@
 //!   games that switch `RegisterHotKey` hotkeys off while focused.
 //!
 //! All deliver to the hub, which drops the duplicate when several fire.
-//! `GlobalHotKeyManager` must live on the main thread (Windows needs the
-//! thread's message loop), so this type is not `Send`.
+//!
+//! The keys are held only while [`crate::focus`]'s rule says they are on, so
+//! other programs get them the rest of the time. Taking them and letting go
+//! happens on a thread of its own, the only one that touches
+//! `GlobalHotKeyManager`: the main thread can't do it, because it sleeps
+//! while the window is closed (Linux) or hidden. On Windows the thread runs
+//! the message loop `RegisterHotKey` needs and hears from Windows when
+//! another window comes to the front. The portal can't give a key back, so
+//! its shortcuts only do nothing while the keys are off.
 
 use crate::{
     app_config::AppSettings,
+    focus::Gate,
     hub::{HubCommand, QuickAction},
 };
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, mpsc::Sender},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, Sender},
+    },
+    time::Duration,
 };
 
+/// The window's handle on the hotkeys. Everything it asks for is carried out
+/// by the keys' thread before the call returns.
 pub struct Hotkeys {
-    manager: Option<GlobalHotKeyManager>,
-    registered: Vec<HotKey>,
     /// The actions with a key in the settings; none while hotkeys are off or
     /// paused.
     bound: Arc<Mutex<Vec<QuickAction>>>,
     paused: bool,
-    actions: Arc<Mutex<HashMap<u32, QuickAction>>>,
-    status: String,
+    report: Arc<Mutex<Report>>,
+    remote: Option<Remote>,
+    #[cfg(target_os = "linux")]
+    gate: Arc<Gate>,
     #[cfg(target_os = "linux")]
     portal: Option<portal::Portal>,
+    #[cfg(target_os = "linux")]
     hub: Sender<HubCommand>,
+}
+
+/// How the last attempt to take the keys went. It outlives letting them go,
+/// so a key that couldn't be taken in game still shows in the window.
+#[derive(Default)]
+struct Report {
+    status: String,
+    /// Whether the keys have been taken since they last changed.
+    tried: bool,
+    registered: Vec<QuickAction>,
+}
+
+enum Command {
+    /// The keys to hold while the gate is on: none while hotkeys are off or
+    /// paused. Answers when done.
+    Keys(Vec<(QuickAction, String)>, Sender<()>),
+    /// The gate may have changed.
+    Sync,
+}
+
+#[derive(Clone)]
+struct Remote {
+    commands: Sender<Command>,
+    /// The keys' thread, which wakes for a message.
+    #[cfg(windows)]
+    thread: u32,
+}
+
+impl Remote {
+    fn send(&self, command: Command) {
+        let _ = self.commands.send(command);
+        // SAFETY: posts a message with no pointers. The thread made its
+        // queue before giving out its ID.
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_APP};
+            PostThreadMessageW(self.thread, WM_APP, 0, 0);
+        }
+    }
 }
 
 impl Hotkeys {
     /// Hotkeys that never reach the system.
     #[cfg(test)]
     pub(crate) fn inert(hub: Sender<HubCommand>) -> Self {
+        #[cfg(not(target_os = "linux"))]
+        let _ = hub;
         Self {
-            manager: None,
-            registered: Vec::new(),
             bound: Arc::default(),
             paused: false,
-            actions: Arc::default(),
-            status: String::new(),
+            report: Arc::default(),
+            remote: None,
+            #[cfg(target_os = "linux")]
+            gate: Arc::default(),
             #[cfg(target_os = "linux")]
             portal: None,
+            #[cfg(target_os = "linux")]
             hub,
         }
     }
 
-    pub fn new(hub: Sender<HubCommand>) -> Self {
-        let actions: Arc<Mutex<HashMap<u32, QuickAction>>> = Arc::default();
-        let (manager, status) = match GlobalHotKeyManager::new() {
-            Ok(manager) => {
-                let actions = actions.clone();
-                let hub = hub.clone();
-                GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-                    if event.state() != HotKeyState::Pressed {
-                        return;
-                    }
-                    if let Some(action) = actions.lock().unwrap().get(&event.id()).copied() {
-                        let _ = hub.send(HubCommand::quick(action));
-                    }
-                }));
-                (Some(manager), String::new())
+    pub fn new(hub: Sender<HubCommand>, gate: Arc<Gate>) -> Self {
+        let report: Arc<Mutex<Report>> = Arc::default();
+        let remote = Keys::spawn(hub.clone(), gate.clone(), report.clone());
+        match &remote {
+            Some(remote) => {
+                let remote = remote.clone();
+                gate.listen(Box::new(move || remote.send(Command::Sync)));
             }
-            Err(error) => (None, format!("global hotkeys unavailable: {error}")),
-        };
+            None => report.lock().unwrap().status = "global hotkeys unavailable".into(),
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = hub;
         Self {
-            manager,
-            registered: Vec::new(),
             bound: Arc::default(),
             paused: false,
-            actions,
-            status,
+            report,
+            remote,
+            #[cfg(target_os = "linux")]
+            gate,
             #[cfg(target_os = "linux")]
             portal: None,
+            #[cfg(target_os = "linux")]
             hub,
         }
     }
 
-    /// Lets go of every key.
-    fn release(&mut self) {
-        if let Some(manager) = &self.manager {
-            let _ = manager.unregister_all(&self.registered);
-        }
-        self.registered.clear();
-        self.bound.lock().unwrap().clear();
-        self.actions.lock().unwrap().clear();
-        #[cfg(windows)]
-        crate::keyhook::set_bindings(self.hub.clone(), &[]);
+    /// Hands the keys' thread the keys to hold and waits until it has them
+    /// (or has let go).
+    fn set_keys(&self, keys: Vec<(QuickAction, String)>) {
+        let Some(remote) = &self.remote else { return };
+        let (done, wait) = mpsc::channel();
+        remote.send(Command::Keys(keys, done));
+        // The thread answers in well under this; the window never hangs on it.
+        let _ = wait.recv_timeout(Duration::from_secs(2));
     }
 
     /// Lets go of every key until the next [`Self::apply`], so pressing one
     /// that is bound only reaches the window.
     pub fn pause(&mut self) {
         if !self.paused {
-            self.release();
+            self.bound.lock().unwrap().clear();
+            self.set_keys(Vec::new());
             self.paused = true;
         }
     }
@@ -112,51 +163,23 @@ impl Hotkeys {
         self.paused
     }
 
-    /// Registers the keys from `settings`, replacing any previous ones.
+    /// Makes the keys from `settings` the hotkeys, replacing any previous
+    /// ones. They are taken from the system once the gate is on.
     pub fn apply(&mut self, settings: &AppSettings) {
-        self.release();
         self.paused = false;
         if !settings.hotkeys_enabled {
-            self.status = "Hotkeys are turned off".into();
+            self.bound.lock().unwrap().clear();
+            self.set_keys(Vec::new());
+            self.report.lock().unwrap().status = "Hotkeys are turned off".into();
             return;
         }
 
         let bindings = bindings(settings);
         *self.bound.lock().unwrap() = bindings.iter().map(|(action, _)| *action).collect();
-        let mut problems = Vec::new();
-        if let Some(manager) = &self.manager {
-            for &(action, key) in &bindings {
-                match key.parse::<HotKey>() {
-                    Ok(hotkey) => match manager.register(hotkey) {
-                        Ok(()) => {
-                            self.registered.push(hotkey);
-                            self.actions.lock().unwrap().insert(hotkey.id(), action);
-                        }
-                        Err(error) => problems.push(format!("{key}: {error}")),
-                    },
-                    Err(error) => problems.push(format!("{key}: {error}")),
-                }
-            }
-            #[cfg(windows)]
-            {
-                let parsed = bindings
-                    .iter()
-                    .filter_map(|(action, key)| Some((key.parse::<HotKey>().ok()?, *action)))
-                    .collect::<Vec<_>>();
-                for key in crate::keyhook::set_bindings(self.hub.clone(), &parsed) {
-                    eprintln!("keyboard hook can't watch {key}; it works outside games only");
-                }
-            }
-            self.status = if problems.is_empty() {
-                bindings
-                    .iter()
-                    .map(|(action, key)| format!("{key} {}", action.label().to_lowercase()))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            } else {
-                format!("some hotkeys failed: {}", problems.join("; "))
-            };
-        }
+        let keys = bindings
+            .iter()
+            .map(|(action, key)| (*action, key.to_string()));
+        self.set_keys(keys.collect());
 
         #[cfg(target_os = "linux")]
         if std::env::var_os("WAYLAND_DISPLAY").is_some() && self.portal.is_none() {
@@ -169,14 +192,19 @@ impl Hotkeys {
                     .map(|(action, key)| (*action, portal::trigger(key)))
                     .collect(),
                 self.bound.clone(),
+                self.gate.clone(),
                 self.hub.clone(),
             ));
         }
     }
 
-    /// Whether every bound action has a registered shortcut on this desktop.
+    /// Whether every bound action had a registered shortcut on this desktop
+    /// the last time the keys were taken. True until they have been.
     pub fn fully_registered(&self) -> bool {
-        let actions = self.actions.lock().unwrap();
+        let report = self.report.lock().unwrap();
+        if !report.tried {
+            return true;
+        }
         self.bound.lock().unwrap().iter().copied().all(|action| {
             #[cfg(target_os = "linux")]
             if self
@@ -186,17 +214,18 @@ impl Hotkeys {
             {
                 return true;
             }
-            actions.values().any(|registered| *registered == action)
+            report.registered.contains(&action)
         })
     }
 
     /// Everything known, including the desktop shortcut portal's answer.
     pub fn details(&self) -> String {
+        let status = self.report.lock().unwrap().status.clone();
         #[cfg(target_os = "linux")]
         if let Some(portal) = &self.portal {
-            return format!("{}\nDesktop shortcuts: {}", self.status, portal.status());
+            return format!("{status}\nDesktop shortcuts: {}", portal.status());
         }
-        self.status.clone()
+        status
     }
 }
 
@@ -214,10 +243,311 @@ fn bindings(settings: &AppSettings) -> Vec<(QuickAction, &str)> {
     bindings
 }
 
+/// The keys as the system has them. Lives on its own thread.
+struct Keys {
+    manager: Option<GlobalHotKeyManager>,
+    /// The keys to hold while the gate is on.
+    wanted: Vec<(QuickAction, String)>,
+    registered: Vec<HotKey>,
+    held: bool,
+    /// What each registered key does, for the event handler.
+    actions: Arc<Mutex<HashMap<u32, QuickAction>>>,
+    unavailable: Option<String>,
+    report: Arc<Mutex<Report>>,
+    gate: Arc<Gate>,
+    #[cfg(windows)]
+    hub: Sender<HubCommand>,
+    /// Running while a game does (see [`Self::sync`]); 0 for none.
+    #[cfg(windows)]
+    timer: usize,
+}
+
+impl Keys {
+    /// Starts the thread. `None` if it couldn't be started.
+    fn spawn(
+        hub: Sender<HubCommand>,
+        gate: Arc<Gate>,
+        report: Arc<Mutex<Report>>,
+    ) -> Option<Remote> {
+        let (commands, inbox) = mpsc::channel();
+        #[cfg(windows)]
+        let (ready, started) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("hotkeys".into())
+            .spawn(move || {
+                // Before the manager: its window belongs to this thread.
+                #[cfg(windows)]
+                let _ = ready.send(message_loop::start());
+                Self::new(hub, gate, report).run(inbox);
+            });
+        if let Err(error) = thread {
+            eprintln!("can't start the hotkeys thread: {error}");
+            return None;
+        }
+        Some(Remote {
+            commands,
+            #[cfg(windows)]
+            thread: started.recv().ok()?,
+        })
+    }
+
+    fn new(hub: Sender<HubCommand>, gate: Arc<Gate>, report: Arc<Mutex<Report>>) -> Self {
+        let actions: Arc<Mutex<HashMap<u32, QuickAction>>> = Arc::default();
+        let (manager, unavailable) = match GlobalHotKeyManager::new() {
+            Ok(manager) => {
+                let (actions, gate, hub) = (actions.clone(), gate.clone(), hub.clone());
+                GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
+                    if event.state() != HotKeyState::Pressed {
+                        return;
+                    }
+                    let action = actions.lock().unwrap().get(&event.id()).copied();
+                    // A key still held from before the gate went off does
+                    // nothing.
+                    if let Some(action) = action
+                        && gate.pressed()
+                    {
+                        let _ = hub.send(HubCommand::hotkey(action));
+                    }
+                }));
+                (Some(manager), None)
+            }
+            Err(error) => (None, Some(format!("global hotkeys unavailable: {error}"))),
+        };
+        #[cfg(not(windows))]
+        let _ = hub;
+        Self {
+            manager,
+            wanted: Vec::new(),
+            registered: Vec::new(),
+            held: false,
+            actions,
+            unavailable,
+            report,
+            gate,
+            #[cfg(windows)]
+            hub,
+            #[cfg(windows)]
+            timer: 0,
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn run(mut self, inbox: Receiver<Command>) {
+        for command in inbox {
+            self.handle(command);
+        }
+    }
+
+    #[cfg(windows)]
+    fn run(mut self, inbox: Receiver<Command>) {
+        message_loop::run(|| {
+            for command in inbox.try_iter() {
+                self.handle(command);
+            }
+            // Woken with no command: another window came to the front, or
+            // the timer fired.
+            self.sync();
+        });
+    }
+
+    fn handle(&mut self, command: Command) {
+        match command {
+            Command::Keys(wanted, done) => {
+                self.set(wanted);
+                let _ = done.send(());
+            }
+            Command::Sync => self.sync(),
+        }
+    }
+
+    /// Replaces the keys to hold.
+    fn set(&mut self, wanted: Vec<(QuickAction, String)>) {
+        self.let_go();
+        self.wanted = wanted;
+        // The hook watches the keys whether or not they are held, and asks
+        // the gate at each press.
+        #[cfg(windows)]
+        {
+            let parsed = self
+                .wanted
+                .iter()
+                .filter_map(|(action, key)| Some((key.parse::<HotKey>().ok()?, *action)))
+                .collect::<Vec<_>>();
+            let unwatched =
+                crate::keyhook::set_bindings(self.hub.clone(), self.gate.clone(), &parsed);
+            for key in unwatched {
+                eprintln!("keyboard hook can't watch {key}; it works outside games only");
+            }
+        }
+        *self.report.lock().unwrap() = Report {
+            status: self.unavailable.clone().unwrap_or_else(|| self.listing()),
+            tried: false,
+            registered: Vec::new(),
+        };
+        self.sync();
+    }
+
+    fn listing(&self) -> String {
+        self.wanted
+            .iter()
+            .map(|(action, key)| format!("{key} {}", action.label().to_lowercase()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Takes the keys or lets go of them, as the gate says.
+    fn sync(&mut self) {
+        let on = !self.wanted.is_empty() && self.gate.on();
+        if on && !self.held {
+            self.take();
+        } else if !on && self.held {
+            self.let_go();
+        }
+        // Windows reports nearly every change of window, not every one. While
+        // a game runs, a timer catches the rest: it only asks which window
+        // is in front.
+        #[cfg(windows)]
+        message_loop::set_timer(
+            &mut self.timer,
+            !self.wanted.is_empty() && self.gate.any_game(),
+        );
+    }
+
+    fn take(&mut self) {
+        self.held = true;
+        let mut problems = Vec::new();
+        let mut taken = Vec::new();
+        if let Some(manager) = &self.manager {
+            for (action, key) in &self.wanted {
+                let registered = key
+                    .parse::<HotKey>()
+                    .map_err(|error| error.to_string())
+                    .and_then(|hotkey| {
+                        let registered = manager.register(hotkey);
+                        registered.map_err(|error| error.to_string())?;
+                        Ok(hotkey)
+                    });
+                match registered {
+                    Ok(hotkey) => {
+                        self.registered.push(hotkey);
+                        self.actions.lock().unwrap().insert(hotkey.id(), *action);
+                        taken.push(*action);
+                    }
+                    Err(error) => problems.push(format!("{key}: {error}")),
+                }
+            }
+        }
+        let status = match &self.unavailable {
+            Some(unavailable) => unavailable.clone(),
+            None if problems.is_empty() => self.listing(),
+            None => format!("some hotkeys failed: {}", problems.join("; ")),
+        };
+        *self.report.lock().unwrap() = Report {
+            status,
+            tried: true,
+            registered: taken,
+        };
+    }
+
+    /// Gives every key back to the system.
+    fn let_go(&mut self) {
+        if let Some(manager) = &self.manager {
+            let _ = manager.unregister_all(&self.registered);
+        }
+        self.registered.clear();
+        self.actions.lock().unwrap().clear();
+        self.held = false;
+    }
+}
+
+/// The keys' thread on Windows: `RegisterHotKey` delivers to the thread that
+/// made the manager's window, through its message loop.
+#[cfg(windows)]
+mod message_loop {
+    use crate::focus;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        System::Threading::GetCurrentThreadId,
+        UI::{
+            Accessibility::HWINEVENTHOOK,
+            WindowsAndMessaging::{
+                DispatchMessageW, GetMessageW, KillTimer, MSG, PM_NOREMOVE, PeekMessageW,
+                PostThreadMessageW, SetTimer, TranslateMessage, WM_APP, WM_TIMER, WM_USER,
+            },
+        },
+    };
+
+    /// How often the window in front is checked while a game runs.
+    const CHECK_MS: u32 = 1000;
+
+    /// Makes this thread's message queue and returns the thread's ID, for
+    /// [`PostThreadMessageW`].
+    pub fn start() -> u32 {
+        // SAFETY: `msg` is a valid out-pointer; asking for a message makes
+        // the queue.
+        unsafe {
+            let mut msg: MSG = std::mem::zeroed();
+            PeekMessageW(&mut msg, null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
+            GetCurrentThreadId()
+        }
+    }
+
+    /// Runs the loop for good, calling `woken` for each message meant for
+    /// the thread itself: a command, a change of window or the timer.
+    pub fn run(mut woken: impl FnMut()) {
+        focus::windows::watch(Some(foreground_changed));
+        // SAFETY: the standard message loop; `msg` is a valid out-pointer.
+        unsafe {
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                if msg.hwnd.is_null() && (msg.message == WM_APP || msg.message == WM_TIMER) {
+                    woken();
+                } else {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+    }
+
+    /// Called from inside `GetMessageW`, which doesn't return for it.
+    unsafe extern "system" fn foreground_changed(
+        _hook: HWINEVENTHOOK,
+        _event: u32,
+        _window: HWND,
+        _object: i32,
+        _child: i32,
+        _thread: u32,
+        _time: u32,
+    ) {
+        // SAFETY: posts a message with no pointers to this thread.
+        unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_APP, 0, 0) };
+    }
+
+    /// Starts or stops this thread's timer; `timer` is its ID, 0 for none.
+    pub fn set_timer(timer: &mut usize, run: bool) {
+        if run == (*timer != 0) {
+            return;
+        }
+        // SAFETY: a timer with no window belongs to the calling thread,
+        // which is the one that stops it.
+        unsafe {
+            if run {
+                *timer = SetTimer(null_mut(), 0, CHECK_MS, None);
+            } else {
+                KillTimer(null_mut(), *timer);
+                *timer = 0;
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod portal {
     use crate::{
         APP_ID,
+        focus::Gate,
         hub::{HubCommand, QuickAction},
     };
     use ashpd::desktop::{
@@ -238,10 +568,12 @@ mod portal {
 
     impl Portal {
         /// Asks the desktop for `bindings`. A shortcut only does something
-        /// while its action is in `active`.
+        /// while its action is in `active` and `gate` is on: the desktop
+        /// keeps the keys for the whole session.
         pub fn start(
             bindings: Vec<(QuickAction, String)>,
             active: Arc<Mutex<Vec<QuickAction>>>,
+            gate: Arc<Gate>,
             hub: Sender<HubCommand>,
         ) -> Self {
             let status = Arc::new(Mutex::new(Status {
@@ -257,7 +589,8 @@ mod portal {
                         .build();
                     let message = match result {
                         Ok(runtime) => {
-                            match runtime.block_on(run(&bindings, &active, &hub, &thread_status)) {
+                            let run = run(&bindings, &active, &gate, &hub, &thread_status);
+                            match runtime.block_on(run) {
                                 Ok(()) => "disconnected".into(),
                                 Err(ashpd::Error::PortalNotFound(_)) => {
                                     "not offered by this desktop".into()
@@ -287,6 +620,7 @@ mod portal {
     async fn run(
         bindings: &[(QuickAction, String)],
         active: &Mutex<Vec<QuickAction>>,
+        gate: &Gate,
         hub: &Sender<HubCommand>,
         status: &Mutex<Status>,
     ) -> ashpd::Result<()> {
@@ -336,8 +670,10 @@ mod portal {
         };
         while let Some(event) = activated.next().await {
             let action = action(event.shortcut_id());
-            if let Some(action) = action.filter(|action| active.lock().unwrap().contains(action)) {
-                let _ = hub.send(HubCommand::quick(action));
+            if let Some(action) = action.filter(|action| active.lock().unwrap().contains(action))
+                && gate.pressed()
+            {
+                let _ = hub.send(HubCommand::hotkey(action));
             }
         }
         Ok(())

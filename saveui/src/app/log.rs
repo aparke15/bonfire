@@ -59,7 +59,8 @@ impl SaveUiApp {
             } else {
                 ""
             };
-            // "F5 · F9 for Elden Ring", or "F5 · F9 · No target".
+            // "F5 · F9 for Elden Ring", "F5 · F9 · waiting for a game" or
+            // "F5 · F9 · No target".
             let to = if target.is_some() { "for" } else { "·" };
             let quitout = settings.quitout_key.trim();
             let quitout = if quitout.is_empty() {

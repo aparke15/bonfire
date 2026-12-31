@@ -542,13 +542,18 @@ impl Worker {
                 // The keys are let go at the next poll after the last game
                 // exits. Until then they still arrive here, and must not
                 // fall back to the hotkey target as the tray does.
-                if source == QuickSource::Hotkey && !self.game_running() {
+                // The processes are read once, for this and for the target.
+                let running = self.running_games();
+                let none_running = !running.as_ref().is_ok_and(|games| !games.is_empty());
+                if source == QuickSource::Hotkey && none_running {
                     self.last_running_check = None;
                     return;
                 }
-                self.quick(action, None);
+                let active = self.settings().active_game;
+                let target = running.and_then(|games| choose_target(&games, active.as_deref()));
+                self.quick(action, target);
             }
-            HubCommand::QuickFor { action, game } => self.quick(action, Some(game)),
+            HubCommand::QuickFor { action, game } => self.quick(action, Ok(game)),
             HubCommand::ReloadSettings => self.reload(),
             HubCommand::Shutdown => {}
         }
@@ -558,7 +563,8 @@ impl Worker {
         self.hub.settings.lock().unwrap().clone()
     }
 
-    fn quick(&mut self, action: QuickAction, game: Option<String>) {
+    /// `game` is the game to act on, or why none could be chosen.
+    fn quick(&mut self, action: QuickAction, game: anyhow::Result<String>) {
         self.hub.update(|state| state.busy = true);
         let outcome = self.run_quick(action, game);
         self.hub.update(|state| {
@@ -599,13 +605,14 @@ impl Worker {
         }
     }
 
-    fn run_quick(&self, action: QuickAction, game: Option<String>) -> anyhow::Result<QuickOutcome> {
+    fn run_quick(
+        &self,
+        action: QuickAction,
+        game: anyhow::Result<String>,
+    ) -> anyhow::Result<QuickOutcome> {
         let ctx = self.hub.context().map_err(anyhow::Error::msg)?;
         let settings = self.settings();
-        let game = match game {
-            Some(game) => game,
-            None => target_game(&ctx, &settings)?,
-        };
+        let game = game?;
         let name = ctx.game(&game)?.manifest.name.clone();
         // The core applies the configured Steam account.
         let request = QuickRequest::new(game.clone());
@@ -664,15 +671,27 @@ impl Worker {
         }
     }
 
-    /// Whether a supported game runs right now. False when it can't be told.
-    fn game_running(&self) -> bool {
-        let Ok(ctx) = self.hub.context() else {
-            return false;
-        };
-        api::check_game_activity(&ctx, None).is_ok_and(|activity| {
-            let mut games = activity.games.iter();
-            games.any(|game| !game.running_processes.is_empty())
-        })
+    /// The supported games running right now, from a fresh look at the
+    /// processes.
+    fn running_games(&self) -> anyhow::Result<BTreeSet<String>> {
+        let ctx = self.hub.context().map_err(anyhow::Error::msg)?;
+        let activity = api::check_game_activity(&ctx, None)?;
+        let running = activity.games.into_iter();
+        Ok(running
+            .filter(|game| !game.running_processes.is_empty())
+            .map(|game| game.game_slug)
+            .collect())
+    }
+
+    /// As the tray does it: on the running game, else the active one.
+    #[cfg(test)]
+    fn quick_on_target(&self, action: QuickAction) -> anyhow::Result<QuickOutcome> {
+        let active = self.settings().active_game;
+        let target = self.running_games();
+        self.run_quick(
+            action,
+            target.and_then(|games| choose_target(&games, active.as_deref())),
+        )
     }
 
     fn check_running(&mut self) {
@@ -888,19 +907,8 @@ impl Worker {
     }
 }
 
-/// The game hotkeys act on: the one supported game that is running, else
-/// the active game from settings.
-pub fn target_game(ctx: &Context, settings: &AppSettings) -> anyhow::Result<String> {
-    let activity = api::check_game_activity(ctx, None)?;
-    let running = activity
-        .games
-        .iter()
-        .filter(|game| !game.running_processes.is_empty())
-        .map(|game| game.game_slug.clone())
-        .collect::<BTreeSet<_>>();
-    choose_target(&running, settings.active_game.as_deref())
-}
-
+/// The game a hotkey or the tray acts on: the one supported game that is
+/// running, else the active game from settings.
 fn choose_target(running: &BTreeSet<String>, active: Option<&str>) -> anyhow::Result<String> {
     if running.len() == 1 {
         return Ok(running.first().unwrap().clone());
@@ -1102,7 +1110,7 @@ mod tests {
             setup.hub.settings.lock().unwrap().active_game = Some("elden-ring".into());
 
             let outcome = Worker::new(setup.hub.clone())
-                .run_quick(QuickAction::Quicksave, None)
+                .quick_on_target(QuickAction::Quicksave)
                 .unwrap();
 
             assert_eq!(outcome.game, "ds3");
@@ -1173,11 +1181,11 @@ mod tests {
         fn run_quick_falls_back_to_the_active_game() {
             let setup = setup();
             let worker = Worker::new(setup.hub.clone());
-            let error = worker.run_quick(QuickAction::Quicksave, None).unwrap_err();
+            let error = worker.quick_on_target(QuickAction::Quicksave).unwrap_err();
             assert!(error.to_string().contains("no active game"), "{error}");
 
             setup.hub.settings.lock().unwrap().active_game = Some("ds3".into());
-            let outcome = worker.run_quick(QuickAction::Quicksave, None).unwrap();
+            let outcome = worker.quick_on_target(QuickAction::Quicksave).unwrap();
             assert_eq!(outcome.game, "ds3");
             assert!(
                 outcome.message.contains("quicksaved (ds3/"),
@@ -1213,7 +1221,7 @@ mod tests {
         fn quitout_reports_what_it_did() {
             let (_fixture, memory, hub) = quitout_setup(FakeGame::ds3(true));
             let outcome = Worker::new(hub)
-                .run_quick(QuickAction::Quitout, None)
+                .quick_on_target(QuickAction::Quitout)
                 .unwrap();
             assert_eq!(
                 outcome.message,
@@ -1225,7 +1233,7 @@ mod tests {
             // error sound.
             let (_fixture, memory, hub) = quitout_setup(FakeGame::ds3(false));
             let error = Worker::new(hub)
-                .run_quick(QuickAction::Quitout, None)
+                .quick_on_target(QuickAction::Quitout)
                 .unwrap_err();
             assert!(error.to_string().contains("no character loaded"), "{error}");
             assert!(memory.game().writes.is_empty());
@@ -1240,7 +1248,7 @@ mod tests {
             let worker = Worker::new(hub.clone());
 
             // Off by default.
-            let outcome = worker.run_quick(QuickAction::Quickload, None).unwrap();
+            let outcome = worker.quick_on_target(QuickAction::Quickload).unwrap();
             assert!(
                 outcome.message.starts_with("Dark Souls III: loaded"),
                 "{}",
@@ -1249,7 +1257,7 @@ mod tests {
             assert!(memory.game().writes.is_empty());
 
             hub.settings.lock().unwrap().quickload_quits_out = true;
-            let outcome = worker.run_quick(QuickAction::Quickload, None).unwrap();
+            let outcome = worker.quick_on_target(QuickAction::Quickload).unwrap();
             assert!(
                 outcome
                     .message
@@ -1261,7 +1269,7 @@ mod tests {
             assert_eq!(memory.game().writes.len(), 1);
 
             // Now no character is loaded, as on a loading screen.
-            let outcome = worker.run_quick(QuickAction::Quickload, None).unwrap();
+            let outcome = worker.quick_on_target(QuickAction::Quickload).unwrap();
             assert!(
                 outcome.message.ends_with(
                     "now. If the game was on a loading screen, quit out and quickload again"

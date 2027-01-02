@@ -27,7 +27,7 @@ cd bonfire-<version>-x86_64-unknown-linux-gnu
 
 `install.sh` installs for your user only (no root): the programs into `~/.local/bin`, plus an app-menu entry and icon. `./install.sh --uninstall` removes them again and leaves your backups and settings alone. You can also run `./saveui` straight from the folder.
 
-The app needs an X11 or Wayland desktop. It runs on any recent distribution (built against Ubuntu's current glibc).
+The app needs an X11 or Wayland desktop. It runs on any distribution with glibc 2.39 or newer, such as Ubuntu 24.04, Fedora 40 or SteamOS 3.7.
 
 ## First run
 

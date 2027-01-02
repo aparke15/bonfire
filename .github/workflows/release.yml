@@ -62,8 +62,10 @@ jobs:
       fail-fast: true
       matrix:
         include:
+          # Not ubuntu-latest: the programs need the build machine's glibc or
+          # newer, and SteamOS 3.7 and 3.8 have 2.41. This image has 2.39.
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: ubuntu-24.04
           - target: x86_64-pc-windows-msvc
             os: windows-latest
     runs-on: ${{ matrix.os }}

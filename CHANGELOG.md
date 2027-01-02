@@ -14,6 +14,7 @@ All notable changes to Bonfire are recorded here. The format follows [Keep a Cha
 ### Fixed
 - Names, labels, folders, locations and paths in Japanese, Chinese, Korean, Thai and other scripts no longer show as empty boxes, in the window and in the notice over the game. Bonfire's own fonts cover Latin, Greek and Cyrillic; for anything else it now uses a font installed on the system, found the first time such text is shown. Emoji show in colour. Bonfire's own text looks as it did. Text still shows as boxes where no installed font has it, which on Linux usually means installing a font such as Noto Sans CJK.
 - Symbols in the window no longer show as empty boxes: the close buttons of **Settings**, toasts and the filter, the arrow on the **Activity** button and the unread warnings count in the status bar. The hotkey pill reads `F5 · F9 for Elden Ring` and the empty Trash names **the Trash section of Settings**, where both had an arrow that showed as a box.
+- On Linux, the app starts on distributions with glibc 2.39 or newer, such as Ubuntu 24.04 and SteamOS 3.7 and 3.8 on the Steam Deck. Recent betas needed glibc 2.43 and stopped with a `GLIBC_2.43 not found` error there. `savectl` wasn't affected.
 
 ## [0.1.0-beta.6] - 2026-12-28
 

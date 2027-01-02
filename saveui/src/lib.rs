@@ -18,6 +18,8 @@ mod file_manager;
 pub mod focus;
 mod fonts;
 pub mod game_art;
+#[cfg(target_os = "linux")]
+mod game_server;
 pub mod hotkeys;
 pub mod hub;
 pub mod icons;

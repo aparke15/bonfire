@@ -3189,11 +3189,14 @@ dependencies = [
  "ksni",
  "notify-rust",
  "savecore",
+ "tempfile",
  "tokio",
  "tray-icon",
  "windows-sys 0.59.0",
  "winit",
  "winreg 0.52.0",
+ "x11rb",
+ "xkeysym",
 ]
 
 [[package]]

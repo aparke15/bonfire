@@ -5,6 +5,7 @@ Spikes live in [`spikes/`](../spikes), a standalone Cargo workspace excluded fro
 | Binary | Question it answers |
 | --- | --- |
 | `hotkey` | Which global-hotkey backend fires while a fullscreen game has focus? |
+| `deck-probe` | What can Bonfire see and hear in Steam Deck Game Mode? See [research/steam-deck.md](research/steam-deck.md). |
 
 Build from `spikes/` with `cargo build --bins`. Windows binaries: `cargo build --bins --target x86_64-pc-windows-gnu`.
 

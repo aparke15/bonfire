@@ -7,6 +7,8 @@ license = "MIT OR Apache-2.0"
 
 # Standalone workspace: Phase 0 throwaway experiments, kept out of the main build and CI.
 [workspace]
+# Apart from the others so it builds without eframe, as one static binary.
+members = ["deck-probe"]
 
 [dependencies]
 anyhow = "1"

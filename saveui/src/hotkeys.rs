@@ -4,6 +4,8 @@
 //!   On a Wayland desktop that grab goes through XWayland, which still fires
 //!   while a Proton game (an XWayland window) has focus — confirmed on sway
 //!   in Phase 0.
+//! - On Linux, a key grab on the game's own X server as well, when that isn't
+//!   the one above ([`crate::game_server`]), as in the Steam Deck's Game Mode.
 //! - On Wayland, the desktop's GlobalShortcuts portal as well, where it
 //!   exists (KDE, GNOME, Hyprland). Some desktops ask the user to confirm or
 //!   bind the keys themselves; Hyprland ignores the suggested keys.
@@ -22,12 +24,16 @@
 //! another window comes to the front. The portal can't give a key back, so
 //! its shortcuts only do nothing while the keys are off.
 
+#[cfg(target_os = "linux")]
+use crate::game_server::Listener;
 use crate::{
     app_config::AppSettings,
     focus::Gate,
     hub::{HubCommand, QuickAction},
 };
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
+#[cfg(target_os = "linux")]
+use std::collections::BTreeMap;
 use std::{
     collections::HashMap,
     sync::{
@@ -62,6 +68,9 @@ struct Report {
     /// Whether the keys have been taken since they last changed.
     tried: bool,
     registered: Vec<QuickAction>,
+    /// The keys on the games' own X servers, for the servers tried so far.
+    #[cfg(target_os = "linux")]
+    game_servers: crate::game_server::Problems,
 }
 
 enum Command {
@@ -214,13 +223,37 @@ impl Hotkeys {
             {
                 return true;
             }
+            // The game's keys go to its own server, so that one counts.
+            #[cfg(target_os = "linux")]
+            {
+                let servers = report.game_servers.lock().unwrap();
+                if !servers.is_empty() {
+                    return servers
+                        .values()
+                        .all(|problems| problems.iter().all(|(failed, _)| *failed != action));
+                }
+            }
             report.registered.contains(&action)
         })
     }
 
     /// Everything known, including the desktop shortcut portal's answer.
     pub fn details(&self) -> String {
-        let status = self.report.lock().unwrap().status.clone();
+        #[cfg_attr(not(target_os = "linux"), expect(unused_mut))]
+        let mut status = self.report.lock().unwrap().status.clone();
+        #[cfg(target_os = "linux")]
+        for (server, problems) in &*self.report.lock().unwrap().game_servers.lock().unwrap() {
+            let problems = problems
+                .iter()
+                .map(|(action, why)| format!("{} failed: {why}", action.label().to_lowercase()))
+                .collect::<Vec<_>>();
+            let keys = if problems.is_empty() {
+                "ready".into()
+            } else {
+                problems.join("; ")
+            };
+            status += &format!("\nIn the game (X server :{server}): {keys}");
+        }
         #[cfg(target_os = "linux")]
         if let Some(portal) = &self.portal {
             return format!("{status}\nDesktop shortcuts: {}", portal.status());
@@ -255,8 +288,11 @@ struct Keys {
     unavailable: Option<String>,
     report: Arc<Mutex<Report>>,
     gate: Arc<Gate>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     hub: Sender<HubCommand>,
+    /// Holding the keys on the games' own X servers, by server.
+    #[cfg(target_os = "linux")]
+    listeners: BTreeMap<u32, Listener>,
     /// Running while a game does (see [`Self::sync`]); 0 for none.
     #[cfg(windows)]
     timer: usize,
@@ -313,7 +349,7 @@ impl Keys {
             }
             Err(error) => (None, Some(format!("global hotkeys unavailable: {error}"))),
         };
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let _ = hub;
         Self {
             manager,
@@ -324,8 +360,10 @@ impl Keys {
             unavailable,
             report,
             gate,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             hub,
+            #[cfg(target_os = "linux")]
+            listeners: BTreeMap::new(),
             #[cfg(windows)]
             timer: 0,
         }
@@ -381,8 +419,7 @@ impl Keys {
         }
         *self.report.lock().unwrap() = Report {
             status: self.unavailable.clone().unwrap_or_else(|| self.listing()),
-            tried: false,
-            registered: Vec::new(),
+            ..Report::default()
         };
         self.sync();
     }
@@ -402,6 +439,10 @@ impl Keys {
             self.take();
         } else if !on && self.held {
             self.let_go();
+        }
+        #[cfg(target_os = "linux")]
+        if self.held {
+            self.listen_on_game_servers();
         }
         // Windows reports nearly every change of window, not every one. While
         // a game runs, a timer catches the rest: it only asks which window
@@ -446,7 +487,38 @@ impl Keys {
             status,
             tried: true,
             registered: taken,
+            #[cfg(target_os = "linux")]
+            game_servers: Arc::default(),
         };
+    }
+
+    /// Takes the keys on the running games' own X servers, and lets go of
+    /// them on servers no game is on any more.
+    #[cfg(target_os = "linux")]
+    fn listen_on_game_servers(&mut self) {
+        let servers = crate::game_server::servers(&self.gate.games());
+        let problems = self.report.lock().unwrap().game_servers.clone();
+        self.listeners.retain(|server, _| servers.contains(server));
+        problems
+            .lock()
+            .unwrap()
+            .retain(|server, _| servers.contains(server));
+        for server in servers {
+            self.listeners.entry(server).or_insert_with(|| {
+                // A key that isn't one is in the status already.
+                let keys = self
+                    .wanted
+                    .iter()
+                    .filter_map(|(action, key)| Some((*action, key.parse().ok()?)))
+                    .collect::<Vec<_>>();
+                let (gate, hub) = (self.gate.clone(), self.hub.clone());
+                Listener::start(server, &keys, problems.clone(), move |action| {
+                    if gate.pressed() {
+                        let _ = hub.send(HubCommand::hotkey(action));
+                    }
+                })
+            });
+        }
     }
 
     /// Gives every key back to the system.
@@ -454,6 +526,9 @@ impl Keys {
         if let Some(manager) = &self.manager {
             let _ = manager.unregister_all(&self.registered);
         }
+        // Each lets go as it is dropped.
+        #[cfg(target_os = "linux")]
+        self.listeners.clear();
         self.registered.clear();
         self.actions.lock().unwrap().clear();
         self.held = false;

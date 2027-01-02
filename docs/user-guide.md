@@ -249,7 +249,18 @@ While a game runs (on Windows, while it's in front), other programs won't see th
     ```
     The `quitout` shortcut exists only while quitout has a key in **Settings**.
   - **sway and other wlroots desktops** have no such service; the XWayland keys above still work in games. To bind keys at the desktop level instead, run the command-line tool, for example in sway's config: `bindsym F5 exec savectl quicksave elden-ring`.
-- **Steam Deck Game Mode** blocks global hotkeys; use desktop mode for practice sessions.
+- **gamescope** gives a game an X server of its own. Bonfire finds it and takes the keys there too. That includes the Steam Deck's Game Mode, see below.
+
+### Steam Deck
+
+Hotkeys work in Game Mode, where you press them with the Deck's back buttons. Nothing runs in the background there and there is no tray, so Bonfire has to be open beside the game:
+
+1. In Desktop Mode, add Bonfire to Steam: **Games → Add a Non-Steam Game to My Library**, then pick Bonfire.
+2. In Game Mode, open your game's page, then the controller icon and **Edit Layout**. Under **Back Grips**, give **L4** the keyboard key **F5** (quicksave) and **R4** the key **F9** (quickload), or the keys you have in Bonfire's **Settings**.
+3. If the layout has several action sets, such as **Game** and **Menu** in Dark Souls III's, map the buttons in each of them. A button you map in one set only does something else in the others, and you quickload from the title menu.
+4. Start Bonfire, press the **Steam** button, and start the game from your library. Leave Bonfire running.
+
+The keys start working up to 10 seconds after the game does. Listen for Bonfire's sounds: Game Mode doesn't show its notifications.
 
 ### Windows
 

@@ -87,7 +87,8 @@ impl Gate {
         }
     }
 
-    #[cfg(test)]
+    /// The process IDs of the running supported games.
+    #[cfg(any(test, target_os = "linux"))]
     pub(crate) fn games(&self) -> BTreeSet<u32> {
         self.games.lock().unwrap().clone()
     }

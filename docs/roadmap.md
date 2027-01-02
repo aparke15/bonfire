@@ -6,7 +6,7 @@ Order: 0 → 1 → (2 and 3 in parallel) → 4 and 5 → 6 → 7. The CI part of
 
 ## Risks
 
-1. **Global hotkeys on Wayland.** Windows and X11 are straightforward (`global-hotkey` crate). On Wayland, global shortcuts only work through the desktop's shortcut portal (`xdg-desktop-portal` GlobalShortcuts), and support varies: KDE has it, newer GNOME has it, some compositors don't. Steam Deck Game Mode (gamescope) blocks hotkeys entirely. Fallback: `savectl quicksave` / `savectl quickload` work standalone, so they can be bound in the desktop's own shortcut settings.
+1. **Global hotkeys on Wayland.** Windows and X11 are straightforward (`global-hotkey` crate). On Wayland, global shortcuts only work through the desktop's shortcut portal (`xdg-desktop-portal` GlobalShortcuts), and support varies: KDE has it, newer GNOME has it, some compositors don't. Steam Deck Game Mode (gamescope) doesn't block hotkeys, but it gives games an X server of their own, where `global-hotkey` doesn't listen; Bonfire takes the keys there itself. Fallback: `savectl quicksave` / `savectl quickload` work standalone, so they can be bound in the desktop's own shortcut settings.
 2. **Quickload means writing saves while the game is running.** FromSoft games only read the save file at the title screen; the practice workflow is quit to title → restore → load. Restore policy: block restores while the game runs by default, allow it for quickload, and make the "quit to title first" step explicit.
 3. **Tray support in egui/eframe is fiddly** (hide to tray, show again, quit from tray). Keep egui, but spike it in phase 0.
 
@@ -82,7 +82,7 @@ Sources and confidence per game: [game-saves.md](game-saves.md).
 
 ## Phase 7: Validation and beta
 
-- [ ] Real-machine matrix: Windows; Linux on X11, KDE Wayland, GNOME Wayland; Steam Deck desktop mode.
+- [ ] Real-machine matrix: Windows; Linux on X11, KDE Wayland, GNOME Wayland; Steam Deck in Desktop Mode and Game Mode.
 - [ ] Per game: backup, restore, quicksave, quickload, auto-backup cycle.
 - [ ] Update `docs/windows-smoke-test.md`; add a Linux equivalent.
 - [ ] Small beta, then tag 1.0.
